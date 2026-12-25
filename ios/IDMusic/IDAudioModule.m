@@ -39,6 +39,7 @@
 @property (nonatomic, assign) NSInteger lastFrameIdx;
 @property (nonatomic, assign) double lastKickTime;
 @property (nonatomic, assign) double lastSnareTime;
+@property (nonatomic, assign) NSTimeInterval lastHapticStartAttempt;
 @property (nonatomic, assign) NSTimeInterval lastJSEmit;
 @end
 
@@ -127,9 +128,15 @@ RCT_EXPORT_MODULE(IDAudioModule);
 - (void)ensureHapticsRunning {
   if (!_hapticEngine || !_hapticsEnabled) return;
   if (!_hapticsEngineRunning) {
+    NSTimeInterval now = CACurrentMediaTime();
+    if (_lastHapticStartAttempt > 0 && (now - _lastHapticStartAttempt < 1.2)) {
+      return;
+    }
+    _lastHapticStartAttempt = now;
     NSError *err = nil;
     if ([_hapticEngine startAndReturnError:&err]) {
       _hapticsEngineRunning = YES;
+      _lastHapticStartAttempt = 0;
     } else {
       return;
     }
@@ -198,12 +205,17 @@ RCT_EXPORT_MODULE(IDAudioModule);
 
 - (void)handleAppBackground:(NSNotification *)note {
   dispatch_async(dispatch_get_main_queue(), ^{
-    [self stopHapticsEngine];
+    // Keep CHHapticEngine alive when audio playback stays active via UIBackgroundModes:audio.
+    // Only stop it to save battery when music is paused or haptics are turned off.
+    if (!self.isPlaying || !self.hapticsEnabled) {
+      [self stopHapticsEngine];
+    }
   });
 }
 
 - (void)handleAppForeground:(NSNotification *)note {
   dispatch_async(dispatch_get_main_queue(), ^{
+    self.lastHapticStartAttempt = 0;
     if (self.isPlaying && self.hapticsEnabled && self.bassEnv.count > 0) {
       [self ensureHapticsRunning];
     }
@@ -324,7 +336,6 @@ RCT_EXPORT_MODULE(IDAudioModule);
 // MARK: - Dual-Band Real-Time Music Haptics Rendering
 - (void)tickDualBandHapticsAtTime:(double)cur {
   if (!_hapticEngine || !_hapticsEnabled || _bassEnv.count == 0) return;
-  if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
 
   NSInteger idx = (NSInteger)(cur * kHapticsFrameRate);
   if (idx < 0 || idx >= (NSInteger)_bassEnv.count) {
@@ -361,7 +372,12 @@ RCT_EXPORT_MODULE(IDAudioModule);
     [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:contIntensity relativeTime:0],
     [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:sharpDelta relativeTime:0]
   ];
-  [_continuousPlayer sendParameters:params atTime:CHHapticTimeImmediate error:nil];
+  NSError *sendErr = nil;
+  if (![_continuousPlayer sendParameters:params atTime:CHHapticTimeImmediate error:&sendErr] && sendErr) {
+    _continuousPlayer = nil;
+    _hapticsEngineRunning = NO;
+    return;
+  }
 
   // Punchy Taptic Engine kick transient + warm sub-bass tail directly on real drum/bass onsets!
   if (isKick && (cur - _lastKickTime >= 0.14)) {
@@ -388,7 +404,12 @@ RCT_EXPORT_MODULE(IDAudioModule);
       id<CHHapticPatternPlayer> pl = [_hapticEngine createPlayerWithPattern:pat error:nil];
       if (pl) {
         _activeTransientPlayer = pl; // Retain so ARC never cuts off kick/sub-bass mid-play!
-        [pl startAtTime:CHHapticTimeImmediate error:nil];
+        NSError *kickErr = nil;
+        if (![pl startAtTime:CHHapticTimeImmediate error:&kickErr] && kickErr) {
+          _activeTransientPlayer = nil;
+          _continuousPlayer = nil;
+          _hapticsEngineRunning = NO;
+        }
       }
     }
   } else if (isSnare && (cur - _lastSnareTime >= 0.16) && (cur - _lastKickTime >= 0.08)) {
@@ -407,7 +428,12 @@ RCT_EXPORT_MODULE(IDAudioModule);
       id<CHHapticPatternPlayer> pl = [_hapticEngine createPlayerWithPattern:pat error:nil];
       if (pl) {
         _activeTransientPlayer = pl;
-        [pl startAtTime:CHHapticTimeImmediate error:nil];
+        NSError *snareErr = nil;
+        if (![pl startAtTime:CHHapticTimeImmediate error:&snareErr] && snareErr) {
+          _activeTransientPlayer = nil;
+          _continuousPlayer = nil;
+          _hapticsEngineRunning = NO;
+        }
       }
     }
   }

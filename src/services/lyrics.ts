@@ -132,8 +132,28 @@ async function queryLRCLIBGet(title: string, artist: string, duration?: number):
   return null;
 }
 
-function normText(s: string): string {
+function cleanHomoglyphs(s: string): string {
   return (s || '')
+    .replace(/а/g, 'a').replace(/А/g, 'A')
+    .replace(/е/g, 'e').replace(/Е/g, 'E')
+    .replace(/о/g, 'o').replace(/О/g, 'O')
+    .replace(/р/g, 'p').replace(/Р/g, 'P')
+    .replace(/с/g, 'c').replace(/С/g, 'C')
+    .replace(/х/g, 'x').replace(/Х/g, 'X')
+    .replace(/і/g, 'i').replace(/І/g, 'I');
+}
+
+function stripRemixSuffix(s: string): string {
+  return cleanHomoglyphs(s)
+    .replace(/\b(?:deep\s+house|afro\s+house|tech\s+house|tropical\s+house|house\s+remix|remix|bootleg|extended(?:\s+mix)?|radio\s+edit|club\s+mix|original\s+mix|slowed(?:\s*\+\s*reverb)?|reverb|sped\s+up|speed\s+up|nightcore|acoustic|live|instrumental|karaoke)\b/gi, ' ')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\[\s*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normText(s: string): string {
+  return cleanHomoglyphs(s || '')
     .toLowerCase()
     .replace(/[إأآا]/g, 'ا')
     .replace(/ى/g, 'ي')
@@ -216,9 +236,10 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   }
 
   const extracted = extractArtistAndTitle(track.title, track.artist);
-  let artist = extracted.artist;
+  let artist = cleanHomoglyphs(extracted.artist);
   const isPlaceholder = !artist;
-  let title = stripNoise(cleanFilenameForLookup(extracted.title));
+  let title = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(extracted.title)));
+  const strippedRemixTitle = stripRemixSuffix(title);
   const dur = track.duration && track.duration > 45 ? track.duration : undefined;
 
   let found = await queryLRCLIBGet(title, artist, dur);
@@ -230,6 +251,18 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     const q = `${title} ${artist}`.trim();
     const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
     found = pickBestLRCLIBItem(list, dur, artist);
+  }
+
+  // Try remix/genre-stripped title with the same artist (fixes "Bad Times Deep House", "Remix", "Slowed", etc.)
+  if (!found && strippedRemixTitle && strippedRemixTitle.length >= 2 && strippedRemixTitle !== title) {
+    found = await queryLRCLIBGet(strippedRemixTitle, artist, dur);
+    if (found && artist && !artistMatches(String(found.artistName || ''), String(found.trackName || ''), artist)) {
+      found = null;
+    }
+    if (!found) {
+      const listRemix = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${strippedRemixTitle} ${artist}`.trim())}`);
+      found = pickBestLRCLIBItem(listRemix, dur, artist);
+    }
   }
 
   // Try reversed Artist/Title order in case filename was "Song - Artist" instead of "Artist - Song"
@@ -266,22 +299,30 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   }
 
   // Canonical iTunes / Deezer lookup fallback (fixes BOTH noisy Arabic & English imported filenames!)
+  let canonArtist = artist;
+  let canonTitle = strippedRemixTitle || title;
   if (!found && (title || artist)) {
     const canon = await fetchCanonicalTrackMeta(track.title, track.artist, dur);
     if (canon) {
-      const ct = stripNoise(canon.title);
-      const ca = canon.artist;
-      found = await queryLRCLIBGet(ct, ca, dur);
-      if (found && !artistMatches(String(found.artistName || ''), String(found.trackName || ''), ca)) {
-        found = null;
-      }
-      if (!found) {
-        const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${ct} ${ca}`)}`);
-        found = pickBestLRCLIBItem(list, dur, ca);
-      }
-      if (!found) {
-        const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(ct)}`);
-        found = pickBestLRCLIBItem(list2, dur, ca);
+      const ct = cleanHomoglyphs(stripNoise(canon.title));
+      const ctBase = stripRemixSuffix(ct) || ct;
+      const ca = cleanHomoglyphs(canon.artist);
+      canonArtist = ca;
+      canonTitle = ctBase;
+      for (const candidateTitle of (ctBase !== ct ? [ct, ctBase] : [ct])) {
+        found = await queryLRCLIBGet(candidateTitle, ca, dur);
+        if (found && !artistMatches(String(found.artistName || ''), String(found.trackName || ''), ca)) {
+          found = null;
+        }
+        if (!found) {
+          const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${candidateTitle} ${ca}`)}`);
+          found = pickBestLRCLIBItem(list, dur, ca);
+        }
+        if (!found) {
+          const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(candidateTitle)}`);
+          found = pickBestLRCLIBItem(list2, dur, ca);
+        }
+        if (found) break;
       }
     }
   }
@@ -295,6 +336,19 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
       plain,
       source: 'lrclib',
     };
+  }
+
+  // Secondary free legal plain-lyrics fallback: api.lyrics.ovh (requires exact artist + title!)
+  if (canonArtist && canonTitle) {
+    const ovh = await fetchJSON(
+      `https://api.lyrics.ovh/v1/${encodeURIComponent(canonArtist)}/${encodeURIComponent(canonTitle)}`,
+      5000
+    );
+    const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
+    if (ovhText.length > 30) {
+      await saveCacheEntry(track.id, { rawSynced: '', plain: ovhText });
+      return { synced: [], plain: ovhText, source: 'lrclib' };
+    }
   }
 
   return { synced: [], plain: '', source: 'none' };

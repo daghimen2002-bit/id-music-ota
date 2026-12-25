@@ -159,21 +159,22 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.4.0
-          name: "iD Music v2.4.0 — New Red iD Music Icon + Liquid Glass & Full File Manager"
+          name: "iD Music v2.4.0 — Red iD Icon, Background Haptics & Auto Artwork/Lyrics"
           body: |
             **iD Music v2.4.0 (Build 7)** (`com.idaghamin.music`).
 
             ### What's New in v2.4.0
             - **Brand New App Icon:** Matching iDaghamin blurred portrait with crimson red frosted glass **iD** letters and a bold, crisp white music note emblem.
-            - **All OTA Updates Baked In (`v2.3.1` → `v2.3.6`):**
+            - **Background Music Haptics Fix (`IDAudioModule.m`):** Removed manual `handleAppBackground:` engine shutdown and `UIApplicationStateActive` guard so Dual-Band `CHHapticEngine` continues attempting playback while audio plays in the background via `UIBackgroundModes: audio` (with throttled error recovery and automatic shutdown when paused).
+            - **All OTA Updates Baked In (`v2.3.1` → `v2.4.2`):**
               - **Liquid Glass / Acrylic UI** redesign with luminous ambient backdrop, frosted cards, and floating glass tab pill.
               - **Offline File Manager** inside **My Files**: folders, move files, internal search & sort, duplicate cleaner, quick Files import, direct media URL downloads, and live `KB/s` / `MB/s` download speed.
               - **Two-Way Cross-Device Cloud Sync:** automatically syncs & downloads eligible tracks and folders between iPhone and iPad on the same Google account.
-              - **Dynamic iOS Safe-Area Padding** on the full-screen YouTube player (controls sit cleanly below clock/battery/Dynamic Island) + clean track titles.
-              - **M4A/MP3 Format Priority** & clear warning/delete action for iOS-unsupported `WEBM`/`OPUS` files + automatic container path rebasing + `Artist - Title` LRCLIB lyrics parsing for local files.
-              - **Delete Button (`×`)** on every track in **Library → Downloaded**.
+              - **Original Cover Artwork & Upgraded Lyrics:** automatic high-res (`600×600`) iTunes/Deezer artwork for imported Files tracks, Cyrillic homoglyph normalization, remix-suffix stripping, LRCLIB matching, and `api.lyrics.ovh` plain-lyrics fallback.
+              - **Dynamic iOS Safe-Area Padding** on the full-screen YouTube player + clean track titles.
+              - **M4A/MP3 Format Priority**, `WEBM`/`OPUS` warning/delete button, container path rebasing, and **Delete (`×`)** button in **Library → Downloaded**.
               - **Faster, Cleaner NowPlaying Bottom Bar** keeping sleek **Haptics** & **Sleep Timer** pills.
-              - Embedded OTA version bumped to `24`.
+              - Embedded OTA version bumped to `26`.
           files: iD-Music-OTA-v2.4.0-unsigned.ipa
           draft: false
           prerelease: false
