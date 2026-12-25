@@ -133,6 +133,7 @@ export default function App() {
   const [ytSearchErr, setYtSearchErr] = useState<string | null>(null);
   const [apiKeysMsg, setApiKeysMsg] = useState<string | null>(null);
   const [activeYTTrack, setActiveYTTrack] = useState<Track | null>(null);
+  const [ytExpanded, setYtExpanded] = useState(false);
 
   // Downloads & Storage
   const [dlProgress, setDlProgress] = useState<Record<string, number>>({});
@@ -218,6 +219,7 @@ export default function App() {
       setShowNowPlaying(false);
       NativeAudio.pause();
       setActiveYTTrack(track);
+      setYtExpanded(true);
       persist((prev) => ({
         ...prev,
         recentlyPlayed: [track, ...prev.recentlyPlayed.filter((x) => x.id !== track.id)].slice(0, 60),
@@ -225,6 +227,8 @@ export default function App() {
       return;
     }
 
+    setActiveYTTrack(null);
+    setYtExpanded(false);
     const fresh = resolveTrack(track);
     const playURL = fresh.localPath || fresh.streamURL || fresh.downloadURL;
     if (!playURL) return;
@@ -1210,7 +1214,7 @@ export default function App() {
       </View>
 
       {/* Floating Mini-Player Pill */}
-      {currentTrack && (
+      {currentTrack && !activeYTTrack && (
         <TouchableOpacity
           activeOpacity={0.92}
           onPress={() => setShowNowPlaying(true)}
@@ -1239,6 +1243,20 @@ export default function App() {
           </View>
         </TouchableOpacity>
       )}
+
+      {/* Persistent Built-in Official YouTube IFrame Player (Full Screen or Mini-Dock) */}
+      <YouTubePlayerModal
+        track={activeYTTrack}
+        expanded={ytExpanded}
+        accent={theme.accent}
+        isRTL={isRTL}
+        isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
+        customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
+        onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
+        onExpand={() => setYtExpanded(true)}
+        onCollapse={() => setYtExpanded(false)}
+        onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
+      />
 
       {/* Bottom Tab Bar */}
       <View style={[styles.tabBar, { backgroundColor: theme.tabBar, borderTopColor: theme.border, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -1296,18 +1314,6 @@ export default function App() {
         onSaveLyrics={(txt) => currentTrack && persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }))}
         onSetSleep={(m) => setSleepSecLeft(m * 60)}
         sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
-      />
-
-      {/* Built-in Official YouTube IFrame Player Modal */}
-      <YouTubePlayerModal
-        visible={Boolean(activeYTTrack)}
-        track={activeYTTrack}
-        accent={theme.accent}
-        isRTL={isRTL}
-        isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
-        customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
-        onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
-        onClose={() => setActiveYTTrack(null)}
       />
 
       {/* Playlist Detail Modal */}
