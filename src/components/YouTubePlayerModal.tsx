@@ -74,6 +74,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [smoothTime, setSmoothTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isYTPlaying, setIsYTPlaying] = useState(true);
+  const [isYTAdvancing, setIsYTAdvancing] = useState(false);
   const [ytError, setYtError] = useState<number | null>(null);
   const [command, setCommand] = useState('');
 
@@ -89,6 +90,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const scrollViewH = useRef(260);
   const lastScrolledIdx = useRef(-1);
   const seekGuardRef = useRef<{ target: number; until: number }>({ target: 0, until: 0 });
+  const seekResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const anchorRef = useRef({ base: 0, at: Date.now() });
   const userScrolling = useRef(false);
   const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -108,6 +110,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+      if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
     };
   }, []);
 
@@ -118,11 +121,13 @@ export const YouTubePlayerModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!track?.youtubeVideoId) return;
+    if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
     setCurrentTime(0);
     setSmoothTime(0);
     anchorRef.current = { base: 0, at: Date.now() };
     setDuration(track.duration || 0);
     setIsYTPlaying(true);
+    setIsYTAdvancing(false);
     setYtError(null);
     setLyricOffsetSec(0);
     lineLayouts.current = {};
@@ -146,15 +151,15 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     };
   }, [track?.id, track?.youtubeVideoId, customLyrics]);
 
-  // Smooth 100ms interpolation between 250ms WKWebView progress ticks for tight YouTube lyric sync!
+  // Smooth 100ms interpolation ONLY when YouTube is actively playing (never while buffering/paused/stalled!).
   useEffect(() => {
-    if (!expanded || !isYTPlaying || syncedLines.length === 0) return;
+    if (!expanded || !isYTAdvancing || syncedLines.length === 0) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
-      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 1.5)));
+      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.6)));
     }, 100);
     return () => clearInterval(iv);
-  }, [expanded, isYTPlaying, syncedLines.length]);
+  }, [expanded, isYTAdvancing, syncedLines.length]);
 
   const effectiveLyricTime = Math.max(0, smoothTime + lyricOffsetSec);
   const activeIdx = useMemo(
@@ -174,13 +179,17 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   if (!track?.youtubeVideoId) return null;
 
   const handleCloseStop = () => {
+    if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+    setIsYTAdvancing(false);
     sendCmd('stop');
     onClose();
   };
 
   const togglePlayPause = () => {
+    if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
     if (isYTPlaying) {
       setIsYTPlaying(false);
+      setIsYTAdvancing(false);
       sendCmd('pause');
     } else {
       setIsYTPlaying(true);
@@ -242,9 +251,18 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                 }
                 if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
               } else if (ev.type === 'state') {
-                if (ev.state === 'playing' || ev.state === 'buffering') setIsYTPlaying(true);
-                else if (ev.state === 'paused' || ev.state === 'ended') setIsYTPlaying(false);
+                if (ev.state === 'playing') {
+                  setIsYTPlaying(true);
+                  setIsYTAdvancing(true);
+                } else if (ev.state === 'buffering') {
+                  setIsYTPlaying(true);
+                  setIsYTAdvancing(false);
+                } else if (ev.state === 'paused' || ev.state === 'ended') {
+                  setIsYTPlaying(false);
+                  setIsYTAdvancing(false);
+                }
               } else if (ev.type === 'error') {
+                setIsYTAdvancing(false);
                 setYtError(Number(ev.code || 0));
               }
             }}
@@ -361,12 +379,19 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                       onPress={() => {
                         const targetSec = Math.max(0, line.timeSec - lyricOffsetSec);
                         userScrolling.current = false;
+                        if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+                        const wasPlaying = isYTPlaying;
                         lastScrolledIdx.current = -1;
-                        seekGuardRef.current = { target: targetSec, until: Date.now() + 1200 };
+                        seekGuardRef.current = { target: targetSec, until: Date.now() + 900 };
                         anchorRef.current = { base: targetSec, at: Date.now() };
                         setCurrentTime(targetSec);
                         setSmoothTime(targetSec);
                         sendCmd(`seek:${targetSec.toFixed(1)}`);
+                        if (wasPlaying) {
+                          seekResumeTimerRef.current = setTimeout(() => {
+                            sendCmd('play');
+                          }, 350);
+                        }
                       }}>
                       {isActive ? (
                         <GlowingLyricLine

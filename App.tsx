@@ -198,6 +198,8 @@ export default function App() {
   const toggleGuardUntilRef = useRef(0);
   const seekGuardUntilRef = useRef(0);
   const lastSeekTargetRef = useRef(0);
+  const lastSeekAtRef = useRef(0);
+  const seekResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef(state);
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { idxRef.current = currentIndex; }, [currentIndex]);
@@ -462,6 +464,10 @@ export default function App() {
   }, [persist, resolveTrack]);
 
   const togglePlay = useCallback(() => {
+    if (seekResumeTimerRef.current) {
+      clearTimeout(seekResumeTimerRef.current);
+      seekResumeTimerRef.current = null;
+    }
     const next = !isPlayingRef.current;
     toggleGuardUntilRef.current = Date.now() + 550;
     isPlayingRef.current = next;
@@ -645,6 +651,7 @@ export default function App() {
           if (!isPlayingRef.current) return;
           if (now - trackStartedAtRef.current < 2500) return;
           if (now - lastTrackEndRef.current < 2500) return;
+          if (now - lastSeekAtRef.current < 4000) return;
           // IRONCLAD: Never auto-skip mid-song on early EOF / network glitch! Only advance near the real end.
           const dur = durationRef.current;
           const cur = lastTimeValRef.current;
@@ -1720,12 +1727,20 @@ export default function App() {
         onPrev={playPrev}
         onSeek={(sec) => {
           const target = Math.max(0, sec);
+          const wasPlaying = isPlayingRef.current;
+          if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+          lastSeekAtRef.current = Date.now();
           lastSeekTargetRef.current = target;
-          seekGuardUntilRef.current = Date.now() + 1000;
+          seekGuardUntilRef.current = Date.now() + 700;
           lastTimeValRef.current = target;
           lastTimeEmitRef.current = Date.now();
           setCurrentTime(target);
           NativeAudio.seek(target);
+          if (wasPlaying) {
+            seekResumeTimerRef.current = setTimeout(() => {
+              if (isPlayingRef.current) NativeAudio.resume();
+            }, 350);
+          }
         }}
         onToggleShuffle={() => setIsShuffle((v) => !v)}
         onCycleRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}

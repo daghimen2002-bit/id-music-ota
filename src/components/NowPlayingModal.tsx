@@ -165,7 +165,8 @@ export const NowPlayingModal: React.FC<Props> = ({
     if (!visible || !isPlaying || isBuffering || panel !== 'lyrics' || syncedLines.length === 0) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
-      setSmoothTime(anchorRef.current.base + Math.max(0, dt) * playbackSpeed);
+      // Never extrapolate more than 0.7s past the last real native playback tick!
+      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.7)) * playbackSpeed);
     }, 120);
     return () => clearInterval(iv);
   }, [visible, isPlaying, isBuffering, panel, playbackSpeed, syncedLines.length]);
