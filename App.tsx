@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
+import { NextIcon, PauseIcon, PlayIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { getStrings } from './src/i18n';
@@ -24,6 +25,7 @@ import {
   fetchAudiusPlaylistTracks,
   fetchTrendingPlaylists,
   fetchTrendingTracks,
+  rankAndFilterSearchResults,
   searchArchive,
   searchAudius,
   searchFast,
@@ -154,10 +156,13 @@ export default function App() {
   const queueRef = useRef(queue);
   const idxRef = useRef(currentIndex);
   const repeatRef = useRef(repeatMode);
+  const isPlayingRef = useRef(isPlaying);
+  const toggleGuardUntilRef = useRef(0);
   const stateRef = useRef(state);
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { idxRef.current = currentIndex; }, [currentIndex]);
   useEffect(() => { repeatRef.current = repeatMode; }, [repeatMode]);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
   useEffect(() => { stateRef.current = state; }, [state]);
 
   const cloudSessionRef = useRef<CloudSession | null>(null);
@@ -221,6 +226,18 @@ export default function App() {
       recentlyPlayed: [fresh, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
     }));
   }, [persist, resolveTrack]);
+
+  const togglePlay = useCallback(() => {
+    const next = !isPlayingRef.current;
+    toggleGuardUntilRef.current = Date.now() + 550;
+    isPlayingRef.current = next;
+    setIsPlaying(next);
+    if (next) {
+      NativeAudio.resume();
+    } else {
+      NativeAudio.pause();
+    }
+  }, []);
 
   const playNext = useCallback(() => {
     const q = queueRef.current;
@@ -330,7 +347,11 @@ export default function App() {
     if (AudioEvents) {
       subs.push(
         AudioEvents.addListener('onPlaybackState', (ev: any) => {
-          setIsPlaying(Boolean(ev.isPlaying));
+          if (Date.now() > toggleGuardUntilRef.current) {
+            const playing = Boolean(ev.isPlaying);
+            isPlayingRef.current = playing;
+            setIsPlaying(playing);
+          }
           setIsBuffering(Boolean(ev.isBuffering));
           if (typeof ev.currentTime === 'number') setCurrentTime(ev.currentTime);
           if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
@@ -455,12 +476,8 @@ export default function App() {
       if (arch.length > 0) {
         setSearchResults((prev) => {
           const seen = new Set(prev.map((x) => x.id));
-          const merged = [...arch.filter((x) => !seen.has(x.id)), ...prev];
-          // Rank FULL downloadable tracks (Archive & Audius) ahead of 30s previews!
-          return merged.sort((a, b) => {
-            const rank = (t: Track) => (t.source === 'archive' ? 0 : t.source === 'audius' ? 1 : t.source === 'local' ? 0 : 2);
-            return rank(a) - rank(b);
-          });
+          const merged = [...prev, ...arch.filter((x) => !seen.has(x.id))];
+          return rankAndFilterSearchResults(merged, q, expansionHints);
         });
       }
       setLoadingArch(false);
@@ -951,11 +968,11 @@ export default function App() {
             <Text numberOfLines={1} style={styles.miniTitle}>{cleanTrackTitle(currentTrack.title)}</Text>
             <Text numberOfLines={1} style={styles.miniSub}>{currentTrack.artist}</Text>
           </View>
-          <TouchableOpacity onPress={() => (isPlaying ? NativeAudio.pause() : NativeAudio.resume())} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <Text style={styles.miniIcon}>{isPlaying ? '⏸' : '▶'}</Text>
+          <TouchableOpacity onPress={togglePlay} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
+            {isPlaying ? <PauseIcon size={18} color="#FFFFFF" /> : <PlayIcon size={18} color="#FFFFFF" />}
           </TouchableOpacity>
-          <TouchableOpacity onPress={playNext} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <Text style={styles.miniIcon}>⏭</Text>
+          <TouchableOpacity onPress={playNext} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
+            <NextIcon size={18} color="#FFFFFF" />
           </TouchableOpacity>
           <View style={styles.miniProgressTrack}>
             <View style={{ height: 2, backgroundColor: theme.accent, width: `${Math.min(100, (currentTime / Math.max(duration || 1, 1)) * 100)}%` }} />
@@ -999,12 +1016,12 @@ export default function App() {
         hapticsEnabled={state.hapticsEnabled}
         supportsHaptics={supportsHaptics}
         hapticsState={hapticsState}
-        lyrics={currentTrack ? state.customLyrics[currentTrack.id] || currentTrack.notes || '' : ''}
+        lyrics={currentTrack ? state.customLyrics[currentTrack.id] || '' : ''}
         accent={theme.accent}
         isRTL={isRTL}
         s={s}
         onClose={() => setShowNowPlaying(false)}
-        onTogglePlay={() => (isPlaying ? NativeAudio.pause() : NativeAudio.resume())}
+        onTogglePlay={togglePlay}
         onNext={playNext}
         onPrev={playPrev}
         onSeek={(sec) => NativeAudio.seek(sec)}

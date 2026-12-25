@@ -200,49 +200,167 @@ export async function fetchArchiveAlbumTracks(identifier: string, maxTracks = 30
   } catch { return []; }
 }
 
+const AR_STOP_WORDS = new Set([
+  'يا', 'من', 'في', 'على', 'الي', 'إلى', 'عن', 'مع', 'و', 'ولك', 'الي', 'اللي',
+  'اغنيه', 'اغاني', 'كلمات', 'بالكلمات', 'فيديو', 'كليب', 'رسمي', 'جديد', 'حصري',
+  'the', 'of', 'in', 'to', 'for', 'with', 'official', 'audio', 'video', 'lyrics', 'song', 'mp3',
+]);
+
+const FOREIGN_SCRIPT_RE = /[\u0900-\u0DFF\u0E00-\u0E7F\u0400-\u04FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+const LONG_CONTENT_KW_RE = /(quran|surah|adhkar|azkar|mix|dj|set|podcast|lecture|قران|سوره|اذكار|تلاوه|حفله|ميكس|ساعه|محاضره|دعاء|نشيد)/i;
+
+function tokenizeQuery(raw: string): string[] {
+  return normalizeArabic(raw)
+    .toLowerCase()
+    .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !AR_STOP_WORDS.has(w));
+}
+
+function hasForeignScriptMismatch(query: string, title: string): boolean {
+  if (FOREIGN_SCRIPT_RE.test(query)) return false;
+  return FOREIGN_SCRIPT_RE.test(title);
+}
+
+/**
+ * Scores a track strictly on title/artist relevance to the user's query and canonical iTunes/Deezer hints.
+ * Returns -1 to hard-reject junk (script mismatches, uploader-only Archive hits, or zero-match spam).
+ */
+export function scoreTrackRelevance(track: Track, query: string, expansionHints: string[] = []): number {
+  const normQ = normalizeArabic(query).toLowerCase().trim();
+  const cleanTitle = cleanTrackTitle(track.title);
+  if (hasForeignScriptMismatch(query, cleanTitle)) return -1;
+
+  const titleN = normalizeArabic(cleanTitle).toLowerCase();
+  const artistN = normalizeArabic(track.artist || '').toLowerCase();
+  const combined = `${titleN} ${artistN}`.trim();
+
+  const qTokens = tokenizeQuery(query);
+  const hintTokens = Array.from(new Set(expansionHints.flatMap((h) => tokenizeQuery(h))));
+  const allTokens = Array.from(new Set([...qTokens, ...hintTokens]));
+
+  let score = 0;
+
+  // Exact or near-exact title match
+  if (normQ.length >= 2 && titleN === normQ) score += 160;
+  else if (normQ.length >= 3 && titleN.includes(normQ)) score += 120;
+  else if (normQ.length >= 3 && combined.includes(normQ)) score += 90;
+
+  // Canonical English/Arabic expansion phrase matches (e.g. "Aloosh" / "Aalouch")
+  for (const h of expansionHints) {
+    const hn = normalizeArabic(h).toLowerCase().trim();
+    if (hn.length < 3) continue;
+    if (titleN === hn) score += 140;
+    else if (titleN.includes(hn)) score += 95;
+    else if (combined.includes(hn)) score += 70;
+  }
+
+  let matchedUserTokens = 0;
+  for (const tok of qTokens) {
+    if (titleN.includes(tok)) {
+      score += 36;
+      matchedUserTokens++;
+    } else if (artistN.includes(tok)) {
+      score += 26;
+      matchedUserTokens++;
+    }
+  }
+
+  let matchedHintTokens = 0;
+  for (const tok of hintTokens) {
+    if (qTokens.includes(tok)) continue;
+    if (titleN.includes(tok)) {
+      score += 30;
+      matchedHintTokens++;
+    } else if (artistN.includes(tok)) {
+      score += 20;
+      matchedHintTokens++;
+    }
+  }
+
+  // Hard filter: reject Archive/Audius tracks with NO meaningful title/artist match
+  if (track.source === 'archive' || track.source === 'audius') {
+    if (score < 32) return -1;
+    // Reject obvious uploader-only noise or multi-word Archive mismatches that only matched a generic word like "صباح" or "ليل"
+    if (allTokens.length >= 3 && matchedUserTokens === 1 && matchedHintTokens === 0 && score < 60) {
+      return -1;
+    }
+    // Reject non-song long dumps (12+ min lectures/adhkar/VOA) unless user asked for them
+    if (track.duration > 720 && !LONG_CONTENT_KW_RE.test(normQ)) {
+      return -1;
+    }
+    // Reject Voice of America / Quran recitations when searching pop music
+    if (!LONG_CONTENT_KW_RE.test(normQ) && /(voa |voice of america|مصحف|سورة|تلاوة|قرآن|اذكار|أذكار|islamic|islamweb)/i.test(combined)) {
+      return -1;
+    }
+  } else {
+    // Deezer & iTunes already use strict catalog search; only drop obvious script mismatches
+    if (score < 20 && matchedUserTokens === 0 && matchedHintTokens === 0) {
+      // Keep official catalog top hits slightly boosted so queries typed by lyric line still show the right song!
+      score = 22;
+    }
+  }
+
+  // Small tie-breaker bonus for full-length tracks once relevance is already verified
+  if (score >= 36) {
+    if (track.source === 'local') score += 18;
+    else if (track.source === 'audius') score += 12;
+    else if (track.source === 'archive') score += 10;
+  }
+
+  return score;
+}
+
+/**
+ * Filters out junk/irrelevant tracks and sorts strictly by relevance tier first,
+ * preferring FULL tracks over 30s previews only among equally relevant matches.
+ */
+export function rankAndFilterSearchResults(tracks: Track[], query: string, expansionHints: string[] = []): Track[] {
+  const scored = tracks
+    .map((t) => ({ track: t, score: scoreTrackRelevance(t, query, expansionHints) }))
+    .filter((x) => x.score >= 0)
+    .sort((a, b) => b.score - a.score);
+  return deduplicate(scored.map((x) => x.track));
+}
+
 function buildArchiveQueries(query: string, extraHints: string[] = []): string[] {
   const clean = query.replace(/["'()]/g, ' ').replace(/\s+/g, ' ').trim();
   const list: string[] = [];
-  if (clean) list.push(clean);
-  // If user typed 3+ words (e.g. "مكتوبة ليك اليسا"), also try first 2 words ("مكتوبة ليك")!
-  const words = clean.split(' ').filter((w) => w.length >= 2);
-  if (words.length >= 3) {
-    list.push(words.slice(0, 2).join(' '));
-    list.push(words.slice(-2).join(' '));
-  }
   for (const h of extraHints) {
     const ch = h.replace(/["'()]/g, ' ').replace(/\s+/g, ' ').trim();
     if (ch && !list.includes(ch)) list.push(ch);
   }
+  if (clean && !list.includes(clean)) list.push(clean);
   return list.slice(0, 3);
 }
 
-/// Unquoted multi-variant Internet Archive search so Arabic + artist queries find full-length downloadable tracks!
+/// Strict relevance-checked Internet Archive search so Arabic + artist queries never pull unrelated Quran/adhkar uploads!
 export async function searchArchive(query: string, limit = 12, extraHints: string[] = []): Promise<Track[]> {
   const variants = buildArchiveQueries(query, extraHints);
   const albumMap = new Map<string, Playlist>();
+  const qTokens = tokenizeQuery(query);
+  const hintTokens = extraHints.flatMap((h) => tokenizeQuery(h));
+  const checkTokens = Array.from(new Set([...qTokens, ...hintTokens]));
 
   await Promise.all(
     variants.map(async (v) => {
-      const albums = await fetchArchiveAlbums(`mediatype:audio AND (${v})`, 4);
+      const albums = await fetchArchiveAlbums(`mediatype:audio AND (${v})`, 5);
       for (const a of albums) {
-        if (!albumMap.has(a.id)) albumMap.set(a.id, a);
+        if (albumMap.has(a.id)) continue;
+        // Pre-filter albums by title/description so uploader-ID matches (like aloosh_20151020) are skipped!
+        const metaText = normalizeArabic(`${a.name} ${a.description}`).toLowerCase();
+        if (hasForeignScriptMismatch(query, a.name)) continue;
+        if (checkTokens.length > 0 && !checkTokens.some((t) => metaText.includes(t))) continue;
+        if (!LONG_CONTENT_KW_RE.test(normalizeArabic(query)) && /(voa |voice of america|مصحف|سورة|تلاوة|قرآن|اذكار|أذكار|اسلام ويب)/i.test(metaText)) continue;
+        albumMap.set(a.id, a);
       }
     }),
   );
 
-  const uniqueAlbums = Array.from(albumMap.values()).slice(0, 6);
+  const uniqueAlbums = Array.from(albumMap.values()).slice(0, 5);
   const batches = await Promise.all(uniqueAlbums.map((a) => fetchArchiveAlbumTracks(a.id, 3)));
   const flat = batches.flat();
-  const seen = new Set<string>();
-  return flat
-    .filter((t) => {
-      const key = cleanTrackTitle(t.title).toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, limit);
+  return rankAndFilterSearchResults(flat, query, extraHints).slice(0, limit);
 }
 
 function deduplicate(list: Track[]): Track[] {
@@ -255,42 +373,48 @@ function deduplicate(list: Track[]): Track[] {
   });
 }
 
-/// Smart multi-source fast search with automatic Arabic → canonical English expansion via iTunes!
+/// Smart multi-source fast search with automatic Arabic → canonical English expansion via iTunes & Deezer!
 export async function searchFast(
   query: string,
   filter: SearchFilter,
 ): Promise<{ tracks: Track[]; expansionHints: string[] }> {
   const q = query.trim();
   if (!q) return { tracks: [], expansionHints: [] };
-  if (filter === 'audius') return { tracks: await searchAudius(q), expansionHints: [] };
-  if (filter === 'deezer') return { tracks: await searchDeezer(q), expansionHints: [] };
-  if (filter === 'itunes') return { tracks: await searchITunes(q), expansionHints: [] };
+  if (filter === 'audius') return { tracks: rankAndFilterSearchResults(await searchAudius(q), q), expansionHints: [] };
+  if (filter === 'deezer') return { tracks: rankAndFilterSearchResults(await searchDeezer(q), q), expansionHints: [] };
+  if (filter === 'itunes') return { tracks: rankAndFilterSearchResults(await searchITunes(q), q), expansionHints: [] };
   if (filter === 'archive') return { tracks: await searchArchive(q, 16), expansionHints: [] };
 
   const [a, d, i] = await Promise.all([
     searchAudius(q, 12),
-    searchDeezer(q, 12),
-    searchITunes(q, 12),
+    searchDeezer(q, 14),
+    searchITunes(q, 14),
   ]);
 
   const hints: string[] = [];
-  // Extract canonical English title + artist from iTunes/Deezer when user searched in Arabic!
-  if (hasArabic(q) && i.length > 0) {
-    const top = i[0];
-    const combo = `${top.artist} ${top.title}`.trim();
-    if (!hasArabic(combo) && combo.length >= 4) hints.push(combo);
+  const pushHint = (h: string) => {
+    const ch = (h || '').trim();
+    if (ch.length >= 3 && !hints.includes(ch)) hints.push(ch);
+  };
+
+  // Extract canonical titles + artists from BOTH iTunes and Deezer (catches Arabic lyrics like "طل الصباح ولك علوش" -> "Aloosh" / "Ali El Deek"!)
+  if (i.length > 0) {
+    pushHint(i[0].title);
+    pushHint(`${i[0].artist} ${i[0].title}`);
   }
-  const words = q.split(/\s+/).filter((w) => w.length >= 2);
+  if (d.length > 0) {
+    pushHint(d[0].title);
+    pushHint(`${d[0].artist} ${d[0].title}`);
+  }
+
   let extraDeezer: Track[] = [];
   let extraAudius: Track[] = [];
 
   if (d.length < 3 || a.length < 2) {
-    const retryQueries: string[] = [...hints];
-    if (words.length >= 3) retryQueries.push(words.slice(0, 2).join(' '));
-    const uniqueRetries = Array.from(new Set(retryQueries)).slice(0, 2);
-    if (uniqueRetries.length > 0) {
+    const retryQueries = hints.filter((h) => h.length >= 4 && normalizeArabic(h).toLowerCase() !== normalizeArabic(q).toLowerCase()).slice(0, 2);
+    if (retryQueries.length > 0) {
       const batches = await Promise.all(
-        uniqueRetries.map(async (rq) => {
+        retryQueries.map(async (rq) => {
           const [rd, ra] = await Promise.all([searchDeezer(rq, 6), searchAudius(rq, 6)]);
           return { rd, ra };
         }),
@@ -301,7 +425,7 @@ export async function searchFast(
   }
 
   return {
-    tracks: deduplicate([...a, ...extraAudius, ...d, ...extraDeezer, ...i]),
+    tracks: rankAndFilterSearchResults([...a, ...extraAudius, ...d, ...extraDeezer, ...i], q, hints),
     expansionHints: hints,
   };
 }

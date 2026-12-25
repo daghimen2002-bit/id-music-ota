@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './Artwork';
+import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { NativeAudio } from '../services/native';
 import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
@@ -228,22 +229,22 @@ export const NowPlayingModal: React.FC<Props> = ({
               <TouchableOpacity
                 onPress={() => setPanel('lyrics')}
                 style={[styles.switchPill, panel === 'lyrics' && styles.switchActive]}>
-                <Text style={[styles.switchTxt, panel === 'lyrics' && styles.switchTxtActive]}>
-                  {s.lyrics}
+                <Text numberOfLines={1} style={[styles.switchTxt, panel === 'lyrics' && styles.switchTxtActive]}>
+                  {isRTL ? 'الكلمات' : 'Lyrics'}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setPanel('art')}
                 style={[styles.switchPill, panel === 'art' && styles.switchActive]}>
-                <Text style={[styles.switchTxt, panel === 'art' && styles.switchTxtActive]}>
+                <Text numberOfLines={1} style={[styles.switchTxt, panel === 'art' && styles.switchTxtActive]}>
                   {isRTL ? 'الغلاف' : 'Cover'}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setPanel('queue')}
                 style={[styles.switchPill, panel === 'queue' && styles.switchActive]}>
-                <Text style={[styles.switchTxt, panel === 'queue' && styles.switchTxtActive]}>
-                  {s.playingNext}
+                <Text numberOfLines={1} style={[styles.switchTxt, panel === 'queue' && styles.switchTxtActive]}>
+                  {isRTL ? 'الانتظار' : 'Queue'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -513,19 +514,19 @@ export const NowPlayingModal: React.FC<Props> = ({
 
           {/* Transport Controls */}
           <View style={styles.transport}>
-            <TouchableOpacity onPress={onToggleShuffle}>
+            <TouchableOpacity onPress={onToggleShuffle} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
               <Text style={[styles.sideIcon, { color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={onPrev}>
-              <Text style={styles.stepIcon}>⏮</Text>
+            <TouchableOpacity onPress={onPrev} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.stepTouch}>
+              <PrevIcon size={28} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={onTogglePlay} style={styles.playBtn}>
-              <Text style={styles.playIcon}>{isPlaying ? '⏸' : '▶'}</Text>
+            <TouchableOpacity onPress={onTogglePlay} activeOpacity={0.8} style={styles.playBtn}>
+              {isPlaying ? <PauseIcon size={28} color="#FFFFFF" /> : <PlayIcon size={28} color="#FFFFFF" />}
             </TouchableOpacity>
-            <TouchableOpacity onPress={onNext}>
-              <Text style={styles.stepIcon}>⏭</Text>
+            <TouchableOpacity onPress={onNext} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.stepTouch}>
+              <NextIcon size={28} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={onCycleRepeat}>
+            <TouchableOpacity onPress={onCycleRepeat} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
               <Text style={[styles.sideIcon, { color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
                 {repeatMode === 'one' ? '↻1' : '↻'}
               </Text>
@@ -588,7 +589,7 @@ const styles = StyleSheet.create({
   closeBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },
   closeTxt: { color: '#FFF', fontSize: 22, fontWeight: '700', marginTop: -6 },
   switcher: { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.10)', borderRadius: 20, padding: 3, gap: 2 },
-  switchPill: { paddingHorizontal: 13, paddingVertical: 6, borderRadius: 16 },
+  switchPill: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 16 },
   switchActive: { backgroundColor: 'rgba(255,255,255,0.26)' },
   switchTxt: { color: 'rgba(255,255,255,0.68)', fontSize: 12.5, fontWeight: '700' },
   switchTxtActive: { color: '#FFFFFF' },
@@ -661,6 +662,7 @@ const styles = StyleSheet.create({
   timeTxt: { fontSize: 12, color: '#FFFFFFAA', fontVariant: ['tabular-nums'] },
   transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginVertical: 10 },
   sideIcon: { fontSize: 21, fontWeight: '700', padding: 8 },
+  stepTouch: { padding: 10, alignItems: 'center', justifyContent: 'center' },
   stepIcon: { fontSize: 30, color: '#FFF', padding: 8 },
   playBtn: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
   playIcon: { fontSize: 30, color: '#FFF' },

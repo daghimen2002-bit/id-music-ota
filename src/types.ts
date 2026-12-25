@@ -97,13 +97,16 @@ export const THEMES: Record<ThemeStyle, { name: string; accent: string; bg: stri
 
 export function cleanTrackTitle(raw: string): string {
   let s = raw || '';
-  for (const p of ['y2mate.com - ', 'y2mate.is - ', 'YT2mp3.info - ', 'savefrom.net - ']) {
-    if (s.toLowerCase().startsWith(p.toLowerCase())) s = s.slice(p.length);
-  }
-  for (const ext of ['.mp3', '.m4a', '.flac', '.wav']) {
+  for (const ext of ['.mp3', '.m4a', '.flac', '.wav', '.aac']) {
     if (s.toLowerCase().endsWith(ext)) s = s.slice(0, -ext.length);
   }
-  return s.replace(/_/g, ' ').trim() || raw;
+  s = s
+    .replace(/_/g, ' ')
+    .replace(/^(?:y\s*2\s*mate(?:\.(?:com|is|mx))?|yt2mp3\.info|savefrom\.net|snappea|ssyoutube)\s*[-–—:•]?\s*/gi, '')
+    .replace(/\b(?:with\s+lyrics|official\s+(?:music\s+)?video|official\s+audio|lyric\s+video|hq\s+audio|hd\s+audio|بالكلمات|فيديو\s*كليب|مترجمة|مترجم)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s || raw;
 }
 
 export function fmtTime(sec: number): string {
