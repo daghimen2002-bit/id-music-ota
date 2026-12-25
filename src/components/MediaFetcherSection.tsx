@@ -26,6 +26,7 @@ export interface ExtractFormat {
 export interface ExtractResponse {
   title: string;
   thumbnail?: string;
+  duration?: number;
   formats: ExtractFormat[];
 }
 
@@ -139,20 +140,29 @@ export const MediaFetcherSection: React.FC<Props> = ({
         throw new Error(isRTL ? 'لم يتم العثور على صيغ قابلة للتنزيل.' : 'No downloadable formats returned.');
       }
       const validFormats: ExtractFormat[] = json.formats
-        .filter((f: any) => f && typeof f.download_url === 'string' && f.download_url.trim().length > 0)
-        .map((f: any, idx: number) => ({
-          id: String(f.id ?? `fmt-${idx}`),
-          ext: String(f.ext || 'mp3').toLowerCase().replace(/^\./, ''),
-          quality: String(f.quality || f.ext || 'Standard'),
-          download_url: String(f.download_url).trim(),
-          filesize: typeof f.filesize === 'number' ? f.filesize : undefined,
-        }));
+        .map((f: any, idx: number) => {
+          const rawUrl = typeof f?.url === 'string' && f.url.trim()
+            ? f.url.trim()
+            : typeof f?.download_url === 'string' && f.download_url.trim()
+            ? f.download_url.trim()
+            : '';
+          if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+          return {
+            id: String(f.format_id ?? f.id ?? `fmt-${idx}`),
+            ext: String(f.ext || 'mp3').toLowerCase().replace(/^\./, ''),
+            quality: String(f.quality || f.ext || 'Standard'),
+            download_url: rawUrl,
+            filesize: typeof f.filesize === 'number' ? f.filesize : undefined,
+          };
+        })
+        .filter(Boolean) as ExtractFormat[];
       if (validFormats.length === 0) {
-        throw new Error(isRTL ? 'الاستجابة لا تحتوي على روابط تنزيل صالحة.' : 'No valid download_url entries found.');
+        throw new Error(isRTL ? 'الاستجابة لا تحتوي على روابط تنزيل صالحة.' : 'No valid url / download_url entries found.');
       }
       setExtracted({
         title: String(json.title || 'Media'),
         thumbnail: typeof json.thumbnail === 'string' ? json.thumbnail : undefined,
+        duration: typeof json.duration === 'number' && Number.isFinite(json.duration) ? json.duration : undefined,
         formats: validFormats,
       });
       setShowQualitySheet(true);
@@ -193,7 +203,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
       title: cleanTrackTitle(extracted.title),
       artist: isRTL ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`,
       album: isRTL ? 'ملفاتي' : 'My Files',
-      duration: 0,
+      duration: extracted.duration || 0,
       genre: VIDEO_EXTS.has(ext) ? 'Video' : 'Audio',
       artworkURL: extracted.thumbnail,
       downloadURL: fmt.download_url,
