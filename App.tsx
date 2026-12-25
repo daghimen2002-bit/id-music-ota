@@ -899,12 +899,24 @@ export default function App() {
                   const safeUrl = dlUrl.includes(' ') ? encodeURI(dlUrl) : dlUrl;
                   pendingDlMetaRef.current[track.id] = track;
                   setDlProgress((prev) => ({ ...prev, [track.id]: 0.02 }));
-                  setActiveDownloadsMeta((prev) => ({ ...prev, [track.id]: meta }));
+                  setActiveDownloadsMeta((prev) => ({
+                    ...prev,
+                    [track.id]: { ...meta, quality: `${meta.quality} · ...` },
+                  }));
                   NativeStorage.downloadTrack(track.id, safeUrl, ext);
-                  // Fail fast with exact HTTP code if remote URL rejects direct download (prevents endless 2% stall)
-                  fetch(safeUrl, { method: 'HEAD' })
+
+                  // Transparent 1-byte diagnostic probe so stuck 2% bars report exact HTTP status or missing Content-Length
+                  const ctrl = new AbortController();
+                  const timer = setTimeout(() => ctrl.abort(), 10000);
+                  fetch(safeUrl, {
+                    method: 'GET',
+                    headers: { Range: 'bytes=0-0' },
+                    signal: ctrl.signal,
+                  })
                     .then((res) => {
-                      if ([401, 403, 404, 410].includes(res.status) && pendingDlMetaRef.current[track.id]) {
+                      clearTimeout(timer);
+                      if (!pendingDlMetaRef.current[track.id]) return;
+                      if (res.status >= 400) {
                         NativeStorage.cancelDownload(track.id);
                         delete pendingDlMetaRef.current[track.id];
                         setDlProgress((prev) => {
@@ -920,12 +932,37 @@ export default function App() {
                         Alert.alert(
                           'iD Music',
                           stateRef.current.language === 'ar'
-                            ? `تعذّر تنزيل الملف لأن الرابط رفض الطلب (HTTP ${res.status}).`
-                            : `Download blocked: URL returned HTTP ${res.status}.`,
+                            ? `تعذّر تنزيل الملف: الخادم أعاد HTTP ${res.status}.`
+                            : `Download failed: server returned HTTP ${res.status}.`,
                         );
+                        return;
                       }
+                      const cr = res.headers.get('content-range') || '';
+                      const cl = res.headers.get('content-length') || '';
+                      const totalMatch = /\/(\d+)$/.exec(cr);
+                      const totalBytes = totalMatch ? Number(totalMatch[1]) : Number(cl || 0);
+                      const sizeLabel =
+                        totalBytes > 1024 * 1024
+                          ? `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                          : totalBytes > 0
+                          ? `${Math.max(1, Math.round(totalBytes / 1024))} KB`
+                          : 'chunked';
+                      setActiveDownloadsMeta((prev) =>
+                        prev[track.id]
+                          ? { ...prev, [track.id]: { ...prev[track.id], quality: `${meta.quality} · HTTP ${res.status} · ${sizeLabel}` } }
+                          : prev,
+                      );
                     })
-                    .catch(() => {});
+                    .catch((e: any) => {
+                      clearTimeout(timer);
+                      if (!pendingDlMetaRef.current[track.id]) return;
+                      const errText = e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'network error').slice(0, 60);
+                      setActiveDownloadsMeta((prev) =>
+                        prev[track.id]
+                          ? { ...prev, [track.id]: { ...prev[track.id], quality: `${meta.quality} · ${errText}` } }
+                          : prev,
+                      );
+                    });
                 }}
                 onCancelDownload={(id) => {
                   NativeStorage.cancelDownload(id);
