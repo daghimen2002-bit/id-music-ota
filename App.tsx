@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Clipboard,
   Modal,
   Platform,
   SafeAreaView,
@@ -650,6 +651,18 @@ export default function App() {
 
   const isFav = (id: string) => state.favorites.some((x) => x.id === id);
   const isDl = (id: string) => state.offlineTracks.some((x) => x.id === id && Boolean(x.localPath));
+  const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleCopyLink = useCallback((tr: Track) => {
+    const url = tr.externalURL || (tr.youtubeVideoId ? `https://www.youtube.com/watch?v=${tr.youtubeVideoId}` : '');
+    if (!url) return;
+    try {
+      Clipboard.setString(url);
+    } catch {}
+    setCopiedTrackId(tr.id);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedTrackId(null), 1800);
+  }, []);
 
   const renderTrackList = (tracks: Track[], numbered = false) =>
     tracks.map((tr, i) => (
@@ -667,6 +680,12 @@ export default function App() {
         onDownload={() => startDownload(tr)}
         onFavorite={() => toggleFavorite(tr)}
         onAddToPlaylist={() => setPlaylistPickerTrack(tr)}
+        onCopyLink={
+          tr.source === 'youtube' && (tr.externalURL || tr.youtubeVideoId)
+            ? () => handleCopyLink(tr)
+            : undefined
+        }
+        copied={copiedTrackId === tr.id}
       />
     ));
 
@@ -1099,12 +1118,18 @@ export default function App() {
               ))}
             </View>
 
-            {ytSearchErr && ytSearchErr !== 'missing_key' && (
+            {ytSearchErr && ytSearchErr !== 'missing_key' && ytSearchErr !== 'youtube_proxy_not_configured' && (
               <View style={{ marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#261416', gap: 6 }}>
                 <Text style={{ color: '#FF99A2', fontSize: 12.5, textAlign: isRTL ? 'right' : 'left', lineHeight: 18 }}>
-                  {ytSearchErr === 'youtube_proxy_not_configured'
-                    ? (isRTL ? 'خادم بحث YouTube الرسمي بانتظار ربط Google Cloud لتفعيله تلقائياً.' : 'Official YouTube search server proxy is waiting for Google Cloud connection.')
-                    : ytSearchErr}
+                  {ytSearchErr}
+                </Text>
+              </View>
+            )}
+
+            {copiedTrackId && (
+              <View style={{ marginHorizontal: 16, marginBottom: 10, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 10, backgroundColor: '#30D15826', alignSelf: 'center' }}>
+                <Text style={{ color: '#30D158', fontSize: 12.5, fontWeight: '700' }}>
+                  {isRTL ? 'تم نسخ رابط الأغنية ✓' : 'Link copied to clipboard ✓'}
                 </Text>
               </View>
             )}
@@ -1134,20 +1159,22 @@ export default function App() {
                   <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
                     {renderTrackList(searchResults)}
                   </View>
-                  <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>
-                    <TouchableOpacity
-                      onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
-                      style={[styles.actionBtn, { backgroundColor: theme.card }]}>
-                      <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
-                        {isRTL ? '▶ فتح البحث في YouTube Music (داخل التطبيق)' : '▶ Open Search in YouTube Music (In-App)'}
+                  {searchFilter !== 'youtube' && (
+                    <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>
+                      <TouchableOpacity
+                        onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
+                        style={[styles.actionBtn, { backgroundColor: theme.card }]}>
+                        <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
+                          {isRTL ? '▶ فتح البحث في YouTube Music (داخل التطبيق)' : '▶ Open Search in YouTube Music (In-App)'}
+                        </Text>
+                      </TouchableOpacity>
+                      <Text style={{ color: '#888', fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
+                        {isRTL
+                          ? 'ملاحظة: يفتح YouTube Music الآن داخل التطبيق مباشرة عبر متصفح مدمج آمن يدعم تسجيل الدخول بـ Google، بينما المقاطع القابلة للتنزيل والكلمات المتزامنة تعمل من Archive وAudius وملفاتك.'
+                          : 'YouTube Music now opens right inside the app via the built-in secure browser (supporting Google sign-in), while full downloads & synced lyrics work from Archive, Audius, and your Files.'}
                       </Text>
-                    </TouchableOpacity>
-                    <Text style={{ color: '#888', fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
-                      {isRTL
-                        ? 'ملاحظة: يفتح YouTube Music الآن داخل التطبيق مباشرة عبر متصفح مدمج آمن يدعم تسجيل الدخول بـ Google، بينما المقاطع القابلة للتنزيل والكلمات المتزامنة تعمل من Archive وAudius وملفاتك.'
-                        : 'YouTube Music now opens right inside the app via the built-in secure browser (supporting Google sign-in), while full downloads & synced lyrics work from Archive, Audius, and your Files.'}
-                    </Text>
-                  </View>
+                    </View>
+                  )}
                 </>
               )
             ) : (

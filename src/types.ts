@@ -18,6 +18,7 @@ export interface Track {
   streamURL?: string;
   downloadURL?: string;
   youtubeVideoId?: string;
+  externalURL?: string;
   isDownloadable: boolean;
   source: TrackSource;
   localFileName?: string;

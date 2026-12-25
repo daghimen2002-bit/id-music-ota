@@ -16,6 +16,8 @@ interface Props {
   onDownload?: () => void;
   onFavorite?: () => void;
   onAddToPlaylist?: () => void;
+  onCopyLink?: () => void;
+  copied?: boolean;
 }
 
 export const TrackRow: React.FC<Props> = ({
@@ -31,6 +33,8 @@ export const TrackRow: React.FC<Props> = ({
   onDownload,
   onFavorite,
   onAddToPlaylist,
+  onCopyLink,
+  copied,
 }) => {
   const badgeColor =
     track.source === 'youtube'
@@ -107,6 +111,26 @@ export const TrackRow: React.FC<Props> = ({
             <Text style={[styles.iconBtn, { color: '#FFFFFF' }]}>↓</Text>
           </TouchableOpacity>
         ) : null}
+
+        {onCopyLink && (
+          <TouchableOpacity
+            onPress={onCopyLink}
+            accessibilityLabel="Copy link"
+            style={[
+              styles.pillAction,
+              copied ? { backgroundColor: '#30D15833' } : null,
+            ]}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+            {copied ? (
+              <Text style={[styles.copyCheck, { color: '#30D158' }]}>✓</Text>
+            ) : (
+              <View style={styles.copyIconWrap}>
+                <View style={styles.copyBack} />
+                <View style={styles.copyFront} />
+              </View>
+            )}
+          </TouchableOpacity>
+        )}
 
         {onFavorite && (
           <TouchableOpacity onPress={onFavorite} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
@@ -191,5 +215,35 @@ const styles = StyleSheet.create({
   pct: {
     fontSize: 11.5,
     fontWeight: '700',
+  },
+  copyIconWrap: {
+    width: 14,
+    height: 14,
+    position: 'relative',
+  },
+  copyBack: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 9,
+    height: 10,
+    borderRadius: 2,
+    borderWidth: 1.4,
+    borderColor: '#A1A1AA',
+  },
+  copyFront: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 9,
+    height: 10,
+    borderRadius: 2,
+    borderWidth: 1.4,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#1C1C1E',
+  },
+  copyCheck: {
+    fontSize: 14,
+    fontWeight: '800',
   },
 });

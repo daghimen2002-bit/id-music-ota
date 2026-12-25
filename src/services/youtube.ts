@@ -1,6 +1,6 @@
 import type { Track } from '../types';
+import { API_BASE_URL } from '../config/fetcherConfig';
 import { NativeStorage } from './native';
-import { SYNC_BASE_URL } from './cloudSync';
 
 const YT_KEY_STORAGE = 'idmusic_yt_api_key_v1';
 const JAMENDO_ID_STORAGE = 'idmusic_jamendo_client_id_v1';
@@ -37,15 +37,37 @@ function parseISODuration(iso: string): number {
   return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
 }
 
+/** Parses "MM:SS" / "HH:MM:SS" string or numeric duration into seconds. */
+function parseDurationString(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  const s = String(raw || '').trim();
+  if (!s) return 0;
+  if (/^\d+$/.test(s)) return Number(s);
+  const parts = s.split(':').map((p) => Number(p.trim()));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+/** Extracts an 11-char YouTube video ID from a plain ID or watch/youtu.be URL. */
+function extractYouTubeId(idRaw: string, urlRaw: string): string {
+  const idClean = (idRaw || '').trim();
+  if (/^[A-Za-z0-9_-]{11}$/.test(idClean)) return idClean;
+  const u = (urlRaw || '').trim();
+  const m = /(?:youtu\.be\/|v=|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/.exec(u);
+  return m ? m[1] : idClean;
+}
+
 export interface YouTubeSearchResponse {
   tracks: Track[];
   error?: string;
 }
 
 /**
- * Official YouTube Data API v3 search (`videoEmbeddable=true`).
- * By default routes securely through the user's `id-music-sync` Cloud Run proxy so ZERO API key is pasted into the app!
- * Falls back to a local on-device key only if provided in Settings.
+ * YouTube search returning playable tracks for the built-in official YouTube IFrame Player API.
+ * By default fetches metadata from `${API_BASE_URL}/search?q=...` (and preserves `item.url` for copy-link).
+ * Never extracts direct YouTube audio streams; tapping a result opens the built-in official player.
  */
 export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 16): Promise<YouTubeSearchResponse> {
   const q = query.trim();
@@ -53,18 +75,43 @@ export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 
   if (!q) return { tracks: [] };
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8500);
+  const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
     if (!key) {
+      const base = API_BASE_URL.replace(/\/+$/, '');
       const pRes = await fetch(
-        `${SYNC_BASE_URL}/api/yt-search?q=${encodeURIComponent(q)}&max=${maxResults}`,
+        `${base}/search?q=${encodeURIComponent(q)}`,
         { signal: ctrl.signal },
       );
-      const pData = await pRes.json();
+      const pData = await pRes.json().catch(() => null);
       if (!pRes.ok) {
-        return { tracks: [], error: pData?.error || `HTTP ${pRes.status}` };
+        const msg = pData?.detail || pData?.error || `HTTP ${pRes.status}`;
+        return { tracks: [], error: String(msg) };
       }
-      return { tracks: Array.isArray(pData?.tracks) ? pData.tracks : [] };
+      const rawResults: any[] = Array.isArray(pData?.results) ? pData.results : [];
+      const tracks: Track[] = [];
+      for (const item of rawResults) {
+        const rawUrl = String(item?.url || '').trim();
+        const vid = extractYouTubeId(String(item?.id || ''), rawUrl);
+        if (!vid) continue;
+        const safeUrl = rawUrl || `https://www.youtube.com/watch?v=${vid}`;
+        tracks.push({
+          id: `yt-${vid}`,
+          youtubeVideoId: vid,
+          externalURL: safeUrl,
+          title: decodeHtml(String(item?.title || 'YouTube Video')),
+          artist: decodeHtml(String(item?.artist || 'YouTube')),
+          album: 'YouTube',
+          duration: parseDurationString(item?.duration),
+          genre: 'YouTube',
+          artworkURL: item?.thumbnail ? String(item.thumbnail) : undefined,
+          isDownloadable: false,
+          source: 'youtube' as const,
+          notes: '',
+        });
+        if (tracks.length >= maxResults) break;
+      }
+      return { tracks };
     }
 
     const searchURL =
@@ -110,6 +157,7 @@ export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 
         return {
           id: `yt-${vid}`,
           youtubeVideoId: vid,
+          externalURL: `https://www.youtube.com/watch?v=${vid}`,
           title: decodeHtml(String(sn.title || 'YouTube Video')),
           artist: decodeHtml(String(sn.channelTitle || 'YouTube')),
           album: 'YouTube',
