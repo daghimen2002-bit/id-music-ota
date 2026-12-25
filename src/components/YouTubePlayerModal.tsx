@@ -71,6 +71,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       : 28;
 
   const [currentTime, setCurrentTime] = useState(0);
+  const [smoothTime, setSmoothTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isYTPlaying, setIsYTPlaying] = useState(true);
   const [ytError, setYtError] = useState<number | null>(null);
@@ -88,6 +89,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const scrollViewH = useRef(260);
   const lastScrolledIdx = useRef(-1);
   const seekGuardRef = useRef<{ target: number; until: number }>({ target: 0, until: 0 });
+  const anchorRef = useRef({ base: 0, at: Date.now() });
   const userScrolling = useRef(false);
   const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -117,6 +119,8 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   useEffect(() => {
     if (!track?.youtubeVideoId) return;
     setCurrentTime(0);
+    setSmoothTime(0);
+    anchorRef.current = { base: 0, at: Date.now() };
     setDuration(track.duration || 0);
     setIsYTPlaying(true);
     setYtError(null);
@@ -142,7 +146,17 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     };
   }, [track?.id, track?.youtubeVideoId, customLyrics]);
 
-  const effectiveLyricTime = Math.max(0, currentTime + lyricOffsetSec);
+  // Smooth 100ms interpolation between 250ms WKWebView progress ticks for tight YouTube lyric sync!
+  useEffect(() => {
+    if (!expanded || !isYTPlaying || syncedLines.length === 0) return;
+    const iv = setInterval(() => {
+      const dt = (Date.now() - anchorRef.current.at) / 1000;
+      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 1.5)));
+    }, 100);
+    return () => clearInterval(iv);
+  }, [expanded, isYTPlaying, syncedLines.length]);
+
+  const effectiveLyricTime = Math.max(0, smoothTime + lyricOffsetSec);
   const activeIdx = useMemo(
     () => findActiveLyricIndex(syncedLines, effectiveLyricTime),
     [syncedLines, effectiveLyricTime],
@@ -216,10 +230,14 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                   if (Date.now() < guard.until) {
                     if (Math.abs(ev.currentTime - guard.target) <= 2.5) {
                       guard.until = 0;
+                      anchorRef.current = { base: ev.currentTime, at: Date.now() };
                       setCurrentTime(ev.currentTime);
+                      setSmoothTime(ev.currentTime);
                     }
                   } else {
+                    anchorRef.current = { base: ev.currentTime, at: Date.now() };
                     setCurrentTime(ev.currentTime);
+                    setSmoothTime(ev.currentTime);
                   }
                 }
                 if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
@@ -345,7 +363,9 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                         userScrolling.current = false;
                         lastScrolledIdx.current = -1;
                         seekGuardRef.current = { target: targetSec, until: Date.now() + 1200 };
+                        anchorRef.current = { base: targetSec, at: Date.now() };
                         setCurrentTime(targetSec);
+                        setSmoothTime(targetSec);
                         sendCmd(`seek:${targetSec.toFixed(1)}`);
                       }}>
                       {isActive ? (

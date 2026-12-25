@@ -13,7 +13,7 @@ export interface LyricsResult {
   source: 'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'none';
 }
 
-const CACHE_KEY = 'idmusic_lrc_cache_v4';
+const CACHE_KEY = 'idmusic_lrc_cache_v5';
 const MAX_CACHE = 100;
 
 let memCache: Record<string, { rawSynced?: string; plain?: string; src?: LyricsResult['source']; ts: number }> | null = null;
@@ -132,17 +132,208 @@ export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): n
   return ans;
 }
 
-function stripNoise(raw: string): string {
-  return cleanTrackTitle(raw)
-    .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|remix|hd|4k|hq|live|cover|clip|music|version|feat\.?|ft\.?)[^)]*\)/gi, '')
-    .replace(/\[[^\]]*(?:official|audio|video|lyric|lyrics|hd|4k|hq|clip|music)[^\]]*\]/gi, '')
-    .replace(/\s[-–—|•]\s.*$/g, '')
+function cleanHomoglyphs(s: string): string {
+  return (s || '')
+    .replace(/а/g, 'a').replace(/А/g, 'A')
+    .replace(/е/g, 'e').replace(/Е/g, 'E')
+    .replace(/о/g, 'o').replace(/О/g, 'O')
+    .replace(/р/g, 'p').replace(/Р/g, 'P')
+    .replace(/с/g, 'c').replace(/С/g, 'C')
+    .replace(/х/g, 'x').replace(/Х/g, 'X')
+    .replace(/і/g, 'i').replace(/І/g, 'I');
+}
+
+/** Turns "@AmrDiab" -> "Amr Diab" cleanly while preserving Arabic names. */
+function expandHandle(raw: string): string {
+  return (raw || '')
+    .replace(/^@+/, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[._]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-function isArabic(text: string): boolean {
-  return /[\u0600-\u06FF]/.test(text);
+function stripNoise(raw: string): string {
+  return cleanTrackTitle(expandHandle(raw))
+    .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|remix|hd|4k|hq|live|cover|clip|music|version|feat\.?|ft\.?|extended|translation|subtitled)[^)]*\)/gi, '')
+    .replace(/\[[^\]]*(?:official|audio|video|lyric|lyrics|hd|4k|hq|clip|music|extended)[^\]]*\]/gi, '')
+    .replace(/\s+\|\s+.*$/g, '')
+    .replace(/\s+[•·]\s+.*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripRemixSuffix(s: string): string {
+  return cleanHomoglyphs(s)
+    .replace(/\b(?:deep\s+house|afro\s+house|tech\s+house|tropical\s+house|house\s+remix|remix|bootleg|extended(?:\s+mix)?|radio\s+edit|club\s+mix|original\s+mix|slowed(?:\s*\+\s*reverb)?|reverb|sped\s+up|speed\s+up|nightcore|acoustic|live|instrumental|karaoke|lyrics?\s+video|official\s+(?:music\s+)?video|music\s+video|hd\s+version|with\s+arabic.*|english\s+translation)\b/gi, ' ')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\[\s*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normText(s: string): string {
+  return cleanHomoglyphs(expandHandle(s || ''))
+    .toLowerCase()
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/\b(el|al|the|feat|ft|official|lyrics|lyric|video|audio|music|version|hd|4k|hq|extended|with|and|arabic|english|translation)\b/g, ' ')
+    .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Phonetic skeleton so Arabic transliterations ("Maktooba" / "Maktoba" / "Maktouba", "Leek" / "Lik", "Tamly" / "Tamally") match reliably. */
+function skelToken(tok: string): string {
+  return tok
+    .replace(/ou|oo|ow/g, 'u')
+    .replace(/ee|ei|ie|ey/g, 'i')
+    .replace(/aa/g, 'a')
+    .replace(/y$/g, 'i')
+    .replace(/ph/g, 'f')
+    .replace(/kh/g, 'k')
+    .replace(/(.)\1+/g, '$1');
+}
+
+function consonantSkel(tok: string): string {
+  if (!/^[a-z]+$/.test(tok)) return '';
+  return tok
+    .replace(/ph/g, 'f')
+    .replace(/kh/g, 'k')
+    .replace(/[aeiouy]+/g, '')
+    .replace(/(.)\1+/g, '$1');
+}
+
+function tokensEqual(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length >= 3 && b.length >= 3 && skelToken(a) === skelToken(b)) return true;
+  if (a.length >= 5 && b.length >= 5 && a[0] === b[0]) {
+    const ca = consonantSkel(a);
+    const cb = consonantSkel(b);
+    if (ca.length >= 3 && ca === cb) return true;
+  }
+  return false;
+}
+
+const CHANNEL_LABEL_RE =
+  /^(?:rotana|mazzika|free\s*music|star\s*casablanca|platinum\s*records|nogoum\s*fm|melody|alarab|arab|music|official|lyrics|vevo|youtube|records|sound|channel|tv|media|productions|studio|audio|video|mix|dj\s*mix|various\s*artists|pure\s*love|leyali\s*music|thirty[\s-]*first\s*music)$/i;
+
+function cleanChannelArtist(raw: string): string {
+  let a = cleanHomoglyphs(expandHandle(raw || ''))
+    .replace(/\s*[-–—]\s*topic$/i, '')
+    .replace(/\s*vevo$/i, '')
+    .replace(/\s*[-–—]\s*[\u0600-\u06FF\s]+$/g, (m) => {
+      // e.g. "Mazzika - مزيكا" -> drop label side if Latin prefix is a label
+      return /mazzika|rotana|melody|nogoum|music|records|tv/i.test(raw) ? '' : m;
+    })
+    .replace(/\s*(?:official(?:\s*channel|\s*music|\s*video)?|music\s*channel)$/i, '')
+    .trim();
+  if (!a || CHANNEL_LABEL_RE.test(a) || /\b(?:vevo|records|mazzika|rotana|productions|official\s+channel)\b/i.test(a)) {
+    return '';
+  }
+  return a;
+}
+
+function splitSegments(s: string): string[] {
+  const parts = s.split(/\s*[\/|]\s*|\s+[-–—]\s+/).map((x) => x.trim()).filter((x) => x.length >= 2);
+  return parts.length ? [s, ...parts] : [s];
+}
+
+function titleMatches(candidateTitle: string, targetTitle: string): boolean {
+  const tClean = normText(stripRemixSuffix(targetTitle) || targetTitle);
+  if (!tClean) return false;
+  const tTokens = tClean.split(' ').filter((w) => w.length >= 2);
+  if (!tTokens.length) return false;
+  const tCompact = tTokens.join('');
+  const tSkelCompact = tTokens.map(skelToken).join('');
+
+  for (const seg of splitSegments(candidateTitle)) {
+    const cClean = normText(stripRemixSuffix(seg) || seg);
+    if (!cClean) continue;
+    const cTokens = cClean.split(' ').filter((w) => w.length >= 2);
+    if (!cTokens.length) continue;
+    const cCompact = cTokens.join('');
+    const cSkelCompact = cTokens.map(skelToken).join('');
+
+    if (cCompact === tCompact || (tSkelCompact.length >= 4 && cSkelCompact === tSkelCompact)) {
+      return true;
+    }
+    if (tCompact.length >= 4 && cCompact.length >= 4) {
+      const minLen = Math.min(tCompact.length, cCompact.length);
+      const maxLen = Math.max(tCompact.length, cCompact.length);
+      if (minLen / maxLen >= 0.50 && (cCompact.includes(tCompact) || tCompact.includes(cCompact))) {
+        return true;
+      }
+      if (minLen / maxLen >= 0.55 && (cSkelCompact.includes(tSkelCompact) || tSkelCompact.includes(cSkelCompact))) {
+        return true;
+      }
+    }
+
+    const matched = tTokens.filter((tw) => cTokens.some((cw) => tokensEqual(tw, cw)));
+    if (tTokens.length === 1 && matched.length === 1 && cTokens.length <= 4) return true;
+    if (tTokens.length === 2 && matched.length === 2) return true;
+    if (tTokens.length >= 3 && matched.length >= Math.max(2, Math.ceil(tTokens.length * 0.6))) return true;
+  }
+  return false;
+}
+
+function artistMatches(candidateArtist: string, candidateTitle: string, targetArtist: string): boolean {
+  const ta = normText(targetArtist);
+  if (!ta) return true;
+  const hay = `${normText(candidateArtist)} ${normText(candidateTitle)}`;
+  const hayTokens = hay.split(' ').filter((w) => w.length >= 2);
+  const hayCompact = hayTokens.join('');
+  const taCompact = ta.replace(/\s+/g, '');
+  if (taCompact.length >= 3 && hayCompact.includes(taCompact)) return true;
+
+  const tokens = ta.split(' ').filter((w) => w.length >= 2);
+  if (!tokens.length) return true;
+  const matched = tokens.filter((tw) => hayTokens.some((hw) => tokensEqual(tw, hw)) || (tw.length >= 4 && hayCompact.includes(tw)));
+  if (tokens.length === 1) return matched.length === 1;
+  return matched.length >= Math.min(2, tokens.length);
+}
+
+function scoreLRCLIBItem(item: any, targetDur?: number): number {
+  let score = item?.syncedLyrics ? 100 : 0;
+  if (targetDur && targetDur > 45 && targetDur < 900) {
+    const cd = Number(item?.duration) || 0;
+    if (cd > 0) score -= Math.abs(cd - targetDur);
+  }
+  return score;
+}
+
+function pickBestLRCLIBItem(
+  items: any[],
+  targetDur?: number,
+  targetArtist = '',
+  targetTitle = '',
+  maxDurDiff = 60,
+): any | null {
+  if (!Array.isArray(items) || !items.length) return null;
+  const hasTitle = normText(targetTitle).length >= 2;
+  const hasArtist = normText(targetArtist).length >= 2;
+  if (!hasTitle) return null;
+
+  const filtered = items.filter((x) => {
+    const hasText =
+      (typeof x?.syncedLyrics === 'string' && x.syncedLyrics.trim().length > 20) ||
+      (typeof x?.plainLyrics === 'string' && x.plainLyrics.trim().length > 20);
+    if (!hasText) return false;
+    const ct = String(x?.trackName || '');
+    const ca = String(x?.artistName || '');
+    if (!titleMatches(ct, targetTitle)) return false;
+    if (hasArtist && !artistMatches(ca, ct, targetArtist)) return false;
+    if (targetDur && targetDur > 45 && targetDur < 900) {
+      const cd = Number(x?.duration) || 0;
+      if (cd > 0 && Math.abs(cd - targetDur) > maxDurDiff) return false;
+    }
+    return true;
+  });
+  if (!filtered.length) return null;
+  filtered.sort((a, b) => scoreLRCLIBItem(b, targetDur) - scoreLRCLIBItem(a, targetDur));
+  return filtered[0];
 }
 
 async function fetchJSON(url: string, timeoutMs = 6500): Promise<any | null> {
@@ -151,7 +342,7 @@ async function fetchJSON(url: string, timeoutMs = 6500): Promise<any | null> {
   try {
     const res = await fetch(url, {
       signal: ctrl.signal,
-      headers: { Accept: 'application/json', 'User-Agent': 'iDMusic/2.1 (iOS)' },
+      headers: { Accept: 'application/json', 'User-Agent': 'iDMusic/2.5 (iOS)' },
     });
     if (!res.ok) return null;
     return await res.json();
@@ -173,135 +364,6 @@ async function queryLRCLIBGet(title: string, artist: string, duration?: number):
   return null;
 }
 
-function cleanHomoglyphs(s: string): string {
-  return (s || '')
-    .replace(/а/g, 'a').replace(/А/g, 'A')
-    .replace(/е/g, 'e').replace(/Е/g, 'E')
-    .replace(/о/g, 'o').replace(/О/g, 'O')
-    .replace(/р/g, 'p').replace(/Р/g, 'P')
-    .replace(/с/g, 'c').replace(/С/g, 'C')
-    .replace(/х/g, 'x').replace(/Х/g, 'X')
-    .replace(/і/g, 'i').replace(/І/g, 'I');
-}
-
-function stripRemixSuffix(s: string): string {
-  return cleanHomoglyphs(s)
-    .replace(/\b(?:deep\s+house|afro\s+house|tech\s+house|tropical\s+house|house\s+remix|remix|bootleg|extended(?:\s+mix)?|radio\s+edit|club\s+mix|original\s+mix|slowed(?:\s*\+\s*reverb)?|reverb|sped\s+up|speed\s+up|nightcore|acoustic|live|instrumental|karaoke)\b/gi, ' ')
-    .replace(/\(\s*\)/g, '')
-    .replace(/\[\s*\]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function normText(s: string): string {
-  return cleanHomoglyphs(s || '')
-    .toLowerCase()
-    .replace(/[إأآا]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/[\u064B-\u065F]/g, '')
-    .replace(/\b(el|al|the|feat|ft|official|lyrics|video|audio)\b/g, ' ')
-    .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-const CHANNEL_LABEL_RE =
-  /^(?:rotana|mazzika|free\s*music|star\s*casablanca|platinum\s*records|nogoum\s*fm|melody|alarab|arab|music|official|lyrics|vevo|youtube|records|sound|channel|tv|media|productions|studio|audio|video|mix|dj\s*mix|various\s*artists)$/i;
-
-function cleanChannelArtist(raw: string): string {
-  let a = cleanHomoglyphs(raw || '')
-    .replace(/\s*[-–—]\s*topic$/i, '')
-    .replace(/\s*vevo$/i, '')
-    .replace(/\s*(?:official(?:\s*channel|\s*music|\s*video)?|music\s*channel)$/i, '')
-    .trim();
-  if (!a || CHANNEL_LABEL_RE.test(a) || /\b(?:vevo|records|mazzika|rotana|productions|official\s+channel)\b/i.test(a)) {
-    return '';
-  }
-  return a;
-}
-
-function titleMatches(candidateTitle: string, targetTitle: string): boolean {
-  const tt = normText(stripRemixSuffix(targetTitle) || targetTitle);
-  const ct = normText(stripRemixSuffix(candidateTitle) || candidateTitle);
-  if (!tt || !ct) return false;
-  if (ct === tt) return true;
-  const ttCompact = tt.replace(/\s+/g, '');
-  const ctCompact = ct.replace(/\s+/g, '');
-  if (ttCompact.length >= 4 && ctCompact.length >= 4) {
-    if (ctCompact === ttCompact) return true;
-    const minLen = Math.min(ttCompact.length, ctCompact.length);
-    const maxLen = Math.max(ttCompact.length, ctCompact.length);
-    if (minLen / maxLen >= 0.55 && (ctCompact.includes(ttCompact) || ttCompact.includes(ctCompact))) {
-      return true;
-    }
-  }
-  const tTokens = tt.split(' ').filter((w) => w.length >= 2);
-  const cTokens = ct.split(' ').filter((w) => w.length >= 2);
-  if (!tTokens.length || !cTokens.length) return false;
-  const matched = tTokens.filter((w) => cTokens.includes(w) || (w.length >= 4 && ctCompact.includes(w)));
-  if (tTokens.length === 1) return matched.length === 1 && cTokens.length <= 3;
-  if (tTokens.length === 2) return matched.length === 2;
-  return matched.length >= Math.max(2, Math.ceil(tTokens.length * 0.65));
-}
-
-function artistMatches(candidateArtist: string, candidateTitle: string, targetArtist: string): boolean {
-  const ta = normText(targetArtist);
-  if (!ta) return true;
-  const hay = `${normText(candidateArtist)} ${normText(candidateTitle)}`;
-  const hayCompact = hay.replace(/\s+/g, '');
-  const tokens = ta.split(' ').filter((w) => w.length >= 3);
-  if (!tokens.length) return true;
-  // Require strong overlap (handles "Ali El Deek" vs "Ali Aldeek" -> "alideek" matches!)
-  if (hayCompact.includes(ta.replace(/\s+/g, ''))) return true;
-  const matched = tokens.filter((w) => hay.includes(w) || hayCompact.includes(w));
-  if (tokens.length === 1) return matched.length === 1;
-  return matched.length >= Math.min(2, tokens.length);
-}
-
-function pickBestLRCLIBItem(
-  items: any[],
-  targetDur?: number,
-  targetArtist = '',
-  targetTitle = '',
-): any | null {
-  if (!Array.isArray(items) || !items.length) return null;
-  const hasTitle = normText(targetTitle).length >= 2;
-  const hasArtist = normText(targetArtist).length >= 3;
-  // NEVER blindly pick an unrelated song! Require title match (and artist match if known).
-  if (!hasTitle && !hasArtist) return null;
-
-  let filtered = items.filter((x) => {
-    const ct = String(x?.trackName || '');
-    const ca = String(x?.artistName || '');
-    if (hasTitle && !titleMatches(ct, targetTitle)) return false;
-    if (hasArtist && !artistMatches(ca, ct, targetArtist)) return false;
-    if (targetDur && targetDur > 45 && targetDur < 900) {
-      const cd = Number(x?.duration) || 0;
-      if (cd > 0 && Math.abs(cd - targetDur) > 35) return false;
-    }
-    return true;
-  });
-  if (!filtered.length) return null;
-  const withSynced = filtered.filter((x) => typeof x?.syncedLyrics === 'string' && x.syncedLyrics.trim().length > 20);
-  const pool = withSynced.length ? withSynced : filtered.filter((x) => typeof x?.plainLyrics === 'string' && x.plainLyrics.trim().length > 20);
-  if (!pool.length) return null;
-  if (targetDur && targetDur > 45 && targetDur < 900) {
-    pool.sort((a, b) => Math.abs((Number(a.duration) || 0) - targetDur) - Math.abs((Number(b.duration) || 0) - targetDur));
-  }
-  return pool[0];
-}
-
-async function resolveEnglishCanonical(title: string, artist: string): Promise<{ title: string; artist: string } | null> {
-  const q = `${title} ${artist}`.trim();
-  const data = await fetchJSON(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=3`, 4500);
-  const item = data?.results?.[0];
-  if (item?.trackName && item?.artistName) {
-    return { title: String(item.trackName), artist: String(item.artistName) };
-  }
-  return null;
-}
-
 function isJunkSavedLyrics(text?: string): boolean {
   if (!text) return true;
   const t = text.trim();
@@ -318,7 +380,6 @@ function cleanKugouLRC(raw: string): { rawSynced: string; plain: string } {
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    // Skip LRC metadata headers like [ar:...], [ti:...], [id:...], [hash:...], [offset:...]
     if (/^\[(?:id|ar|ti|al|by|hash|sign|qq|total|offset|language|kana):/i.test(trimmed)) continue;
     const textOnly = trimmed.replace(/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/g, '').trim();
     if (!textOnly) continue;
@@ -337,17 +398,16 @@ function cleanKugouLRC(raw: string): { rawSynced: string; plain: string } {
 async function fetchKugouSyncedLyrics(
   title: string,
   artist: string,
-  duration?: number
+  duration?: number,
 ): Promise<{ rawSynced: string; plain: string } | null> {
   const hasTitle = normText(title).length >= 2;
-  const hasArtist = normText(artist).length >= 3;
-  // Require BOTH real title and real artist on Kugou to prevent random unrelated lyrics!
+  const hasArtist = normText(artist).length >= 2;
   if (!hasTitle || !hasArtist) return null;
   const query = `${title} ${artist}`.trim();
 
   const searchData = await fetchJSON(
     `https://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=6&platform=WebFilter`,
-    5500
+    5500,
   );
   const songs: any[] = Array.isArray(searchData?.data?.lists) ? searchData.data.lists : [];
   if (!songs.length) return null;
@@ -359,7 +419,7 @@ async function fetchKugouSyncedLyrics(
     if (!artistMatches(ar, sn, artist)) return false;
     if (duration && duration > 45 && duration < 900) {
       const sd = Number(x?.Duration) || 0;
-      if (sd > 0 && Math.abs(sd - duration) > 35) return false;
+      if (sd > 0 && Math.abs(sd - duration) > 60) return false;
     }
     return true;
   });
@@ -367,7 +427,7 @@ async function fetchKugouSyncedLyrics(
 
   if (duration && duration > 45 && duration < 900) {
     matched.sort(
-      (a, b) => Math.abs((Number(a?.Duration) || 0) - duration) - Math.abs((Number(b?.Duration) || 0) - duration)
+      (a, b) => Math.abs((Number(a?.Duration) || 0) - duration) - Math.abs((Number(b?.Duration) || 0) - duration),
     );
   }
 
@@ -376,7 +436,7 @@ async function fetchKugouSyncedLyrics(
     if (!hash) continue;
     const candData = await fetchJSON(
       `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(query)}&hash=${encodeURIComponent(hash)}`,
-      5000
+      5000,
     );
     const cands: any[] = Array.isArray(candData?.candidates) ? candData.candidates : [];
     const best = cands.find((c) => {
@@ -385,14 +445,14 @@ async function fetchKugouSyncedLyrics(
       if (cSong && !titleMatches(cSong, title)) return false;
       if (duration && duration > 45 && duration < 900) {
         const cdSec = (Number(c?.duration) || 0) / 1000;
-        if (cdSec > 0 && Math.abs(cdSec - duration) > 35) return false;
+        if (cdSec > 0 && Math.abs(cdSec - duration) > 60) return false;
       }
       return true;
     });
     if (!best) continue;
     const dl = await fetchJSON(
       `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(String(best.id))}&accesskey=${encodeURIComponent(String(best.accesskey))}&fmt=lrc&charset=utf8`,
-      5500
+      5500,
     );
     const content = typeof dl?.content === 'string' ? dl.content : '';
     if (!content) continue;
@@ -408,9 +468,10 @@ async function fetchKugouSyncedLyrics(
 /**
  * Fetches time-synced LRC lyrics from multiple free, legal sources:
  * 1) LRCLIB (synced + plain)
- * 2) Kugou Synced LRC (great coverage for English & transliterated Arabic songs)
+ * 2) Kugou Synced LRC (English + Arabic songs)
  * 3) api.lyrics.ovh (plain fallback)
- * Strict artist matching prevents unrelated songs from ever appearing.
+ * Bilingual + phonetic-skeleton matching keeps local/Arabic/YouTube songs working accurately
+ * while rejecting unrelated songs.
  */
 export async function fetchSyncedLyrics(track: Track, customText?: string): Promise<LyricsResult> {
   if (customText && !isJunkSavedLyrics(customText)) {
@@ -428,24 +489,53 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     };
   }
 
-  // Clean YouTube channel / Topic / VEVO names; if channel is a label/generic, parse Artist - Title from track.title!
-  const cleanedRawArtist = cleanChannelArtist(track.artist || '');
-  const extracted = extractArtistAndTitle(track.title, cleanedRawArtist);
-  let artist = cleanChannelArtist(extracted.artist);
-  let title = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(extracted.title)));
-  // For YouTube videos whose channel name isn't the singer (e.g. "Artist - Song | Official Video" on a label/fan channel)
-  const ytParsed = track.source === 'youtube' ? extractArtistAndTitle(track.title, '') : null;
-  if (ytParsed && ytParsed.artist && ytParsed.title && cleanChannelArtist(ytParsed.artist)) {
-    const ytArt = cleanChannelArtist(ytParsed.artist);
-    const ytTit = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(ytParsed.title)));
-    if (ytArt && ytTit && (!artist || /\s[-–—]\s/.test(cleanTrackTitle(track.title)))) {
-      artist = ytArt;
-      title = ytTit;
-    }
-  }
-  const isPlaceholder = !artist;
-  const strippedRemixTitle = stripRemixSuffix(title);
   const dur = track.duration && track.duration > 45 ? track.duration : undefined;
+
+  // Build clean (title, artist) candidate pairs to handle:
+  // - Normal local/streamed tracks
+  // - YouTube tracks where track.artist is a label/fan channel ("Rotana", "Mazzika", "Pure Love")
+  // - Titles formatted as "Artist - Song" OR reversed "Song - Artist"
+  // - Handles like "@AmrDiab - Tamally Maak | Official Music Video"
+  const rawArtistClean = cleanChannelArtist(track.artist || '');
+  const primaryExt = extractArtistAndTitle(expandHandle(track.title), rawArtistClean);
+  const titleFromRaw = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(primaryExt.title)));
+  const artistFromRaw = cleanChannelArtist(primaryExt.artist);
+
+  const pairs: Array<{ title: string; artist: string }> = [];
+  const pushPair = (t: string, a: string) => {
+    const ct = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(t))).trim();
+    const ca = cleanChannelArtist(a);
+    if (!ct) return;
+    if (!pairs.some((p) => normText(p.title) === normText(ct) && normText(p.artist) === normText(ca))) {
+      pairs.push({ title: ct, artist: ca });
+    }
+    const stripped = stripRemixSuffix(ct);
+    if (stripped && stripped.length >= 2 && normText(stripped) !== normText(ct)) {
+      if (!pairs.some((p) => normText(p.title) === normText(stripped) && normText(p.artist) === normText(ca))) {
+        pairs.push({ title: stripped, artist: ca });
+      }
+    }
+  };
+
+  // For YouTube or titles containing " - ", also parse Artist - Title directly from track.title!
+  const titleSplit = extractArtistAndTitle(expandHandle(track.title), '');
+  if (titleSplit.artist && titleSplit.title) {
+    pushPair(titleSplit.title, titleSplit.artist);
+    pushPair(titleSplit.artist, titleSplit.title); // Reversed "Song - Artist"
+  }
+  pushPair(titleFromRaw, artistFromRaw);
+  // Also try canonical iTunes/Deezer metadata (with artist AND title-only to defeat fan YouTube channels!)
+  const canonCandidates: Array<{ title: string; artist: string }> = [];
+  const tryMeta = async (mt: string, ma: string) => {
+    const canon = await fetchCanonicalTrackMeta(mt, ma, dur);
+    if (!canon) return;
+    const ct = cleanHomoglyphs(stripNoise(canon.title));
+    const ca = cleanChannelArtist(canon.artist);
+    if (ct && ca) {
+      canonCandidates.push({ title: ct, artist: ca });
+      pushPair(ct, ca);
+    }
+  };
 
   const matchesExact = (cand: any, expectTitle: string, expectArtist: string): boolean => {
     if (!cand || (!cand.syncedLyrics && !cand.plainLyrics)) return false;
@@ -455,96 +545,77 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     if (expectArtist && !artistMatches(ca, ct, expectArtist)) return false;
     if (dur && dur < 900) {
       const cd = Number(cand.duration) || 0;
-      if (cd > 0 && Math.abs(cd - dur) > 35) return false;
+      if (cd > 0 && Math.abs(cd - dur) > 60) return false;
     }
     return true;
   };
 
-  let found = artist ? await queryLRCLIBGet(title, artist, dur) : null;
-  if (found && !matchesExact(found, title, artist)) {
-    found = null;
-  }
-
-  if (!found && title && artist) {
-    const q = `${title} ${artist}`.trim();
-    const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
-    found = pickBestLRCLIBItem(list, dur, artist, title);
-  }
-
-  // Try remix/genre-stripped title with the same artist (fixes "Bad Times Deep House", "Remix", "Slowed", etc.)
-  if (!found && strippedRemixTitle && strippedRemixTitle.length >= 2 && strippedRemixTitle !== title && artist) {
-    found = await queryLRCLIBGet(strippedRemixTitle, artist, dur);
-    if (found && !matchesExact(found, strippedRemixTitle, artist)) {
-      found = null;
+  const tryLRCLIBPair = async (t: string, a: string, allowTitleOnly = false): Promise<any | null> => {
+    if (!t) return null;
+    if (a) {
+      const direct = await queryLRCLIBGet(t, a, dur);
+      if (direct && matchesExact(direct, t, a)) return direct;
+      const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${t} ${a}`)}`);
+      const hit1 = pickBestLRCLIBItem(list, dur, a, t);
+      if (hit1) return hit1;
+      const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(t)}`);
+      const hit2 = pickBestLRCLIBItem(list2, dur, a, t);
+      if (hit2) return hit2;
+    } else if (allowTitleOnly && normText(t).length >= 4) {
+      const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(t)}`);
+      const maxD = dur ? 25 : 60;
+      const hit = pickBestLRCLIBItem(list, dur, '', t, maxD);
+      if (hit) return hit;
     }
-    if (!found) {
-      const listRemix = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${strippedRemixTitle} ${artist}`.trim())}`);
-      found = pickBestLRCLIBItem(listRemix, dur, artist, strippedRemixTitle);
-    }
+    return null;
+  };
+
+  // Pass 1: Direct LRCLIB lookups on all strong (title, artist) pairs
+  let found: any | null = null;
+  for (const p of pairs) {
+    if (!p.artist) continue;
+    found = await tryLRCLIBPair(p.title, p.artist);
+    if (found) break;
   }
 
-  // Try reversed Artist/Title order in case title was "Song - Artist" instead of "Artist - Song"
-  if (!found && isPlaceholder && extracted.artist && title) {
-    const rawArt = cleanChannelArtist(extracted.artist);
-    if (rawArt) {
-      const rev = await queryLRCLIBGet(rawArt, title, dur);
-      if (rev && matchesExact(rev, rawArt, title)) {
-        found = rev;
-      } else {
-        const revList = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${rawArt} ${title}`)}`);
-        found = pickBestLRCLIBItem(revList, dur, title, rawArt);
+  // Pass 2: Mixed Arabic + English script split (with artist when known)
+  if (!found) {
+    for (const baseTitle of [titleFromRaw, titleSplit.title, titleSplit.artist].filter(Boolean)) {
+      const latinOnly = baseTitle.replace(/[\u0600-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const arabicOnly = baseTitle.replace(/[a-zA-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+      for (const part of [latinOnly, arabicOnly]) {
+        if (part.length >= 3 && normText(part) !== normText(baseTitle)) {
+          found = await tryLRCLIBPair(part, artistFromRaw, !artistFromRaw);
+          if (found) break;
+        }
       }
+      if (found) break;
     }
   }
 
-  // Try title-only search ONLY if candidate strictly matches BOTH title AND artist (never random songs!)
-  if (!found && title && artist) {
-    const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(title)}`);
-    found = pickBestLRCLIBItem(list, dur, artist, title);
-  }
-
-  // Mixed Arabic + English titles (e.g. "Elissa Maktooba Leek إليسا مكتوبة ليك") -> try each script separately with strict title+artist!
-  if (!found && title && artist) {
-    const latinOnly = title.replace(/[\u0600-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const arabicOnly = title.replace(/[a-zA-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
-    for (const part of [latinOnly, arabicOnly]) {
-      if (part.length >= 3 && part !== title) {
-        const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(part)}`);
-        found = pickBestLRCLIBItem(list, dur, artist, part);
+  // Pass 3: Canonical iTunes / Deezer lookup (fixes noisy YouTube titles, fan channels, and local filenames!)
+  if (!found) {
+    await tryMeta(titleFromRaw || track.title, artistFromRaw);
+    if (!canonCandidates.length) {
+      await tryMeta(cleanFilenameForLookup(expandHandle(track.title)), '');
+    }
+    for (const cc of canonCandidates) {
+      found = await tryLRCLIBPair(cc.title, cc.artist);
+      if (found) break;
+      const stripped = stripRemixSuffix(cc.title);
+      if (stripped && normText(stripped) !== normText(cc.title)) {
+        found = await tryLRCLIBPair(stripped, cc.artist);
         if (found) break;
       }
     }
   }
 
-  // Canonical iTunes / Deezer lookup fallback (fixes noisy YouTube, Arabic & English titles!)
-  let canonArtist = artist;
-  let canonTitle = strippedRemixTitle || title;
-  if (!found && (title || artist)) {
-    const lookupArtist = artist || '';
-    const canon = await fetchCanonicalTrackMeta(title || track.title, lookupArtist, dur);
-    if (canon) {
-      const ct = cleanHomoglyphs(stripNoise(canon.title));
-      const ctBase = stripRemixSuffix(ct) || ct;
-      const ca = cleanChannelArtist(canon.artist);
-      if (ct && ca) {
-        canonArtist = ca;
-        canonTitle = ctBase;
-        for (const candidateTitle of (ctBase !== ct ? [ct, ctBase] : [ct])) {
-          found = await queryLRCLIBGet(candidateTitle, ca, dur);
-          if (found && !matchesExact(found, candidateTitle, ca)) {
-            found = null;
-          }
-          if (!found) {
-            const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${candidateTitle} ${ca}`)}`);
-            found = pickBestLRCLIBItem(list, dur, ca, candidateTitle);
-          }
-          if (!found) {
-            const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(candidateTitle)}`);
-            found = pickBestLRCLIBItem(list2, dur, ca, candidateTitle);
-          }
-          if (found) break;
-        }
-      }
+  // Pass 4: Safe title-only fallback for local downloaded tracks missing artist tags (strict title + ±25s duration)
+  if (!found && pairs.length > 0) {
+    for (const p of pairs.slice(0, 3)) {
+      if (p.artist) continue;
+      found = await tryLRCLIBPair(p.title, '', true);
+      if (found) break;
     }
   }
 
@@ -559,14 +630,10 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     };
   }
 
-  // Source #2: Kugou HTTPS Synced LRC (ONLY when both real title AND real artist match strictly!)
-  const kugouAttempts: Array<[string, string]> = [];
-  if (canonTitle && canonArtist) kugouAttempts.push([canonTitle, canonArtist]);
-  if (title && artist && (title !== canonTitle || artist !== canonArtist)) {
-    kugouAttempts.push([title, artist]);
-  }
-  for (const [kt, ka] of kugouAttempts) {
-    const kg = await fetchKugouSyncedLyrics(kt, ka, dur);
+  // Source #2: Kugou HTTPS Synced LRC (strict bilingual title + artist matching!)
+  const kugouPairs = [...canonCandidates, ...pairs.filter((p) => Boolean(p.artist))];
+  for (const kp of kugouPairs.slice(0, 3)) {
+    const kg = await fetchKugouSyncedLyrics(kp.title, kp.artist, dur);
     if (kg) {
       await saveCacheEntry(track.id, { rawSynced: kg.rawSynced, plain: kg.plain, src: 'kugou' });
       return {
@@ -578,10 +645,11 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   }
 
   // Source #3: free legal plain-lyrics fallback api.lyrics.ovh (requires exact artist + title!)
-  if (canonArtist && canonTitle) {
+  for (const op of kugouPairs.slice(0, 2)) {
+    if (!op.artist || !op.title) continue;
     const ovh = await fetchJSON(
-      `https://api.lyrics.ovh/v1/${encodeURIComponent(canonArtist)}/${encodeURIComponent(canonTitle)}`,
-      5000
+      `https://api.lyrics.ovh/v1/${encodeURIComponent(op.artist)}/${encodeURIComponent(op.title)}`,
+      5000,
     );
     const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
     if (ovhText.length > 30) {

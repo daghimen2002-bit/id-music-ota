@@ -33,7 +33,7 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
   const totalWeight = weights.reduce((a, b) => a + b, 0);
   // Cap line singing span so long instrumental pauses never stretch a short line slowly!
   const rawSpan = Math.max(0.45, (endSec - startSec) * 0.90);
-  const naturalMaxSpan = Math.max(1.2, words.length * 0.72);
+  const naturalMaxSpan = Math.max(1.5, words.length * 0.90);
   const span = Math.min(rawSpan, naturalMaxSpan);
   const elapsed = Math.max(0, currentTime - startSec);
   const lineFinished = elapsed >= span + 0.25;
