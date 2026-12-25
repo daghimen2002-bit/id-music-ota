@@ -39,7 +39,7 @@ RCT_EXPORT_MODULE(IDStorageModule);
     cfg.waitsForConnectivity = YES;
     cfg.timeoutIntervalForRequest = 30.0;
     cfg.timeoutIntervalForResource = 600.0;
-    cfg.httpMaximumConnectionsPerHost = 6;
+    cfg.HTTPMaximumConnectionsPerHost = 6;
     cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     cfg.networkServiceType = NSURLNetworkServiceTypeResponsiveData;
     _dlSession = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
