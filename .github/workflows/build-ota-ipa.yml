@@ -164,6 +164,7 @@ jobs:
             **iD Music v2.4.1 (Build 8)** (`com.idaghamin.music`).
 
             ### What's New in v2.4.1
+            - **Official iOS Music Haptics Support (`Settings → Accessibility → Music Haptics → Available Apps`):** Declared `MusicHapticsSupported = YES` in `Info.plist` and automatically resolves & publishes real track ISRCs (`MPNowPlayingInfoPropertyInternationalStandardRecordingCode`) via Deezer API so Apple's system Music Haptics daemon can run smoothly even in the background and Lock Screen (`Full Mix` / `Vocals Only` / `Strong`) for known songs.
             - **Dedicated CoreHaptics Background Queue (`IDAudioModule.m`):** Moved the 25 Hz `AVPlayer` periodic observer and all `CHHapticEngine` IPC calls off the iOS main UI thread onto a dedicated serial queue so buttons stay instant.
             - **Native Download Progress Throttle (`IDStorageModule.m`):** Throttled `onDownloadProgress` events at the Objective-C layer (`>= 0.30s` or `>= 3%` jump) to prevent flooding the React Native bridge.
             - **All OTA Updates Baked In (`v2.3.1` → `v2.4.5` / `OTA #29`):**

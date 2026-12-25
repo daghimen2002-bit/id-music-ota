@@ -15,6 +15,9 @@
 @property (atomic, strong) NSDictionary *currentMeta;
 @property (nonatomic, strong) UIImage *cachedArtwork;
 @property (nonatomic, copy) NSString *cachedArtworkURL;
+@property (atomic, copy) NSString *cachedISRC;
+@property (atomic, copy) NSString *isrcTrackKey;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *isrcCache;
 @property (atomic, assign) BOOL isPlaying;
 @property (atomic, assign) BOOL isBuffering;
 @property (atomic, assign) float playbackRate;
@@ -67,6 +70,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
   if (self) {
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
     _hapticsQueue = dispatch_queue_create("com.idaghamin.music.haptics", attr);
+    _isrcCache = [NSMutableDictionary dictionary];
     _player = [[AVPlayer alloc] init];
     _player.automaticallyWaitsToMinimizeStalling = YES;
     _playbackRate = 1.0f;
@@ -727,7 +731,76 @@ RCT_EXPORT_MODULE(IDAudioModule);
       return img;
     }];
   }
+  if (@available(iOS 18.0, *)) {
+    NSString *isrc = _cachedISRC;
+    if (isrc.length > 0) {
+      info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc;
+    }
+  }
   [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = info;
+}
+
+- (void)resolveISRCForMeta:(NSDictionary *)meta trackKey:(NSString *)key {
+  self.isrcTrackKey = key;
+  NSString *direct = [meta[@"isrc"] isKindOfClass:[NSString class]] ? meta[@"isrc"] : @"";
+  if (direct.length >= 10) {
+    self.cachedISRC = direct;
+    [self updateNowPlaying];
+    return;
+  }
+  NSString *cached = nil;
+  @synchronized(self.isrcCache) {
+    cached = self.isrcCache[key];
+  }
+  if (cached) {
+    self.cachedISRC = cached.length > 0 ? cached : nil;
+    [self updateNowPlaying];
+    return;
+  }
+  self.cachedISRC = nil;
+
+  NSString *title = [meta[@"title"] isKindOfClass:[NSString class]] ? meta[@"title"] : @"";
+  NSString *artist = [meta[@"artist"] isKindOfClass:[NSString class]] ? meta[@"artist"] : @"";
+  NSString *lowerA = [artist lowercaseString];
+  if ([lowerA containsString:@"ملف محلي"] || [lowerA isEqualToString:@"local"] || [lowerA isEqualToString:@"downloaded"] || [lowerA isEqualToString:@"imported"]) {
+    artist = @"";
+  }
+  NSString *query = [[NSString stringWithFormat:@"%@ %@", title, artist] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  if (query.length < 2) return;
+
+  NSString *enc = [query stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+  NSURL *searchURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/search?q=%@&limit=1", enc ?: @""]];
+  if (!searchURL) return;
+
+  __weak typeof(self) weakSelf = self;
+  [[[NSURLSession sharedSession] dataTaskWithURL:searchURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+    __strong typeof(weakSelf) s = weakSelf;
+    if (!s || !data || ![s.isrcTrackKey isEqualToString:key]) return;
+    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSArray *arr = [json[@"data"] isKindOfClass:[NSArray class]] ? json[@"data"] : nil;
+    NSNumber *trackId = arr.count > 0 ? arr[0][@"id"] : nil;
+    if (!trackId) {
+      @synchronized(s.isrcCache) { s.isrcCache[key] = @""; }
+      return;
+    }
+    NSURL *detailURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/track/%@", trackId]];
+    if (!detailURL) return;
+    [[[NSURLSession sharedSession] dataTaskWithURL:detailURL completionHandler:^(NSData *d2, NSURLResponse *r2, NSError *e2) {
+      __strong typeof(weakSelf) s2 = weakSelf;
+      if (!s2 || !d2 || ![s2.isrcTrackKey isEqualToString:key]) return;
+      NSDictionary *tj = [NSJSONSerialization JSONObjectWithData:d2 options:0 error:nil];
+      NSString *isrc = [tj[@"isrc"] isKindOfClass:[NSString class]] ? tj[@"isrc"] : @"";
+      @synchronized(s2.isrcCache) { s2.isrcCache[key] = isrc; }
+      if (isrc.length >= 10) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if ([s2.isrcTrackKey isEqualToString:key]) {
+            s2.cachedISRC = isrc;
+            [s2 updateNowPlaying];
+          }
+        });
+      }
+    }] resume];
+  }] resume];
 }
 
 - (void)loadArtworkForMeta:(NSDictionary *)meta {
@@ -833,6 +906,7 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
     [self->_player playImmediatelyAtRate:self->_playbackRate];
     self->_isPlaying = YES;
     [self loadArtworkForMeta:self->_currentMeta];
+    [self resolveISRCForMeta:self->_currentMeta trackKey:key];
     [self updateNowPlaying];
     [self prepareHapticsForURL:url trackKey:key];
   });
