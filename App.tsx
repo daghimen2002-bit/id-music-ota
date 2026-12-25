@@ -438,19 +438,24 @@ export default function App() {
       ...prev,
       recentSearches: [q, ...prev.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 12),
     }));
-    const fast = await searchFast(q, f);
+    const { tracks: fast, expansionHints } = await searchFast(q, f);
     if (searchTokenRef.current !== tok) return;
     setSearchResults(fast);
     setSearching(false);
 
     if (f === 'all') {
       setLoadingArch(true);
-      const arch = await searchArchive(q, 8);
+      const arch = await searchArchive(q, 14, expansionHints);
       if (searchTokenRef.current !== tok) return;
       if (arch.length > 0) {
         setSearchResults((prev) => {
           const seen = new Set(prev.map((x) => x.id));
-          return [...prev, ...arch.filter((x) => !seen.has(x.id))];
+          const merged = [...arch.filter((x) => !seen.has(x.id)), ...prev];
+          // Rank FULL downloadable tracks (Archive & Audius) ahead of 30s previews!
+          return merged.sort((a, b) => {
+            const rank = (t: Track) => (t.source === 'archive' ? 0 : t.source === 'audius' ? 1 : t.source === 'local' ? 0 : 2);
+            return rank(a) - rank(b);
+          });
         });
       }
       setLoadingArch(false);
@@ -796,13 +801,13 @@ export default function App() {
               />
             </View>
 
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8, marginBottom: 12 }}>
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8, marginBottom: 12 }}>
               {([
                 ['all', s.filterAll],
                 ['audius', s.filterAudius],
+                ['archive', s.filterArchive],
                 ['deezer', s.filterDeezer],
                 ['itunes', s.filterItunes],
-                ['archive', s.filterArchive],
               ] as [SearchFilter, string][]).map(([k, lbl]) => (
                 <TouchableOpacity
                   key={k}
@@ -814,29 +819,47 @@ export default function App() {
                   <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>{lbl}</Text>
                 </TouchableOpacity>
               ))}
-            </ScrollView>
+            </View>
 
             {searching && searchResults.length === 0 ? (
               <ActivityIndicator color={theme.accent} style={{ marginVertical: 40 }} />
             ) : hasSearched ? (
               searchResults.length === 0 && !loadingArch ? (
-                <Text style={{ color: '#999', textAlign: 'center', marginTop: 40, fontSize: 16 }}>{s.noResults}</Text>
-              ) : (
-                <>
-                  {renderTrackList(searchResults)}
-                  {loadingArch && (
-                    <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, padding: 12 }}>
-                      <ActivityIndicator size="small" color={theme.accent} />
-                      <Text style={{ color: '#999', fontSize: 12 }}>{s.loadingArchive}</Text>
-                    </View>
-                  )}
+                <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
+                  <Text style={{ color: '#999', textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
                   <TouchableOpacity
                     onPress={() => NativeStorage.openExternalURL(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
-                    style={[styles.actionBtn, { backgroundColor: theme.card, marginHorizontal: 16, marginTop: 14 }]}>
+                    style={[styles.actionBtn, { backgroundColor: theme.card, paddingHorizontal: 20 }]}>
                     <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
-                      {isRTL ? '↗ فتح البحث كاملاً في YouTube Music' : '↗ Open full search in YouTube Music'}
+                      {isRTL ? '↗ فتح في YouTube Music (المتصفح)' : '↗ Open in YouTube Music (Browser)'}
                     </Text>
                   </TouchableOpacity>
+                </View>
+              ) : (
+                <>
+                  {loadingArch && (
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 }}>
+                      <ActivityIndicator size="small" color={theme.accent} />
+                      <Text style={{ color: '#AAA', fontSize: 12 }}>{s.loadingArchive}</Text>
+                    </View>
+                  )}
+                  <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
+                    {renderTrackList(searchResults)}
+                  </View>
+                  <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>
+                    <TouchableOpacity
+                      onPress={() => NativeStorage.openExternalURL(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
+                      style={[styles.actionBtn, { backgroundColor: theme.card }]}>
+                      <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
+                        {isRTL ? '↗ فتح البحث في YouTube Music (المتصفح)' : '↗ Open in YouTube Music (Browser)'}
+                      </Text>
+                    </TouchableOpacity>
+                    <Text style={{ color: '#888', fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
+                      {isRTL
+                        ? 'ملاحظة: المقاطع الكاملة القابلة للتنزيل داخل التطبيق تظهر تلقائياً من Archive وAudius (أو ملفاتك في Files)، بينما YouTube يفتح في المتصفح احتراماً لشروط المنصة.'
+                        : 'Full downloadable tracks inside the app come from Archive, Audius, or your Files; YouTube opens in browser to respect platform terms.'}
+                    </Text>
+                  </View>
                 </>
               )
             ) : (

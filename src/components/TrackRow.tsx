@@ -95,22 +95,22 @@ export const TrackRow: React.FC<Props> = ({
         {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
           <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
         ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
-          <TouchableOpacity onPress={onDownload} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
-            <Text style={styles.iconBtn}>↓</Text>
+          <TouchableOpacity onPress={onDownload} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+            <Text style={[styles.iconBtn, { color: '#FFFFFF' }]}>↓</Text>
           </TouchableOpacity>
         ) : null}
 
         {onFavorite && (
-          <TouchableOpacity onPress={onFavorite} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
-            <Text style={[styles.iconBtn, { color: isFavorite ? accent : '#8E8E93' }]}>
+          <TouchableOpacity onPress={onFavorite} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+            <Text style={[styles.iconBtn, { color: isFavorite ? accent : '#E5E5EA' }]}>
               {isFavorite ? '♥' : '♡'}
             </Text>
           </TouchableOpacity>
         )}
 
         {onAddToPlaylist && (
-          <TouchableOpacity onPress={onAddToPlaylist} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
-            <Text style={styles.iconBtn}>＋</Text>
+          <TouchableOpacity onPress={onAddToPlaylist} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+            <Text style={[styles.iconBtn, { color: '#E5E5EA' }]}>＋</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -166,13 +166,19 @@ const styles = StyleSheet.create({
   },
   actions: {
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
+  },
+  pillAction: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   iconBtn: {
-    fontSize: 18,
-    color: '#C4C4CC',
-    fontWeight: '600',
-    paddingHorizontal: 2,
+    fontSize: 16,
+    fontWeight: '700',
   },
   pct: {
     fontSize: 11.5,
