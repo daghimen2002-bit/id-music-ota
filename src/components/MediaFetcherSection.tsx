@@ -127,7 +127,12 @@ export const MediaFetcherSection: React.FC<Props> = ({
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        const msg = json?.error || json?.message || `HTTP ${res.status}`;
+        const detail = typeof json?.detail === 'string'
+          ? json.detail
+          : Array.isArray(json?.detail)
+          ? json.detail.map((d: any) => d?.msg || '').filter(Boolean).join(', ')
+          : '';
+        const msg = detail || json?.error || json?.message || `HTTP ${res.status}`;
         throw new Error(msg);
       }
       if (!json || !Array.isArray(json.formats) || json.formats.length === 0) {
