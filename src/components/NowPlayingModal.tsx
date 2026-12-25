@@ -205,7 +205,12 @@ export const NowPlayingModal: React.FC<Props> = ({
   const handleBarPress = (e: any) => {
     const x = e.nativeEvent.locationX;
     const ratio = Math.min(Math.max(x / Math.max(barWidth, 1), 0), 1);
-    onSeek(ratio * total);
+    const targetSec = ratio * total;
+    userScrolling.current = false;
+    lastScrolledIdx.current = -1;
+    anchorRef.current = { base: targetSec, at: Date.now() };
+    setSmoothTime(targetSec);
+    onSeek(targetSec);
   };
 
   const handleUserScrollStart = () => {

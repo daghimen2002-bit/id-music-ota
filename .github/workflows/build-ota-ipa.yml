@@ -168,13 +168,16 @@ jobs:
               - `IDAudioModule.m` now emits `AVAudioSession.outputLatency` and tightens playback telemetry to **`~15 Hz` (`0.065s`)** off the main thread.
               - `NowPlayingModal` subtracts active AirPods/Bluetooth `outputLatency` so lyrics land right when the voice hits your ears, driven by a **`50ms` (`20 Hz`) bounded clock** (`<= 0.45s` drift cap).
               - **Enhanced LRC (`<mm:ss.xx>word`)** word-by-word timestamp support + smooth Apple Music Sing–style luminous word ramp.
-            - **Local File Seek & Stall Fix (`IDAudioModule.m`):**
-              - Replaced `kCMTimeZero` tolerance in `seekInternal:` with `0.5s` tolerance so fragmented M4A / VBR MP3 local files never stall after tapping a lyric line or dragging the scrub bar.
-              - Resumes `playImmediatelyAtRate:` cleanly in the seek completion handler and emits updated `CMTime` immediately.
+            - **All-Songs Seek & Stall Fix (`IDAudioModule.m`):**
+              - Replaced `playImmediatelyAtRate:` with buffer-safe `play`/`rate` across `play:`, `resumeInternal`, and `seekInternal:` (fixes playback stopping after ~2 words on both local AND streamed tracks!).
+              - Added `cancelPendingSeeks`, duration clamping, and `0.5s` tolerance in `seekInternal:` so rapid scrub-bar or lyric taps never stall `AVPlayer`.
               - Reports **real `AVPlayer.timeControlStatus`** instead of manual `_isPlaying` and observes `AVPlayerItemFailedToPlayToEndTimeNotification`.
-            - **Includes Everything from `v2.5.0` & `OTA #30–#36`:**
-              - Official iOS 18+ **Music Haptics** (`MusicHapticsSupported = true`, Deezer ISRC, smart `MAMusicHapticsManager` handoff), AirPods haptics latency compensation, zero-lag `_hapticsQueue`, native download throttling, red frosted-glass `iD` icon, bilingual + Arabic→English cross-script lyrics matcher (cache `v5`), ironclad end-of-track guard, YouTube `50ms` smooth sync with buffering freeze & `−/+ 0.5s` adjuster.
-              - Embedded OTA version bumped to `36`.
+            - **Enhanced Apple Music Haptics Metadata:**
+              - Added `MPNowPlayingInfoPropertyMediaType = Audio` and `MPNowPlayingInfoPropertyIsLiveStream = NO`.
+              - Added Arabic→English `iTunes → Deezer` ISRC fallback (e.g., `مكتوبة ليك - اليسا` → `LBA081122404`).
+            - **Includes Everything from `v2.5.0` & `OTA #30–#37`:**
+              - Official iOS 18+ **Music Haptics** (`MusicHapticsSupported = true`, smart `MAMusicHapticsManager` handoff), AirPods haptics latency compensation, zero-lag `_hapticsQueue`, native download throttling, red frosted-glass `iD` icon, bilingual + Arabic→English cross-script lyrics matcher (cache `v5`), ironclad end-of-track guard, YouTube `50ms` smooth sync with buffering freeze & `−/+ 0.5s` adjuster.
+              - Embedded OTA version bumped to `37`.
           files: iD-Music-OTA-v2.5.1-unsigned.ipa
           draft: false
           prerelease: false

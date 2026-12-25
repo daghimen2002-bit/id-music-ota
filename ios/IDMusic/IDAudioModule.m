@@ -757,7 +757,9 @@ RCT_EXPORT_MODULE(IDAudioModule);
     MPMediaItemPropertyAlbumTitle: _currentMeta[@"album"] ?: @"",
     MPNowPlayingInfoPropertyElapsedPlaybackTime: @(cur),
     MPNowPlayingInfoPropertyPlaybackRate: _isPlaying ? @(_playbackRate) : @0,
-    MPMediaItemPropertyPlaybackDuration: @(dur)
+    MPMediaItemPropertyPlaybackDuration: @(dur),
+    MPNowPlayingInfoPropertyMediaType: @(MPNowPlayingInfoMediaTypeAudio),
+    MPNowPlayingInfoPropertyIsLiveStream: @NO
   } mutableCopy];
   if (_cachedArtwork) {
     UIImage *img = _cachedArtwork;
@@ -926,16 +928,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
   if (!searchURL) return;
 
   __weak typeof(self) weakSelf = self;
-  [[[NSURLSession sharedSession] dataTaskWithURL:searchURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
-    __strong typeof(weakSelf) s = weakSelf;
-    if (!s || !data || ![s.isrcTrackKey isEqualToString:key]) return;
-    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    NSArray *arr = [json[@"data"] isKindOfClass:[NSArray class]] ? json[@"data"] : nil;
-    NSNumber *trackId = arr.count > 0 ? arr[0][@"id"] : nil;
-    if (!trackId) {
-      @synchronized(s.isrcCache) { s.isrcCache[key] = @""; }
-      return;
-    }
+  void (^fetchDeezerISRC)(NSNumber *) = ^(NSNumber *trackId) {
     NSURL *detailURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/track/%@", trackId]];
     if (!detailURL) return;
     [[[NSURLSession sharedSession] dataTaskWithURL:detailURL completionHandler:^(NSData *d2, NSURLResponse *r2, NSError *e2) {
@@ -953,6 +946,53 @@ RCT_EXPORT_MODULE(IDAudioModule);
           }
         });
       }
+    }] resume];
+  };
+
+  [[[NSURLSession sharedSession] dataTaskWithURL:searchURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+    __strong typeof(weakSelf) s = weakSelf;
+    if (!s || !data || ![s.isrcTrackKey isEqualToString:key]) return;
+    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSArray *arr = [json[@"data"] isKindOfClass:[NSArray class]] ? json[@"data"] : nil;
+    NSNumber *trackId = arr.count > 0 ? arr[0][@"id"] : nil;
+    if (trackId) {
+      fetchDeezerISRC(trackId);
+      return;
+    }
+    // Arabic -> English fallback via iTunes Search API when Deezer has no direct Arabic index hit
+    NSURL *itURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://itunes.apple.com/search?term=%@&media=music&entity=song&limit=1", enc ?: @""]];
+    if (!itURL) {
+      @synchronized(s.isrcCache) { s.isrcCache[key] = @""; }
+      return;
+    }
+    [[[NSURLSession sharedSession] dataTaskWithURL:itURL completionHandler:^(NSData *itData, NSURLResponse *itResp, NSError *itErr) {
+      __strong typeof(weakSelf) s3 = weakSelf;
+      if (!s3 || ![s3.isrcTrackKey isEqualToString:key]) return;
+      NSDictionary *itJson = itData ? [NSJSONSerialization JSONObjectWithData:itData options:0 error:nil] : nil;
+      NSArray *itRes = [itJson[@"results"] isKindOfClass:[NSArray class]] ? itJson[@"results"] : nil;
+      NSDictionary *first = itRes.count > 0 ? itRes[0] : nil;
+      NSString *tName = [first[@"trackName"] isKindOfClass:[NSString class]] ? first[@"trackName"] : @"";
+      NSString *aName = [first[@"artistName"] isKindOfClass:[NSString class]] ? first[@"artistName"] : @"";
+      NSString *q2 = [[NSString stringWithFormat:@"%@ %@", aName, tName] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+      if (q2.length < 2) {
+        @synchronized(s3.isrcCache) { s3.isrcCache[key] = @""; }
+        return;
+      }
+      NSString *enc2 = [q2 stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+      NSURL *dz2 = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/search?q=%@&limit=1", enc2 ?: @""]];
+      if (!dz2) return;
+      [[[NSURLSession sharedSession] dataTaskWithURL:dz2 completionHandler:^(NSData *d3, NSURLResponse *r3, NSError *e3) {
+        __strong typeof(weakSelf) s4 = weakSelf;
+        if (!s4 || ![s4.isrcTrackKey isEqualToString:key]) return;
+        NSDictionary *j3 = d3 ? [NSJSONSerialization JSONObjectWithData:d3 options:0 error:nil] : nil;
+        NSArray *a3 = [j3[@"data"] isKindOfClass:[NSArray class]] ? j3[@"data"] : nil;
+        NSNumber *id2 = a3.count > 0 ? a3[0][@"id"] : nil;
+        if (!id2) {
+          @synchronized(s4.isrcCache) { s4.isrcCache[key] = @""; }
+          return;
+        }
+        fetchDeezerISRC(id2);
+      }] resume];
     }] resume];
   }] resume];
 }
@@ -1001,7 +1041,8 @@ RCT_EXPORT_MODULE(IDAudioModule);
 
 - (void)resumeInternal {
   [[AVAudioSession sharedInstance] setActive:YES error:nil];
-  [_player playImmediatelyAtRate:_playbackRate];
+  [_player play];
+  if (_playbackRate != 1.0f) _player.rate = _playbackRate;
   _isPlaying = YES;
   if (_hapticsEnabled && _bassEnv.count > 0) {
     dispatch_async(self.hapticsQueue, ^{
@@ -1012,7 +1053,15 @@ RCT_EXPORT_MODULE(IDAudioModule);
 }
 
 - (void)seekInternal:(double)seconds {
-  if (seconds < 0) seconds = 0;
+  if (!isfinite(seconds) || seconds < 0) seconds = 0;
+  double dur = CMTimeGetSeconds(_player.currentItem.duration);
+  if (!isfinite(dur) || dur <= 0) dur = [_currentMeta[@"duration"] doubleValue];
+  if (isfinite(dur) && dur > 1.0 && seconds > dur - 0.5) {
+    seconds = dur - 0.5;
+  }
+  AVPlayerItem *curItem = _player.currentItem;
+  if (!curItem) return;
+  [curItem cancelPendingSeeks];
   CMTime t = CMTimeMakeWithSeconds(seconds, 600);
   CMTime tol = CMTimeMakeWithSeconds(0.5, 600);
   __weak typeof(self) weakSelf = self;
@@ -1020,11 +1069,14 @@ RCT_EXPORT_MODULE(IDAudioModule);
     dispatch_async(dispatch_get_main_queue(), ^{
       __strong typeof(weakSelf) s = weakSelf;
       if (!s) return;
-      s.lastFrameIdx = -1;
-      s.lastKickTime = -1.0;
-      s.lastSnareTime = -1.0;
+      dispatch_async(s.hapticsQueue, ^{
+        s.lastFrameIdx = -1;
+        s.lastKickTime = -1.0;
+        s.lastSnareTime = -1.0;
+      });
       if (finished && s.isPlaying) {
-        [s.player playImmediatelyAtRate:s.playbackRate];
+        [s.player play];
+        if (s.playbackRate != 1.0f) s.player.rate = s.playbackRate;
       }
       [s updateNowPlaying];
       [s emitPlaybackStateNow];
@@ -1083,7 +1135,8 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
     [[AVAudioSession sharedInstance] setActive:YES error:nil];
     [self refreshOutputLatency];
     [self->_player replaceCurrentItemWithPlayerItem:item];
-    [self->_player playImmediatelyAtRate:self->_playbackRate];
+    [self->_player play];
+    if (self->_playbackRate != 1.0f) self->_player.rate = self->_playbackRate;
     self->_isPlaying = YES;
     [self loadArtworkForMeta:self->_currentMeta];
     [self resolveISRCForMeta:self->_currentMeta trackKey:key];

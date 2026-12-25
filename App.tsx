@@ -1738,8 +1738,10 @@ export default function App() {
         onPrev={playPrev}
         onSeek={(sec) => {
           const target = Math.max(0, sec);
-          const wasPlaying = isPlayingRef.current;
-          if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+          if (seekResumeTimerRef.current) {
+            clearTimeout(seekResumeTimerRef.current);
+            seekResumeTimerRef.current = null;
+          }
           lastSeekAtRef.current = Date.now();
           lastSeekTargetRef.current = target;
           seekGuardUntilRef.current = Date.now() + 700;
@@ -1747,11 +1749,6 @@ export default function App() {
           lastTimeEmitRef.current = Date.now();
           setCurrentTime(target);
           NativeAudio.seek(target);
-          if (wasPlaying) {
-            seekResumeTimerRef.current = setTimeout(() => {
-              if (isPlayingRef.current) NativeAudio.resume();
-            }, 350);
-          }
         }}
         onToggleShuffle={() => setIsShuffle((v) => !v)}
         onCycleRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
