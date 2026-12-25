@@ -152,19 +152,29 @@ async function resolveEnglishCanonical(title: string, artist: string): Promise<{
   return null;
 }
 
+function isJunkSavedLyrics(text?: string): boolean {
+  if (!text) return true;
+  const t = text.trim();
+  if (!t) return true;
+  if (/^Internet Archive\s*[•·\-]/i.test(t)) return true;
+  if (/^Official 30s (?:Deezer|iTunes) Preview/i.test(t)) return true;
+  if (t.length < 180 && /(?:internet archive|y\s*2\s*mate\.com|yt2mp3)/i.test(t)) return true;
+  return false;
+}
+
 /**
  * Fetches time-synced LRC lyrics from LRCLIB (free & legal community database).
  * Supports both Arabic and English tracks, with iTunes canonical expansion if needed.
  */
 export async function fetchSyncedLyrics(track: Track, customText?: string): Promise<LyricsResult> {
-  if (customText && customText.trim()) {
+  if (customText && !isJunkSavedLyrics(customText)) {
     const parsed = parseLRC(customText);
     return { synced: parsed, plain: customText.trim(), source: 'custom' };
   }
 
   const cache = await loadCache();
   const hit = cache[track.id];
-  if (hit && (hit.rawSynced || hit.plain)) {
+  if (hit && (hit.rawSynced || (hit.plain && !isJunkSavedLyrics(hit.plain)))) {
     return {
       synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
       plain: hit.plain || '',
@@ -173,7 +183,7 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   }
 
   const title = stripNoise(track.title);
-  const artist = (track.artist || '').replace(/^(Local File|Unknown|Archive)$/i, '').trim();
+  const artist = (track.artist || '').replace(/^(Local File|Unknown|Archive|Internet Archive)$/i, '').trim();
   const dur = track.duration || undefined;
 
   let found = await queryLRCLIBGet(title, artist, dur);
@@ -188,6 +198,19 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   if (!found && title && artist) {
     const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(title)}`);
     found = pickBestLRCLIBItem(list, dur);
+  }
+
+  // Mixed Arabic + English titles (e.g. "Elissa Maktooba Leek إليسا مكتوبة ليك") -> try each script separately!
+  if (!found && title) {
+    const latinOnly = title.replace(/[\u0600-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const arabicOnly = title.replace(/[a-zA-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+    for (const part of [latinOnly, arabicOnly]) {
+      if (part.length >= 3 && part !== title) {
+        const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(part)}`);
+        found = pickBestLRCLIBItem(list, dur);
+        if (found) break;
+      }
+    }
   }
 
   // Arabic -> English transliteration fallback via iTunes (many Arabic songs are indexed under Latin script on LRCLIB)

@@ -18,6 +18,7 @@ import { Artwork } from './src/components/Artwork';
 import { NextIcon, PauseIcon, PlayIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
+import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
 import { getStrings } from './src/i18n';
 import {
   fetchArchiveAlbums,
@@ -30,6 +31,14 @@ import {
   searchAudius,
   searchFast,
 } from './src/services/api';
+import {
+  loadJamendoClientId,
+  loadYouTubeAPIKey,
+  saveJamendoClientId,
+  saveYouTubeAPIKey,
+  searchJamendoAPI,
+  searchYouTubeAPI,
+} from './src/services/youtube';
 import { AudioEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   exchangePairingCode,
@@ -114,6 +123,14 @@ export default function App() {
   const [loadingArch, setLoadingArch] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const searchTokenRef = useRef(0);
+  const searchDebounceRef = useRef<any>(null);
+  const [ytApiKey, setYtApiKey] = useState('');
+  const [ytKeyDraft, setYtKeyDraft] = useState('');
+  const [jamendoClientId, setJamendoClientId] = useState('');
+  const [jamendoDraft, setJamendoDraft] = useState('');
+  const [ytSearchErr, setYtSearchErr] = useState<string | null>(null);
+  const [apiKeysMsg, setApiKeysMsg] = useState<string | null>(null);
+  const [activeYTTrack, setActiveYTTrack] = useState<Track | null>(null);
 
   // Downloads & Storage
   const [dlProgress, setDlProgress] = useState<Record<string, number>>({});
@@ -191,6 +208,20 @@ export default function App() {
   }, []);
 
   const playTrack = useCallback((track: Track, list?: Track[]) => {
+    if (track.source === 'youtube' && track.youtubeVideoId) {
+      toggleGuardUntilRef.current = Date.now() + 550;
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      setShowNowPlaying(false);
+      NativeAudio.pause();
+      setActiveYTTrack(track);
+      persist((prev) => ({
+        ...prev,
+        recentlyPlayed: [track, ...prev.recentlyPlayed.filter((x) => x.id !== track.id)].slice(0, 60),
+      }));
+      return;
+    }
+
     const fresh = resolveTrack(track);
     const playURL = fresh.localPath || fresh.streamURL || fresh.downloadURL;
     if (!playURL) return;
@@ -290,6 +321,9 @@ export default function App() {
       setSupportsHaptics(sup);
       const bytes = await NativeStorage.getStorageUsage();
       setStorageBytes(bytes);
+      const [yk, jc] = await Promise.all([loadYouTubeAPIKey(), loadJamendoClientId()]);
+      if (yk) { setYtApiKey(yk); setYtKeyDraft(yk); }
+      if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
       const info = await NativeOTA.getInfo();
       setOtaInfo(info);
       const upd = await NativeOTA.checkForUpdate('');
@@ -451,7 +485,7 @@ export default function App() {
     });
   }, [persist]);
 
-  const runSearch = useCallback(async (qOverride?: string, fOverride?: SearchFilter) => {
+  const runSearch = useCallback(async (qOverride?: string, fOverride?: SearchFilter, saveHistory = true) => {
     const q = (qOverride ?? query).trim();
     const f = fOverride ?? searchFilter;
     if (!q) return;
@@ -459,30 +493,67 @@ export default function App() {
     setHasSearched(true);
     setSearching(true);
     setLoadingArch(false);
+    setYtSearchErr(null);
     setSearchResults([]);
-    persist((prev) => ({
-      ...prev,
-      recentSearches: [q, ...prev.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 12),
-    }));
-    const { tracks: fast, expansionHints } = await searchFast(q, f);
+    if (saveHistory) {
+      persist((prev) => ({
+        ...prev,
+        recentSearches: [q, ...prev.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 12),
+      }));
+    }
+
+    if (f === 'youtube') {
+      const res = await searchYouTubeAPI(q, ytApiKey, 18);
+      if (searchTokenRef.current !== tok) return;
+      if (res.error) setYtSearchErr(res.error);
+      setSearchResults(res.tracks);
+      setSearching(false);
+      return;
+    }
+
+    if (f === 'jamendo') {
+      const res = await searchJamendoAPI(q, jamendoClientId, 18);
+      if (searchTokenRef.current !== tok) return;
+      if (res.error) setYtSearchErr(res.error);
+      setSearchResults(res.tracks);
+      setSearching(false);
+      return;
+    }
+
+    const ytPromise = f === 'all' && ytApiKey ? searchYouTubeAPI(q, ytApiKey, 10) : Promise.resolve({ tracks: [] as Track[], error: undefined });
+    const jamPromise = f === 'all' && jamendoClientId ? searchJamendoAPI(q, jamendoClientId, 8) : Promise.resolve({ tracks: [] as Track[], error: undefined });
+
+    const [{ tracks: fast, expansionHints }, ytRes, jamRes] = await Promise.all([
+      searchFast(q, f),
+      ytPromise,
+      jamPromise,
+    ]);
     if (searchTokenRef.current !== tok) return;
-    setSearchResults(fast);
+    if (ytRes.error && f === 'all' && ytApiKey) setYtSearchErr(ytRes.error);
+
+    const combined = [...ytRes.tracks, ...jamRes.tracks, ...fast];
+    const ranked = ytRes.tracks.length > 0
+      ? [...ytRes.tracks.slice(0, 8), ...rankAndFilterSearchResults(fast.concat(jamRes.tracks), q, expansionHints), ...ytRes.tracks.slice(8)]
+      : rankAndFilterSearchResults(combined, q, expansionHints);
+    setSearchResults(ranked);
     setSearching(false);
 
     if (f === 'all') {
       setLoadingArch(true);
-      const arch = await searchArchive(q, 14, expansionHints);
+      const arch = await searchArchive(q, 10, expansionHints);
       if (searchTokenRef.current !== tok) return;
       if (arch.length > 0) {
         setSearchResults((prev) => {
-          const seen = new Set(prev.map((x) => x.id));
-          const merged = [...prev, ...arch.filter((x) => !seen.has(x.id))];
-          return rankAndFilterSearchResults(merged, q, expansionHints);
+          const ytTop = prev.filter((x) => x.source === 'youtube');
+          const nonYt = prev.filter((x) => x.source !== 'youtube');
+          const seen = new Set(nonYt.map((x) => x.id));
+          const mergedNonYt = rankAndFilterSearchResults([...nonYt, ...arch.filter((x) => !seen.has(x.id))], q, expansionHints);
+          return ytTop.length > 0 ? [...ytTop.slice(0, 8), ...mergedNonYt, ...ytTop.slice(8)] : mergedNonYt;
         });
       }
       setLoadingArch(false);
     }
-  }, [persist, query, searchFilter]);
+  }, [jamendoClientId, persist, query, searchFilter, ytApiKey]);
 
   const openPlaylist = useCallback(async (pl: Playlist) => {
     setActivePlaylist(pl);
@@ -843,12 +914,24 @@ export default function App() {
                 value={query}
                 onChangeText={(t) => {
                   setQuery(t);
-                  if (!t.trim()) {
+                  if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                  const trimmed = t.trim();
+                  if (!trimmed) {
                     setHasSearched(false);
                     setSearchResults([]);
+                    setYtSearchErr(null);
+                    return;
+                  }
+                  if (trimmed.length >= 2) {
+                    searchDebounceRef.current = setTimeout(() => {
+                      runSearch(trimmed, searchFilter, false);
+                    }, 350);
                   }
                 }}
-                onSubmitEditing={() => runSearch()}
+                onSubmitEditing={() => {
+                  if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                  runSearch(undefined, undefined, true);
+                }}
                 returnKeyType="search"
                 placeholder={s.searchPlaceholder}
                 placeholderTextColor="#71717A"
@@ -859,7 +942,9 @@ export default function App() {
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8, marginBottom: 12 }}>
               {([
                 ['all', s.filterAll],
-                ['audius', s.filterAudius],
+                ['youtube', 'YouTube'],
+                ['audius', 'Audius'],
+                ['jamendo', 'Jamendo'],
                 ['archive', s.filterArchive],
                 ['deezer', s.filterDeezer],
                 ['itunes', s.filterItunes],
@@ -868,13 +953,37 @@ export default function App() {
                   key={k}
                   onPress={() => {
                     setSearchFilter(k);
-                    if (query.trim()) runSearch(query, k);
+                    if (query.trim()) runSearch(query, k, false);
                   }}
-                  style={[styles.chip, { backgroundColor: searchFilter === k ? theme.accent : theme.card }]}>
-                  <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>{lbl}</Text>
+                  style={[
+                    styles.chip,
+                    { backgroundColor: searchFilter === k ? (k === 'youtube' ? '#FF0033' : theme.accent) : theme.card },
+                  ]}>
+                  <Text style={{ color: '#FFF', fontWeight: '600', fontSize: 13 }}>{lbl}</Text>
                 </TouchableOpacity>
               ))}
             </View>
+
+            {ytSearchErr && (
+              <View style={{ marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#261416', gap: 6 }}>
+                <Text style={{ color: '#FF99A2', fontSize: 12.5, textAlign: isRTL ? 'right' : 'left', lineHeight: 18 }}>
+                  {ytSearchErr === 'missing_key'
+                    ? (searchFilter === 'jamendo'
+                        ? (isRTL ? 'أضف مفتاح Jamendo Client ID المجاني من الإعدادات لتفعيل بحث Jamendo.' : 'Add your free Jamendo Client ID in Settings to enable Jamendo search.')
+                        : (isRTL ? 'أضف مفتاح YouTube Data API v3 من الإعدادات لتفعيل بحث YouTube المباشر داخل التطبيق.' : 'Add your YouTube Data API v3 key in Settings to enable in-app YouTube search.'))
+                    : `API: ${ytSearchErr}`}
+                </Text>
+                {ytSearchErr === 'missing_key' && (
+                  <TouchableOpacity
+                    onPress={() => setShowSettings(true)}
+                    style={[styles.chip, { alignSelf: isRTL ? 'flex-end' : 'flex-start', backgroundColor: theme.accent }]}>
+                    <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12 }}>
+                      {isRTL ? 'فتح الإعدادات' : 'Open Settings'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
 
             {searching && searchResults.length === 0 ? (
               <ActivityIndicator color={theme.accent} style={{ marginVertical: 40 }} />
@@ -1036,6 +1145,18 @@ export default function App() {
         onSaveLyrics={(txt) => currentTrack && persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }))}
         onSetSleep={(m) => setSleepSecLeft(m * 60)}
         sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
+      />
+
+      {/* Built-in Official YouTube IFrame Player Modal */}
+      <YouTubePlayerModal
+        visible={Boolean(activeYTTrack)}
+        track={activeYTTrack}
+        accent={theme.accent}
+        isRTL={isRTL}
+        isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
+        customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
+        onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
+        onClose={() => setActiveYTTrack(null)}
       />
 
       {/* Playlist Detail Modal */}
@@ -1252,6 +1373,51 @@ export default function App() {
                 </>
               )}
               {cloudMsg && <Text style={{ color: '#4ADE80', fontSize: 12.5, marginTop: 6, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
+            </View>
+
+            {/* Official YouTube Data API v3 & Jamendo API Keys (Stored locally on device) */}
+            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'مفاتيح البحث الرسمية (YouTube v3 & Jamendo)' : 'Official Search API Keys (YouTube v3 & Jamendo)'}
+              </Text>
+              <Text style={{ color: '#AAA', fontSize: 12, lineHeight: 17, textAlign: isRTL ? 'right' : 'left' }}>
+                {isRTL
+                  ? 'تُحفظ المفاتيح محلياً على جهازك فقط. استخدم مفتاح YouTube Data API v3 المجاني من Google Cloud للبحث المباشر وتشغيل المقاطع داخل المشغّل المدمج (Audius يعمل فوراً بدون مفتاح).'
+                  : 'Keys are stored locally on your device only. Paste your free YouTube Data API v3 key from Google Cloud for embedded YouTube search & playback (Audius works immediately with zero key).'}
+              </Text>
+              <TextInput
+                value={ytKeyDraft}
+                onChangeText={setYtKeyDraft}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="YouTube Data API v3 Key (AIza...)"
+                placeholderTextColor="#666"
+                style={[styles.input, { backgroundColor: '#25252D', color: '#FFF', fontSize: 13, marginTop: 4 }]}
+              />
+              <TextInput
+                value={jamendoDraft}
+                onChangeText={setJamendoDraft}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="Jamendo Client ID (optional)"
+                placeholderTextColor="#666"
+                style={[styles.input, { backgroundColor: '#25252D', color: '#FFF', fontSize: 13 }]}
+              />
+              <TouchableOpacity
+                onPress={async () => {
+                  const y = ytKeyDraft.trim();
+                  const j = jamendoDraft.trim();
+                  await Promise.all([saveYouTubeAPIKey(y), saveJamendoClientId(j)]);
+                  setYtApiKey(y);
+                  setJamendoClientId(j);
+                  setApiKeysMsg(isRTL ? 'تم حفظ المفاتيح محلياً على جهازك ✓' : 'API keys saved locally ✓');
+                }}
+                style={[styles.playAllBtn, { backgroundColor: theme.accent, width: '100%', marginTop: 4 }]}>
+                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 14 }}>
+                  {isRTL ? 'حفظ المفاتيح' : 'Save Keys'}
+                </Text>
+              </TouchableOpacity>
+              {apiKeysMsg && <Text style={{ color: '#4ADE80', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>{apiKeysMsg}</Text>}
             </View>
 
             {/* Theme */}

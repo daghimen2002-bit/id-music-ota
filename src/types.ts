@@ -1,10 +1,10 @@
-export type TrackSource = 'audius' | 'archive' | 'deezer' | 'itunes' | 'local';
+export type TrackSource = 'youtube' | 'audius' | 'jamendo' | 'archive' | 'deezer' | 'itunes' | 'local';
 
 export type ThemeStyle = 'appleMusic' | 'youtubeMusic' | 'idBlue';
 export type AppLang = 'ar' | 'en';
 export type RepeatMode = 'off' | 'all' | 'one';
 export type HapticsIntensity = 'light' | 'medium' | 'strong';
-export type SearchFilter = 'all' | 'audius' | 'deezer' | 'itunes' | 'archive';
+export type SearchFilter = 'all' | 'youtube' | 'audius' | 'jamendo' | 'deezer' | 'itunes' | 'archive';
 
 export interface Track {
   id: string;
@@ -17,6 +17,7 @@ export interface Track {
   artworkURL?: string;
   streamURL?: string;
   downloadURL?: string;
+  youtubeVideoId?: string;
   isDownloadable: boolean;
   source: TrackSource;
   localFileName?: string;

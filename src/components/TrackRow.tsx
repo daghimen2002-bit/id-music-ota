@@ -33,7 +33,11 @@ export const TrackRow: React.FC<Props> = ({
   onAddToPlaylist,
 }) => {
   const badgeColor =
-    track.source === 'local'
+    track.source === 'youtube'
+      ? '#FF0033'
+      : track.source === 'jamendo'
+      ? '#30D158'
+      : track.source === 'local'
       ? '#32D74B'
       : track.source === 'archive'
       ? '#FF9F0A'
@@ -45,6 +49,10 @@ export const TrackRow: React.FC<Props> = ({
 
   const badgeLabel = isDownloaded
     ? '↓'
+    : track.source === 'youtube'
+    ? 'YT'
+    : track.source === 'jamendo'
+    ? 'JAMENDO'
     : track.source === 'audius'
     ? 'FULL'
     : track.source === 'archive'
