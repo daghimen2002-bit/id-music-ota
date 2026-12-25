@@ -17,6 +17,7 @@ export const NativeAudio = {
     try { return Boolean(await IDAudioModule?.supportsHaptics()); } catch { return false; }
   },
   openAirPlayPicker: () => IDAudioModule?.openAirPlayPicker(),
+  updateMeta: (meta: Record<string, any>) => IDAudioModule?.updateMeta?.(meta),
 };
 
 export const NativeStorage = {

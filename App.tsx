@@ -202,6 +202,7 @@ export default function App() {
   const seekGuardUntilRef = useRef(0);
   const lastSeekTargetRef = useRef(0);
   const lastSeekAtRef = useRef(0);
+  const lastAutoKickRef = useRef(0);
   const seekResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef(state);
   useEffect(() => { queueRef.current = queue; }, [queue]);
@@ -439,12 +440,14 @@ export default function App() {
     }
 
     trackStartedAtRef.current = Date.now();
+    toggleGuardUntilRef.current = Date.now() + 550;
     lastTimeValRef.current = 0;
     lastTimeEmitRef.current = Date.now();
     seekGuardUntilRef.current = 0;
     durationRef.current = fresh.duration || 0;
     currentTrackRef.current = fresh;
     isPlayingRef.current = true;
+    setAudioDebug('');
     setCurrentTrack(fresh);
     setCurrentTime(0);
     setDuration(fresh.duration || 0);
@@ -473,10 +476,11 @@ export default function App() {
       seekResumeTimerRef.current = null;
     }
     const next = !isPlayingRef.current;
-    toggleGuardUntilRef.current = Date.now() + 550;
+    toggleGuardUntilRef.current = Date.now() + 500;
     isPlayingRef.current = next;
     setIsPlaying(next);
     if (next) {
+      setAudioDebug('');
       NativeAudio.resume();
     } else {
       NativeAudio.pause();
@@ -500,8 +504,17 @@ export default function App() {
   }, [playTrack]);
 
   const playPrev = useCallback(() => {
-    if (currentTime > 3) {
+    const restart = () => {
+      lastSeekAtRef.current = Date.now();
+      lastSeekTargetRef.current = 0;
+      seekGuardUntilRef.current = Date.now() + 700;
+      lastTimeValRef.current = 0;
+      lastTimeEmitRef.current = Date.now();
+      setCurrentTime(0);
       NativeAudio.seek(0);
+    };
+    if (currentTime > 3) {
+      restart();
       return;
     }
     const q = queueRef.current;
@@ -515,7 +528,7 @@ export default function App() {
       setCurrentIndex(last);
       playTrack(q[last]);
     } else {
-      NativeAudio.seek(0);
+      restart();
     }
   }, [currentTime, playTrack]);
 
@@ -608,13 +621,36 @@ export default function App() {
     if (AudioEvents) {
       subs.push(
         AudioEvents.addListener('onPlaybackState', (ev: any) => {
-          if (Date.now() > toggleGuardUntilRef.current) {
-            const playing = Boolean(ev.isPlaying);
+          const now = Date.now();
+          const playing = Boolean(ev.isPlaying);
+          const reason = typeof ev.debugReason === 'string' ? ev.debugReason : '';
+          const isHardStop = !playing && /^(?:interruption|remote|route|itemFailed|unsupported)/.test(reason);
+
+          // Backwards-compatible post-seek stall kick for v2.5.2 Build 11:
+          // If native wanted to play (tcsPaused@...) right after a seek/play, kick resume() at most once!
+          if (
+            !playing &&
+            reason.startsWith('tcsPaused@') &&
+            isPlayingRef.current &&
+            (now - lastSeekAtRef.current < 2600 || now - trackStartedAtRef.current < 2600) &&
+            now - lastAutoKickRef.current > 1300
+          ) {
+            lastAutoKickRef.current = now;
+            toggleGuardUntilRef.current = now + 550;
+            NativeAudio.resume();
+          } else if (isHardStop) {
+            toggleGuardUntilRef.current = 0;
+            if (isPlayingRef.current) {
+              isPlayingRef.current = false;
+              setIsPlaying(false);
+            }
+          } else if (now > toggleGuardUntilRef.current) {
             if (playing !== isPlayingRef.current) {
               isPlayingRef.current = playing;
               setIsPlaying(playing);
             }
           }
+
           const buff = Boolean(ev.isBuffering);
           if (buff !== isBufferingRef.current) {
             isBufferingRef.current = buff;
@@ -638,11 +674,11 @@ export default function App() {
               setOutputLatency(lat);
             }
           }
-          if (typeof ev.debugReason === 'string') {
-            setAudioDebug((prev) => (prev === ev.debugReason ? prev : ev.debugReason));
-          }
+          const activelyPlaying = ev.tcs === 'playing' || (playing && !buff && reason === '');
+          const nextDebug = activelyPlaying && !isHardStop ? '' : reason;
+          setAudioDebug((prev) => (prev === nextDebug ? prev : nextDebug));
+
           if (typeof ev.currentTime === 'number') {
-            const now = Date.now();
             if (now < seekGuardUntilRef.current) {
               if (Math.abs(ev.currentTime - lastSeekTargetRef.current) <= 2.5) {
                 seekGuardUntilRef.current = 0;
@@ -930,7 +966,25 @@ export default function App() {
       favorites: prev.favorites.map((x) => (patchMap[x.id] ? { ...x, ...patchMap[x.id] } : x)),
       recentlyPlayed: prev.recentlyPlayed.map((x) => (patchMap[x.id] ? { ...x, ...patchMap[x.id] } : x)),
     }));
+    setQueue((prev) => {
+      const next = prev.map((x) => (patchMap[x.id] ? { ...x, ...patchMap[x.id] } : x));
+      queueRef.current = next;
+      return next;
+    });
     setCurrentTrack((prev) => (prev && patchMap[prev.id] ? { ...prev, ...patchMap[prev.id] } : prev));
+    const cur = currentTrackRef.current;
+    if (cur && patchMap[cur.id]) {
+      const merged = { ...cur, ...patchMap[cur.id] };
+      currentTrackRef.current = merged;
+      NativeAudio.updateMeta({
+        id: merged.id,
+        title: cleanTrackTitle(merged.title),
+        artist: merged.artist,
+        album: merged.album,
+        duration: merged.duration,
+        artworkURL: merged.artworkURL || '',
+      });
+    }
   }, [persist]);
 
   const handleImportFiles = async () => {
@@ -1741,20 +1795,29 @@ export default function App() {
         onTogglePlay={togglePlay}
         onNext={playNext}
         onPrev={playPrev}
-        onSeek={(sec) => {
+        onSeek={(sec, autoPlay) => {
           const target = Math.max(0, sec);
+          const now = Date.now();
           if (seekResumeTimerRef.current) {
             clearTimeout(seekResumeTimerRef.current);
             seekResumeTimerRef.current = null;
           }
-          if (isPlayingRef.current) {
-            toggleGuardUntilRef.current = Date.now() + 900;
+          const wasPaused = !isPlayingRef.current;
+          if (autoPlay && wasPaused) {
+            isPlayingRef.current = true;
+            setIsPlaying(true);
+            setAudioDebug('');
+            toggleGuardUntilRef.current = now + 550;
+            NativeAudio.resume();
+          } else if (isPlayingRef.current) {
+            setAudioDebug('');
+            toggleGuardUntilRef.current = now + 550;
           }
-          lastSeekAtRef.current = Date.now();
+          lastSeekAtRef.current = now;
           lastSeekTargetRef.current = target;
-          seekGuardUntilRef.current = Date.now() + 700;
+          seekGuardUntilRef.current = now + 700;
           lastTimeValRef.current = target;
-          lastTimeEmitRef.current = Date.now();
+          lastTimeEmitRef.current = now;
           setCurrentTime(target);
           NativeAudio.seek(target);
         }}

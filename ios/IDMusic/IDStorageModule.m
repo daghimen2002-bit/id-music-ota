@@ -3,6 +3,7 @@
 #import <SafariServices/SafariServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
+#include <string.h>
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 
@@ -55,6 +56,7 @@ RCT_EXPORT_MODULE(IDStorageModule);
 - (void)invalidate {
   [_dlSession invalidateAndCancel];
   _dlSession = nil;
+  [super invalidate];
 }
 
 + (NSURL *)docsDir {
@@ -259,8 +261,8 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
   NSMutableArray *imported = [NSMutableArray array];
   NSFileManager *fm = [NSFileManager defaultManager];
   for (NSURL *src in urls) {
-    NSString *ext = src.pathExtension.lowercaseString;
-    if (ext.length == 0) ext = @"mp3";
+    NSString *rawExt = src.pathExtension.lowercaseString;
+    NSString *ext = [IDStorageModule detectTrueAudioExtensionAtURL:src mimeType:nil fallback:(rawExt.length > 0 ? rawExt : @"mp3")];
     NSString *tid = [NSString stringWithFormat:@"local-%@", [[NSUUID UUID] UUIDString]];
     NSString *fileName = [NSString stringWithFormat:@"%@.%@", tid, ext];
     NSURL *dest = [[IDStorageModule downloadsDir] URLByAppendingPathComponent:fileName];
@@ -330,12 +332,48 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
   });
 }
 
++ (NSString *)detectTrueAudioExtensionAtURL:(NSURL *)fileURL mimeType:(NSString *)mime fallback:(NSString *)fallback {
+  NSData *head = nil;
+  NSFileHandle *fh = [NSFileHandle fileHandleForReadingFromURL:fileURL error:nil];
+  if (fh) {
+    if (@available(iOS 13.4, *)) {
+      head = [fh readDataUpToLength:16 error:nil];
+      [fh closeAndReturnError:nil];
+    } else {
+      head = [fh readDataOfLength:16];
+      [fh closeFile];
+    }
+  }
+  if (head.length >= 12) {
+    const uint8_t *b = (const uint8_t *)head.bytes;
+    if (memcmp(b + 4, "ftyp", 4) == 0) return @"m4a";
+    if (memcmp(b, "fLaC", 4) == 0) return @"flac";
+    if (memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WAVE", 4) == 0) return @"wav";
+    if (memcmp(b, "OggS", 4) == 0) return @"ogg";
+    if (b[0] == 0x1A && b[1] == 0x45 && b[2] == 0xDF && b[3] == 0xA3) return @"webm";
+    if (memcmp(b, "ID3", 3) == 0) return @"mp3";
+    if (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) {
+      uint8_t layer = (b[1] >> 1) & 0x03;
+      return (layer == 0) ? @"aac" : @"mp3";
+    }
+  }
+  NSString *m = (mime ?: @"").lowercaseString;
+  if ([m containsString:@"mp4"] || [m containsString:@"m4a"] || [m containsString:@"x-m4a"]) return @"m4a";
+  if ([m containsString:@"aac"]) return @"aac";
+  if ([m containsString:@"flac"]) return @"flac";
+  if ([m containsString:@"wav"]) return @"wav";
+  if ([m containsString:@"webm"]) return @"webm";
+  if ([m containsString:@"ogg"] || [m containsString:@"opus"]) return @"ogg";
+  if ([m containsString:@"mpeg"] || [m containsString:@"mp3"]) return @"mp3";
+  return fallback.length > 0 ? fallback.lowercaseString : @"mp3";
+}
+
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)location {
   NSDictionary *info = _taskMap[@(downloadTask.taskIdentifier)];
   [_taskMap removeObjectForKey:@(downloadTask.taskIdentifier)];
   if (!info) return;
   NSString *tid = info[@"id"];
-  NSString *ext = info[@"ext"] ?: @"mp3";
+  NSString *requestedExt = info[@"ext"] ?: @"mp3";
   @synchronized(_lastProgressTime) {
     [_lastProgressTime removeObjectForKey:tid];
     [_lastProgressPct removeObjectForKey:tid];
@@ -353,6 +391,7 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
     return;
   }
 
+  NSString *ext = [IDStorageModule detectTrueAudioExtensionAtURL:location mimeType:downloadTask.response.MIMEType fallback:requestedExt];
   NSString *fileName = [NSString stringWithFormat:@"%@.%@", [self safeFileKey:tid], ext];
   NSURL *dest = [[IDStorageModule downloadsDir] URLByAppendingPathComponent:fileName];
   NSFileManager *fm = [NSFileManager defaultManager];

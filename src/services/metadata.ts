@@ -8,7 +8,7 @@ export interface CanonicalTrackMeta {
 }
 
 const PLACEHOLDER_ARTIST_RE =
-  /^(?:local\s*file|imported|downloaded(?:\s*\([^)]*\))?|direct(?:\s*\([^)]*\))?|unknown(?:\s*artist)?|archive|internet\s*archive|youtube|ملف\s*محلي(?:\s*\([^)]*\))?|رابط\s*مباشر(?:\s*\([^)]*\))?)?$/i;
+  /^(?:local\s*file|imported|downloaded(?:\s*\([^)]*\))?|direct(?:\s*audio|\s*\([^)]*\))?|unknown(?:\s*artist)?|archive|internet\s*archive|youtube|ملف\s*محلي(?:\s*\([^)]*\))?|رابط\s*مباشر(?:\s*\([^)]*\))?|غير\s*معروف|فنان\s*غير\s*معروف|تم\s*التنزيل)?$/i;
 
 export function isPlaceholderArtist(artist?: string): boolean {
   const a = (artist || '').trim();

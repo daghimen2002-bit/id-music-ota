@@ -22,7 +22,7 @@ export interface LyricsResult {
 const CACHE_KEY = 'idmusic_lrc_cache_v5';
 const MAX_CACHE = 100;
 
-let memCache: Record<string, { rawSynced?: string; plain?: string; src?: LyricsResult['source']; ts: number }> | null = null;
+let memCache: Record<string, { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string; ts: number }> | null = null;
 
 function decodeBase64UTF8(b64: string): string {
   if (!b64) return '';
@@ -79,7 +79,8 @@ async function loadCache() {
   return memCache;
 }
 
-async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: string; src?: LyricsResult['source'] }) {
+async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string }) {
+  if (!entry.rawSynced || entry.rawSynced.trim().length <= 20) return;
   const cache = await loadCache();
   cache[id] = { ...entry, ts: Date.now() };
   const keys = Object.keys(cache);
@@ -175,14 +176,18 @@ function cleanHomoglyphs(s: string): string {
     .replace(/і/g, 'i').replace(/І/g, 'I');
 }
 
-/** Turns "@AmrDiab" -> "Amr Diab" cleanly while preserving Arabic names. */
+/** Turns "@AmrDiab" -> "Amr Diab" cleanly without mangling normal names like "McCartney". */
 function expandHandle(raw: string): string {
-  return (raw || '')
-    .replace(/^@+/, '')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/[._]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const s = (raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('@') || /\s@/.test(s)) {
+    return s
+      .replace(/(^|\s)@+([^\s]+)/g, (_, pre, tok) => `${pre}${tok.replace(/([a-z])([A-Z])/g, '$1 $2')}`)
+      .replace(/[._]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  return s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function stripNoise(raw: string): string {
@@ -250,7 +255,7 @@ function tokensEqual(a: string, b: string): boolean {
 }
 
 const CHANNEL_LABEL_RE =
-  /^(?:rotana|mazzika|free\s*music|star\s*casablanca|platinum\s*records|nogoum\s*fm|melody|alarab|arab|music|official|lyrics|vevo|youtube|records|sound|channel|tv|media|productions|studio|audio|video|mix|dj\s*mix|various\s*artists|pure\s*love|leyali\s*music|thirty[\s-]*first\s*music)$/i;
+  /^(?:rotana|mazzika|free\s*music|star\s*casablanca|platinum\s*records|nogoum\s*fm|melody|alarab|arab|music|official|lyrics|vevo|youtube|records|sound|channel|tv|media|productions|studio|audio|video|mix|dj\s*mix|various\s*artists|pure\s*love|leyali\s*music|thirty[\s-]*first\s*music|local\s*file|imported|unknown\s*artist|direct\s*audio|downloaded|ملف\s*محلي|غير\s*معروف|فنان\s*غير\s*معروف)$/i;
 
 function cleanChannelArtist(raw: string): string {
   let a = cleanHomoglyphs(expandHandle(raw || ''))
@@ -511,11 +516,12 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     return { synced: parsed, plain: customText.trim(), source: 'custom' };
   }
 
+  const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   const cache = await loadCache();
   const hit = cache[track.id];
-  if (hit && (hit.rawSynced || (hit.plain && !isJunkSavedLyrics(hit.plain)))) {
+  if (hit && hit.sig === sig && hit.rawSynced && hit.rawSynced.trim().length > 20) {
     return {
-      synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
+      synced: parseLRC(hit.rawSynced),
       plain: hit.plain || '',
       source: hit.src || 'lrclib',
     };
@@ -558,14 +564,31 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   pushPair(titleFromRaw, artistFromRaw);
   // Also try canonical iTunes/Deezer metadata (with artist AND title-only to defeat fan YouTube channels!)
   const canonCandidates: Array<{ title: string; artist: string }> = [];
-  const tryMeta = async (mt: string, ma: string) => {
+  const tryMeta = async (mt: string, ma: string): Promise<Array<{ title: string; artist: string }>> => {
+    const added: Array<{ title: string; artist: string }> = [];
     const canon = await fetchCanonicalTrackMeta(mt, ma, dur);
-    if (!canon) return;
+    if (!canon) return added;
     const ct = cleanHomoglyphs(stripNoise(canon.title));
     const ca = cleanChannelArtist(canon.artist);
     if (ct && ca) {
-      canonCandidates.push({ title: ct, artist: ca });
+      if (!canonCandidates.some((c) => normText(c.title) === normText(ct) && normText(c.artist) === normText(ca))) {
+        const entry = { title: ct, artist: ca };
+        canonCandidates.push(entry);
+        added.push(entry);
+      }
       pushPair(ct, ca);
+    }
+    return added;
+  };
+
+  const hasSynced = (x: any): boolean =>
+    typeof x?.syncedLyrics === 'string' && x.syncedLyrics.trim().length > 20;
+
+  let plainFallback: LyricsResult | null = null;
+  const notePlain = (item: any, src: LyricsResult['source'] = 'lrclib') => {
+    const p = typeof item?.plainLyrics === 'string' ? item.plainLyrics.trim() : '';
+    if (!plainFallback && p.length > 20 && !isJunkSavedLyrics(p)) {
+      plainFallback = { synced: [], plain: p, source: src };
     }
   };
 
@@ -582,27 +605,40 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     return true;
   };
 
+  const minTitleOnlyLen = dur ? 2 : 4;
   const tryLRCLIBPair = async (t: string, a: string, allowTitleOnly = false): Promise<any | null> => {
     if (!t) return null;
     if (a) {
       const direct = await queryLRCLIBGet(t, a, dur);
-      if (direct && matchesExact(direct, t, a)) return direct;
+      if (direct && matchesExact(direct, t, a)) {
+        if (hasSynced(direct)) return direct;
+        notePlain(direct);
+      }
       const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${t} ${a}`)}`);
       const hit1 = pickBestLRCLIBItem(list, dur, a, t);
-      if (hit1) return hit1;
+      if (hit1) {
+        if (hasSynced(hit1)) return hit1;
+        notePlain(hit1);
+      }
       const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(t)}`);
       const hit2 = pickBestLRCLIBItem(list2, dur, a, t);
-      if (hit2) return hit2;
-    } else if (allowTitleOnly && normText(t).length >= 4) {
+      if (hit2) {
+        if (hasSynced(hit2)) return hit2;
+        notePlain(hit2);
+      }
+    } else if (allowTitleOnly && normText(t).length >= minTitleOnlyLen) {
       const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(t)}`);
       const maxD = dur ? 25 : 60;
       const hit = pickBestLRCLIBItem(list, dur, '', t, maxD);
-      if (hit) return hit;
+      if (hit) {
+        if (hasSynced(hit)) return hit;
+        notePlain(hit);
+      }
     }
     return null;
   };
 
-  // Pass 1: Direct LRCLIB lookups on all strong (title, artist) pairs
+  // Pass 1: Direct LRCLIB lookups on all strong (title, artist) pairs (keep searching if only plain hit found!)
   let found: any | null = null;
   for (const p of pairs) {
     if (!p.artist) continue;
@@ -610,33 +646,58 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     if (found) break;
   }
 
-  // Pass 2: Mixed Arabic + English script split (with artist when known)
+  // Pass 2: Mixed Arabic + English script split (with artist when known, plus Latin title-only ±25s for Arabic artists)
   if (!found) {
+    const artistIsArabic = /[\u0600-\u06FF]/.test(artistFromRaw);
     for (const baseTitle of [titleFromRaw, titleSplit.title, titleSplit.artist].filter(Boolean)) {
       const latinOnly = baseTitle.replace(/[\u0600-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
       const arabicOnly = baseTitle.replace(/[a-zA-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
-      for (const part of [latinOnly, arabicOnly]) {
-        if (part.length >= 3 && normText(part) !== normText(baseTitle)) {
-          found = await tryLRCLIBPair(part, artistFromRaw, !artistFromRaw);
+      if (latinOnly.length >= 2 && normText(latinOnly) !== normText(baseTitle)) {
+        if (artistFromRaw) {
+          found = await tryLRCLIBPair(latinOnly, artistFromRaw, false);
+          if (found) break;
+        }
+        if (!artistFromRaw || (artistIsArabic && dur)) {
+          found = await tryLRCLIBPair(latinOnly, '', true);
           if (found) break;
         }
       }
-      if (found) break;
+      if (arabicOnly.length >= 3 && normText(arabicOnly) !== normText(baseTitle)) {
+        found = await tryLRCLIBPair(arabicOnly, artistFromRaw, !artistFromRaw);
+        if (found) break;
+      }
     }
   }
 
   // Pass 3: Canonical iTunes / Deezer lookup (fixes noisy YouTube titles, fan channels, and local filenames!)
   if (!found) {
     await tryMeta(titleFromRaw || track.title, artistFromRaw);
-    if (!canonCandidates.length) {
-      await tryMeta(cleanFilenameForLookup(expandHandle(track.title)), '');
-    }
     for (const cc of canonCandidates) {
       found = await tryLRCLIBPair(cc.title, cc.artist);
       if (found) break;
       const stripped = stripRemixSuffix(cc.title);
       if (stripped && normText(stripped) !== normText(cc.title)) {
         found = await tryLRCLIBPair(stripped, cc.artist);
+        if (found) break;
+      }
+    }
+    // Retry canonical lookup without artist if no synced hit yet (even if artist-scoped call returned a weak candidate)
+    if (!found) {
+      const noArtistQueries = [titleFromRaw, cleanFilenameForLookup(expandHandle(track.title))]
+        .map((q) => (q || '').trim())
+        .filter((q, idx, arr) => q.length >= 2 && arr.findIndex((x) => normText(x) === normText(q)) === idx);
+      for (const nq of noArtistQueries) {
+        if (!artistFromRaw && normText(nq) === normText(titleFromRaw || track.title)) continue;
+        const added = await tryMeta(nq, '');
+        for (const cc of added) {
+          found = await tryLRCLIBPair(cc.title, cc.artist);
+          if (found) break;
+          const stripped = stripRemixSuffix(cc.title);
+          if (stripped && normText(stripped) !== normText(cc.title)) {
+            found = await tryLRCLIBPair(stripped, cc.artist);
+            if (found) break;
+          }
+        }
         if (found) break;
       }
     }
@@ -651,12 +712,12 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     }
   }
 
-  if (found) {
+  if (found && hasSynced(found)) {
     const rawSynced = typeof found.syncedLyrics === 'string' ? found.syncedLyrics.trim() : '';
     const plain = typeof found.plainLyrics === 'string' ? found.plainLyrics.trim() : '';
-    await saveCacheEntry(track.id, { rawSynced, plain, src: 'lrclib' });
+    await saveCacheEntry(track.id, { rawSynced, plain, src: 'lrclib', sig });
     return {
-      synced: rawSynced ? parseLRC(rawSynced) : [],
+      synced: parseLRC(rawSynced),
       plain,
       source: 'lrclib',
     };
@@ -666,14 +727,22 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   const kugouPairs = [...canonCandidates, ...pairs.filter((p) => Boolean(p.artist))];
   for (const kp of kugouPairs.slice(0, 3)) {
     const kg = await fetchKugouSyncedLyrics(kp.title, kp.artist, dur);
-    if (kg) {
-      await saveCacheEntry(track.id, { rawSynced: kg.rawSynced, plain: kg.plain, src: 'kugou' });
+    if (kg && kg.rawSynced.trim().length > 20) {
+      await saveCacheEntry(track.id, { rawSynced: kg.rawSynced, plain: kg.plain, src: 'kugou', sig });
       return {
-        synced: kg.rawSynced ? parseLRC(kg.rawSynced) : [],
+        synced: parseLRC(kg.rawSynced),
         plain: kg.plain,
         source: 'kugou',
       };
     }
+    if (kg && kg.plain.trim().length > 20 && !plainFallback && !isJunkSavedLyrics(kg.plain)) {
+      plainFallback = { synced: [], plain: kg.plain.trim(), source: 'kugou' };
+    }
+  }
+
+  // Keep any plain-only hit we collected without permanently blocking future synced lookups in cache
+  if (plainFallback) {
+    return plainFallback;
   }
 
   // Source #3: free legal plain-lyrics fallback api.lyrics.ovh (requires exact artist + title!)
@@ -684,8 +753,7 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
       5000,
     );
     const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
-    if (ovhText.length > 30) {
-      await saveCacheEntry(track.id, { rawSynced: '', plain: ovhText, src: 'lyricsovh' });
+    if (ovhText.length > 30 && !isJunkSavedLyrics(ovhText)) {
       return { synced: [], plain: ovhText, source: 'lyricsovh' };
     }
   }

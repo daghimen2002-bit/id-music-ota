@@ -45,7 +45,7 @@ interface Props {
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
-  onSeek: (sec: number) => void;
+  onSeek: (sec: number, autoPlay?: boolean) => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleFavorite: () => void;
@@ -105,6 +105,9 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [draft, setDraft] = useState('');
   const [barWidth, setBarWidth] = useState(300);
+  const [scrubPreview, setScrubPreview] = useState<number | null>(null);
+  const scrubTargetRef = useRef<number | null>(null);
+  const barOriginXRef = useRef<number>(0);
 
   // Synced multi-source lyrics state (LRCLIB + Kugou LRC + lyrics.ovh)
   const [loadingLyrics, setLoadingLyrics] = useState(false);
@@ -126,6 +129,8 @@ export const NowPlayingModal: React.FC<Props> = ({
     setPanel('lyrics');
     setEditingLyrics(false);
     setLyricOffsetSec(0);
+    setScrubPreview(null);
+    scrubTargetRef.current = null;
     lineLayouts.current = {};
     lastScrolledIdx.current = -1;
   }, [track?.id]);
@@ -201,18 +206,47 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   if (!track) return null;
   const total = Math.max(duration || track.duration || 1, 1);
-  const pct = Math.min(Math.max(currentTime / total, 0), 1);
+  const shownTime = scrubPreview !== null ? scrubPreview : currentTime;
+  const pct = Math.min(Math.max(shownTime / total, 0), 1);
   const artSize = Math.min(Dimensions.get('window').width - 72, 330);
 
-  const handleBarPress = (e: any) => {
-    const x = e.nativeEvent.locationX;
+  const computeScrubSecFromX = (x: number): number => {
     const ratio = Math.min(Math.max(x / Math.max(barWidth, 1), 0), 1);
-    const targetSec = ratio * total;
+    return ratio * total;
+  };
+
+  const handleScrubGrant = (e: any) => {
+    const locX = Number(e?.nativeEvent?.locationX ?? 0);
+    const pageX = Number(e?.nativeEvent?.pageX ?? locX);
+    barOriginXRef.current = pageX - locX;
+    const targetSec = computeScrubSecFromX(locX);
+    scrubTargetRef.current = targetSec;
+    setScrubPreview(targetSec);
+  };
+
+  const handleScrubMove = (e: any) => {
+    const pageX = Number(e?.nativeEvent?.pageX);
+    const x = Number.isFinite(pageX)
+      ? pageX - barOriginXRef.current
+      : Number(e?.nativeEvent?.locationX ?? 0);
+    const targetSec = computeScrubSecFromX(x);
+    scrubTargetRef.current = targetSec;
+    setScrubPreview(targetSec);
+  };
+
+  const handleScrubCommit = (e: any) => {
+    const pageX = Number(e?.nativeEvent?.pageX);
+    const fallbackX = Number.isFinite(pageX)
+      ? pageX - barOriginXRef.current
+      : Number(e?.nativeEvent?.locationX ?? 0);
+    const targetSec = scrubTargetRef.current !== null ? scrubTargetRef.current : computeScrubSecFromX(fallbackX);
+    scrubTargetRef.current = null;
+    setScrubPreview(null);
     userScrolling.current = false;
     lastScrolledIdx.current = -1;
     anchorRef.current = { base: targetSec, at: Date.now() };
     setSmoothTime(targetSec);
-    onSeek(targetSec);
+    onSeek(targetSec, false);
   };
 
   const handleUserScrollStart = () => {
@@ -422,7 +456,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                           lastScrolledIdx.current = -1;
                           anchorRef.current = { base: targetSec, at: Date.now() };
                           setSmoothTime(targetSec);
-                          onSeek(targetSec);
+                          onSeek(targetSec, true);
                         }}
                         style={styles.lyricRow}>
                         {isActive ? (
@@ -542,19 +576,25 @@ export const NowPlayingModal: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Scrubber */}
+          {/* Scrubber (supports both instant single-tap and smooth finger drag!) */}
           <View style={styles.scrubWrap}>
-            <TouchableOpacity
-              activeOpacity={1}
+            <View
+              hitSlop={{ top: 8, bottom: 8, left: 0, right: 0 }}
               onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
-              onPress={handleBarPress}
+              onStartShouldSetResponder={() => true}
+              onMoveShouldSetResponder={() => true}
+              onResponderTerminationRequest={() => false}
+              onResponderGrant={handleScrubGrant}
+              onResponderMove={handleScrubMove}
+              onResponderRelease={handleScrubCommit}
+              onResponderTerminate={handleScrubCommit}
               style={styles.barTouch}>
-              <View style={styles.barTrack}>
-                <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
+              <View style={[styles.barTrack, scrubPreview !== null && { height: 8, borderRadius: 4 }]} pointerEvents="none">
+                <View style={[styles.barFill, scrubPreview !== null && { height: 8, borderRadius: 4 }, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
               </View>
-            </TouchableOpacity>
+            </View>
             <View style={styles.timeRow}>
-              <Text style={styles.timeTxt}>{fmtTime(currentTime)}</Text>
+              <Text style={styles.timeTxt}>{fmtTime(shownTime)}</Text>
               <Text style={[styles.timeTxt, (supportsHaptics && hapticsEnabled && (hapticsState === 'synced' || hapticsState === 'apple')) && { color: '#FFFFFF' }]}>
                 {isBuffering
                   ? '•••'
@@ -568,7 +608,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                   ? s.hapticsSynced
                   : ''}
               </Text>
-              <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - currentTime))}</Text>
+              <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - shownTime))}</Text>
             </View>
             {Boolean(audioDebug) && (
               <Text numberOfLines={1} style={styles.debugPill}>
