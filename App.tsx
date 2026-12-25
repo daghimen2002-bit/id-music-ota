@@ -371,6 +371,21 @@ export default function App() {
         ar
           ? `صيغة ${extCheck[1].toUpperCase()} غير مدعومة في مشغّل iOS (AVPlayer). يرجى تنزيل الأغنية بصيغة M4A أو MP3 لتعمل مع الكلمات والاهتزاز.`
           : `iOS AVPlayer cannot play ${extCheck[1].toUpperCase()} files. Please download as M4A or MP3 for playback, lyrics, and haptics.`,
+        [
+          { text: ar ? 'إغلاق' : 'Close', style: 'cancel' },
+          {
+            text: ar ? 'حذف الملف' : 'Delete File',
+            style: 'destructive',
+            onPress: async () => {
+              if (fresh.localFileName) await NativeStorage.deleteFile(fresh.localFileName);
+              persist((prev) => ({
+                ...prev,
+                offlineTracks: prev.offlineTracks.filter((x) => x.id !== fresh.id),
+              }));
+              setStorageBytes(await NativeStorage.getStorageUsage());
+            },
+          },
+        ],
       );
       return;
     }
@@ -842,7 +857,32 @@ export default function App() {
     copyTimerRef.current = setTimeout(() => setCopiedTrackId(null), 1800);
   }, []);
 
-  const renderTrackList = (tracks: Track[], numbered = false) =>
+  const confirmDeleteOfflineTrack = useCallback((tr: Track) => {
+    const ar = stateRef.current.language === 'ar';
+    Alert.alert(
+      ar ? 'حذف الملف' : 'Delete File',
+      ar
+        ? `هل تريد حذف «${cleanTrackTitle(tr.title)}» من التنزيلات؟`
+        : `Delete "${cleanTrackTitle(tr.title)}" from downloads?`,
+      [
+        { text: ar ? 'إلغاء' : 'Cancel', style: 'cancel' },
+        {
+          text: ar ? 'حذف' : 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            if (tr.localFileName) await NativeStorage.deleteFile(tr.localFileName);
+            persist((prev) => ({
+              ...prev,
+              offlineTracks: prev.offlineTracks.filter((x) => x.id !== tr.id),
+            }));
+            setStorageBytes(await NativeStorage.getStorageUsage());
+          },
+        },
+      ],
+    );
+  }, [persist]);
+
+  const renderTrackList = (tracks: Track[], numbered = false, allowDelete = false) =>
     tracks.map((tr, i) => (
       <TrackRow
         key={tr.id}
@@ -864,6 +904,7 @@ export default function App() {
             : undefined
         }
         copied={copiedTrackId === tr.id}
+        onDelete={allowDelete ? () => confirmDeleteOfflineTrack(tr) : undefined}
       />
     ));
 
@@ -1274,7 +1315,7 @@ export default function App() {
               </View>
             )}
 
-            {librarySection === 'downloaded' && renderTrackList(state.offlineTracks)}
+            {librarySection === 'downloaded' && renderTrackList(state.offlineTracks, false, true)}
             {librarySection === 'favorites' && renderTrackList(state.favorites)}
             {librarySection === 'songs' && renderTrackList(allLibraryTracks)}
           </ScrollView>

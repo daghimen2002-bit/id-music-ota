@@ -18,6 +18,7 @@ interface Props {
   onAddToPlaylist?: () => void;
   onCopyLink?: () => void;
   copied?: boolean;
+  onDelete?: () => void;
 }
 
 export const TrackRow: React.FC<Props> = ({
@@ -35,6 +36,7 @@ export const TrackRow: React.FC<Props> = ({
   onAddToPlaylist,
   onCopyLink,
   copied,
+  onDelete,
 }) => {
   const badgeColor =
     track.source === 'youtube'
@@ -143,6 +145,16 @@ export const TrackRow: React.FC<Props> = ({
         {onAddToPlaylist && (
           <TouchableOpacity onPress={onAddToPlaylist} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
             <Text style={[styles.iconBtn, { color: '#E5E5EA' }]}>＋</Text>
+          </TouchableOpacity>
+        )}
+
+        {onDelete && (
+          <TouchableOpacity
+            onPress={onDelete}
+            accessibilityLabel="Delete"
+            style={[styles.pillAction, { backgroundColor: 'rgba(255,69,58,0.18)', borderColor: 'rgba(255,69,58,0.40)' }]}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+            <Text style={[styles.iconBtn, { color: '#FF5C67', fontSize: 17, marginTop: -1 }]}>×</Text>
           </TouchableOpacity>
         )}
       </View>
