@@ -42,6 +42,7 @@ export const NativeStorage = {
   exportBackupJSON: async (json: string) => {
     try { await IDStorageModule?.exportBackupJSON(json); } catch {}
   },
+  openInAppBrowser: (url: string) => IDStorageModule?.openInAppBrowser(url),
   openExternalURL: (url: string) => IDStorageModule?.openExternalURL(url),
 };
 

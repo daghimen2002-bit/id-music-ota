@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Dimensions,
   Image,
   Modal,
+  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +15,7 @@ import {
 import { Artwork } from './Artwork';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { NativeAudio } from '../services/native';
+import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
 
 interface Props {
   visible: boolean;
@@ -30,6 +33,7 @@ interface Props {
   isDownloaded: boolean;
   hapticsEnabled: boolean;
   supportsHaptics: boolean;
+  hapticsState?: 'idle' | 'analyzing' | 'synced';
   lyrics: string;
   accent: string;
   isRTL: boolean;
@@ -52,6 +56,8 @@ interface Props {
   sleepMinLeft: number;
 }
 
+const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
+
 export const NowPlayingModal: React.FC<Props> = ({
   visible,
   track,
@@ -68,6 +74,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   isDownloaded,
   hapticsEnabled,
   supportsHaptics,
+  hapticsState = 'idle',
   lyrics,
   accent,
   isRTL,
@@ -89,15 +96,87 @@ export const NowPlayingModal: React.FC<Props> = ({
   onSetSleep,
   sleepMinLeft,
 }) => {
-  const [panel, setPanel] = useState<'art' | 'lyrics' | 'queue'>('art');
+  const [panel, setPanel] = useState<'lyrics' | 'art' | 'queue'>('lyrics');
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [draft, setDraft] = useState('');
   const [barWidth, setBarWidth] = useState(300);
 
+  // Synced LRCLIB lyrics state
+  const [loadingLyrics, setLoadingLyrics] = useState(false);
+  const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
+  const [plainLyrics, setPlainLyrics] = useState('');
+  const [lyricsSource, setLyricsSource] = useState<'lrclib' | 'custom' | 'none'>('none');
+
+  const scrollRef = useRef<ScrollView>(null);
+  const lineLayouts = useRef<Record<number, { y: number; h: number }>>({});
+  const scrollViewH = useRef<number>(360);
+  const lastScrolledIdx = useRef<number>(-1);
+  const userScrolling = useRef<boolean>(false);
+  const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Open straight onto Lyrics whenever a new song starts!
+  useEffect(() => {
+    if (!track) return;
+    setPanel('lyrics');
+    setEditingLyrics(false);
+    lineLayouts.current = {};
+    lastScrolledIdx.current = -1;
+  }, [track?.id]);
+
+  // Auto-fetch time-synced LRC lyrics from LRCLIB (or use saved custom lyrics)
+  useEffect(() => {
+    if (!track) return;
+    let alive = true;
+    setLoadingLyrics(true);
+    setSyncedLines([]);
+    setPlainLyrics('');
+    setLyricsSource('none');
+    lineLayouts.current = {};
+    lastScrolledIdx.current = -1;
+
+    fetchSyncedLyrics(track, lyrics)
+      .then((res) => {
+        if (!alive) return;
+        setSyncedLines(res.synced);
+        setPlainLyrics(res.plain);
+        setLyricsSource(res.source);
+      })
+      .finally(() => {
+        if (alive) setLoadingLyrics(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [track?.id, lyrics]);
+
+  const activeIdx = useMemo(
+    () => findActiveLyricIndex(syncedLines, currentTime),
+    [syncedLines, currentTime],
+  );
+
+  // Smoothly auto-scroll to keep the glowing white active line centered!
+  useEffect(() => {
+    if (!visible || panel !== 'lyrics' || editingLyrics) return;
+    if (activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
+    if (userScrolling.current) return;
+    const layout = lineLayouts.current[activeIdx];
+    if (!layout || !scrollRef.current) return;
+    lastScrolledIdx.current = activeIdx;
+    const targetY = Math.max(0, layout.y - scrollViewH.current * 0.36 + layout.h * 0.5);
+    scrollRef.current.scrollTo({ y: targetY, animated: true });
+  }, [activeIdx, visible, panel, editingLyrics]);
+
+  useEffect(() => {
+    return () => {
+      if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+    };
+  }, []);
+
   if (!track) return null;
   const total = Math.max(duration || track.duration || 1, 1);
   const pct = Math.min(Math.max(currentTime / total, 0), 1);
-  const artSize = Math.min(Dimensions.get('window').width - 64, 340);
+  const artSize = Math.min(Dimensions.get('window').width - 72, 330);
 
   const handleBarPress = (e: any) => {
     const x = e.nativeEvent.locationX;
@@ -105,259 +184,491 @@ export const NowPlayingModal: React.FC<Props> = ({
     onSeek(ratio * total);
   };
 
+  const activeLineProgress = (() => {
+    if (activeIdx < 0 || !syncedLines[activeIdx]) return 0;
+    const start = syncedLines[activeIdx].timeSec;
+    const next = syncedLines[activeIdx + 1]?.timeSec ?? total;
+    const span = Math.max(0.4, next - start);
+    return Math.min(1, Math.max(0, (currentTime - start) / span));
+  })();
+
+  const handleUserScrollStart = () => {
+    userScrolling.current = true;
+    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+  };
+
+  const handleUserScrollEnd = () => {
+    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+    resumeScrollTimer.current = setTimeout(() => {
+      userScrolling.current = false;
+    }, 3500);
+  };
+
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <View style={styles.root}>
         {/* Ambient Blurred Cover Art Background */}
         {isCleanArtworkURL(track.artworkURL) && (
           <Image
             source={{ uri: track.artworkURL }}
             style={StyleSheet.absoluteFillObject}
-            blurRadius={45}
+            blurRadius={55}
             resizeMode="cover"
           />
         )}
         <View style={styles.scrim} />
 
-        {/* Drag Grabber */}
-        <TouchableOpacity onPress={onClose} style={styles.grabWrap}>
-          <View style={styles.grabber} />
-        </TouchableOpacity>
-
-        {/* Main Art OR Compact Header */}
-        {panel === 'art' ? (
-          <View style={styles.artWrap}>
-            <View style={{ transform: [{ scale: isPlaying ? 1 : 0.89 }] }}>
-              <Artwork uri={track.artworkURL} size={artSize} radius={18} accent={accent} iconSize={72} />
+        <SafeAreaView style={styles.safe}>
+          {/* Top Dismiss Bar */}
+          <View style={[styles.topBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+              <Text style={styles.closeTxt}>⌄</Text>
+            </TouchableOpacity>
+            <View style={[styles.switcher, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <TouchableOpacity
+                onPress={() => setPanel('lyrics')}
+                style={[styles.switchPill, panel === 'lyrics' && styles.switchActive]}>
+                <Text style={[styles.switchTxt, panel === 'lyrics' && styles.switchTxtActive]}>
+                  {s.lyrics}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setPanel('art')}
+                style={[styles.switchPill, panel === 'art' && styles.switchActive]}>
+                <Text style={[styles.switchTxt, panel === 'art' && styles.switchTxtActive]}>
+                  {isRTL ? 'الغلاف' : 'Cover'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setPanel('queue')}
+                style={[styles.switchPill, panel === 'queue' && styles.switchActive]}>
+                <Text style={[styles.switchTxt, panel === 'queue' && styles.switchTxtActive]}>
+                  {s.playingNext}
+                </Text>
+              </TouchableOpacity>
             </View>
-          </View>
-        ) : (
-          <TouchableOpacity
-            onPress={() => setPanel('art')}
-            style={[styles.compactHead, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <Artwork uri={track.artworkURL} size={48} radius={8} accent={accent} iconSize={20} />
-            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-              <Text numberOfLines={1} style={styles.compactTitle}>{cleanTrackTitle(track.title)}</Text>
-              <Text numberOfLines={1} style={styles.compactSub}>{track.artist}</Text>
-            </View>
-            <TouchableOpacity onPress={onToggleFavorite}>
-              <Text style={{ fontSize: 22, color: isFavorite ? accent : '#FFFFFFBB' }}>
+            <TouchableOpacity onPress={onToggleFavorite} style={styles.closeBtn}>
+              <Text style={{ fontSize: 20, color: isFavorite ? accent : '#FFFFFFDD' }}>
                 {isFavorite ? '♥' : '♡'}
               </Text>
             </TouchableOpacity>
-          </TouchableOpacity>
-        )}
-
-        {/* Lyrics Panel */}
-        {panel === 'lyrics' && (
-          <View style={styles.midPanel}>
-            <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Text style={styles.panelTitle}>{s.lyrics}</Text>
-              <TouchableOpacity
-                onPress={() => {
-                  setDraft(lyrics);
-                  setEditingLyrics(!editingLyrics);
-                }}
-                style={styles.pillBtn}>
-                <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : s.editLyrics}</Text>
-              </TouchableOpacity>
-            </View>
-            {editingLyrics ? (
-              <View style={{ flex: 1, gap: 10 }}>
-                <TextInput
-                  multiline
-                  value={draft}
-                  onChangeText={setDraft}
-                  style={styles.lyricsInput}
-                  placeholderTextColor="#888"
-                />
-                <TouchableOpacity
-                  onPress={() => {
-                    onSaveLyrics(draft);
-                    setEditingLyrics(false);
-                  }}
-                  style={[styles.saveBtn, { backgroundColor: accent }]}>
-                  <Text style={styles.saveTxt}>{s.save}</Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <ScrollView>
-                <Text style={styles.lyricsBody}>{lyrics?.trim() || s.noLyrics}</Text>
-              </ScrollView>
-            )}
           </View>
-        )}
 
-        {/* Queue Panel */}
-        {panel === 'queue' && (
-          <View style={styles.midPanel}>
-            <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Text style={styles.panelTitle}>{s.playingNext}</Text>
-              {queue.length > 1 && (
-                <TouchableOpacity onPress={onClearQueue} style={styles.pillBtn}>
-                  <Text style={styles.pillTxt}>{s.clearQueue}</Text>
+          {/* Compact Header when viewing Lyrics or Queue */}
+          {panel !== 'art' && (
+            <TouchableOpacity
+              onPress={() => setPanel('art')}
+              style={[styles.compactHead, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <Artwork uri={track.artworkURL} size={50} radius={10} accent={accent} iconSize={22} />
+              <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                <Text numberOfLines={1} style={styles.compactTitle}>
+                  {cleanTrackTitle(track.title)}
+                </Text>
+                <Text numberOfLines={1} style={styles.compactSub}>
+                  {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
+                </Text>
+              </View>
+              {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
+                <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
+                  <Text style={styles.circleIcon}>↓</Text>
                 </TouchableOpacity>
               )}
-            </View>
-            <ScrollView>
-              {queue.map((item, idx) => (
-                <TouchableOpacity
-                  key={`${item.id}-${idx}`}
-                  onPress={() => onSelectTrack(item)}
-                  style={[styles.queueRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                  <Artwork uri={item.artworkURL} size={42} radius={6} accent={accent} iconSize={16} />
-                  <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                    <Text numberOfLines={1} style={{ color: idx === currentIndex ? accent : '#FFF', fontWeight: idx === currentIndex ? '700' : '500', fontSize: 15 }}>
-                      {cleanTrackTitle(item.title)}
-                    </Text>
-                    <Text numberOfLines={1} style={{ color: '#AAA', fontSize: 12 }}>{item.artist}</Text>
-                  </View>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-        )}
-
-        {/* Title Row */}
-        {panel === 'art' && (
-          <View style={[styles.titleRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-              <Text numberOfLines={1} style={styles.mainTitle}>{cleanTrackTitle(track.title)}</Text>
-              <Text numberOfLines={1} style={styles.mainSub}>
-                {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
-              </Text>
-            </View>
-            {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
-              <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
-                <Text style={styles.circleIcon}>↓</Text>
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity onPress={onToggleFavorite} style={styles.circleBtn}>
-              <Text style={[styles.circleIcon, { color: isFavorite ? accent : '#FFF' }]}>
-                {isFavorite ? '♥' : '♡'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Scrubber */}
-        <View style={styles.scrubWrap}>
-          <TouchableOpacity
-            activeOpacity={1}
-            onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
-            onPress={handleBarPress}
-            style={styles.barTouch}>
-            <View style={styles.barTrack}>
-              <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
-            </View>
-          </TouchableOpacity>
-          <View style={styles.timeRow}>
-            <Text style={styles.timeTxt}>{fmtTime(currentTime)}</Text>
-            <Text style={styles.timeTxt}>
-              {isBuffering ? '•••' : playbackSpeed !== 1 ? `${playbackSpeed}×` : ''}
-            </Text>
-            <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - currentTime))}</Text>
-          </View>
-        </View>
-
-        {/* Transport Controls */}
-        <View style={styles.transport}>
-          <TouchableOpacity onPress={onToggleShuffle}>
-            <Text style={[styles.sideIcon, { color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={onPrev}>
-            <Text style={styles.stepIcon}>⏮</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={onTogglePlay} style={styles.playBtn}>
-            <Text style={styles.playIcon}>{isPlaying ? '⏸' : '▶'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={onNext}>
-            <Text style={styles.stepIcon}>⏭</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={onCycleRepeat}>
-            <Text style={[styles.sideIcon, { color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
-              {repeatMode === 'one' ? '↻1' : '↻'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Speed & Sleep quick pills */}
-        <View style={styles.utilRow}>
-          {[0.75, 1, 1.25, 1.5, 2].map((r) => (
-            <TouchableOpacity
-              key={r}
-              onPress={() => onChangeSpeed(r)}
-              style={[styles.tinyPill, playbackSpeed === r && { backgroundColor: accent }]}>
-              <Text style={styles.tinyTxt}>{r}×</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        {/* Bottom Mode Bar */}
-        <View style={styles.bottomBar}>
-          <TouchableOpacity onPress={() => setPanel(panel === 'lyrics' ? 'art' : 'lyrics')} style={[styles.modeBtn, panel === 'lyrics' && styles.modeActive]}>
-            <Text style={styles.modeTxt}>❞</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => NativeAudio.openAirPlayPicker()} style={styles.modeBtn}>
-            <Text style={styles.modeTxt}>◉</Text>
-          </TouchableOpacity>
-          {supportsHaptics && (
-            <TouchableOpacity onPress={onToggleHaptics} style={[styles.modeBtn, hapticsEnabled && { backgroundColor: accent + '55' }]}>
-              <Text style={styles.modeTxt}>〰</Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity onPress={() => onSetSleep(sleepMinLeft > 0 ? 0 : 30)} style={[styles.modeBtn, sleepMinLeft > 0 && { backgroundColor: accent + '55' }]}>
-            <Text style={[styles.modeTxt, { fontSize: 15 }]}>{sleepMinLeft > 0 ? `${sleepMinLeft}m` : '☾'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => setPanel(panel === 'queue' ? 'art' : 'queue')} style={[styles.modeBtn, panel === 'queue' && styles.modeActive]}>
-            <Text style={styles.modeTxt}>☰</Text>
-          </TouchableOpacity>
-        </View>
+
+          {/* MAIN CONTENT: Synced Glowing Lyrics */}
+          {panel === 'lyrics' && (
+            <View style={styles.midPanel}>
+              <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={styles.syncBadge}>
+                    {syncedLines.length > 0
+                      ? isRTL ? 'كلمات متزامنة ●' : '● Synced Lyrics'
+                      : lyricsSource === 'custom'
+                      ? isRTL ? 'كلمات محفوظة' : 'Saved Lyrics'
+                      : loadingLyrics
+                      ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
+                      : s.lyrics}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    setDraft(lyrics || plainLyrics || '');
+                    setEditingLyrics(!editingLyrics);
+                  }}
+                  style={styles.pillBtn}>
+                  <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : s.editLyrics}</Text>
+                </TouchableOpacity>
+              </View>
+
+              {editingLyrics ? (
+                <View style={{ flex: 1, gap: 10 }}>
+                  <Text style={{ color: '#FFFFFFAA', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
+                    {isRTL
+                      ? 'يمكنك لصق كلمات عادية أو متزامنة بصيغة LRC مثل: [00:12.50] نص السطر'
+                      : 'Paste plain lyrics or LRC synced lines like: [00:12.50] Lyric line'}
+                  </Text>
+                  <TextInput
+                    multiline
+                    value={draft}
+                    onChangeText={setDraft}
+                    style={[styles.lyricsInput, { textAlign: isRTL ? 'right' : 'left' }]}
+                    placeholderTextColor="#888"
+                    placeholder={isRTL ? 'اكتب أو الصق كلمات الأغنية هنا...' : 'Paste lyrics here...'}
+                  />
+                  <TouchableOpacity
+                    onPress={() => {
+                      onSaveLyrics(draft);
+                      setEditingLyrics(false);
+                    }}
+                    style={[styles.saveBtn, { backgroundColor: accent }]}>
+                    <Text style={styles.saveTxt}>{s.save}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : loadingLyrics && syncedLines.length === 0 && !plainLyrics ? (
+                <View style={styles.centerEmpty}>
+                  <ActivityIndicator color="#FFFFFF" size="large" />
+                  <Text style={styles.emptyTxt}>
+                    {isRTL ? 'جاري البحث عن الكلمات المتزامنة...' : 'Finding synced lyrics...'}
+                  </Text>
+                </View>
+              ) : syncedLines.length > 0 ? (
+                <ScrollView
+                  ref={scrollRef}
+                  onLayout={(e) => {
+                    scrollViewH.current = e.nativeEvent.layout.height;
+                  }}
+                  onScrollBeginDrag={handleUserScrollStart}
+                  onScrollEndDrag={handleUserScrollEnd}
+                  onMomentumScrollEnd={handleUserScrollEnd}
+                  showsVerticalScrollIndicator={false}
+                  contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
+                  {syncedLines.map((line, i) => {
+                    const isActive = i === activeIdx;
+                    const isPast = activeIdx >= 0 && i < activeIdx;
+                    const isNear = Math.abs(i - activeIdx) === 1;
+                    const rtlLine = isArabicLine(line.text);
+                    return (
+                      <TouchableOpacity
+                        key={`${i}-${line.timeSec}`}
+                        activeOpacity={0.75}
+                        onLayout={(e) => {
+                          lineLayouts.current[i] = {
+                            y: e.nativeEvent.layout.y,
+                            h: e.nativeEvent.layout.height,
+                          };
+                        }}
+                        onPress={() => {
+                          userScrolling.current = false;
+                          onSeek(line.timeSec);
+                        }}
+                        style={styles.lyricRow}>
+                        <Text
+                          style={[
+                            styles.syncedLine,
+                            { textAlign: rtlLine ? 'right' : 'left' },
+                            isActive
+                              ? styles.syncedLineActive
+                              : isPast
+                              ? styles.syncedLinePast
+                              : isNear
+                              ? styles.syncedLineNear
+                              : styles.syncedLineFar,
+                          ]}>
+                          {line.text}
+                        </Text>
+                        {isActive && (
+                          <View
+                            style={[
+                              styles.lineGlowTrack,
+                              { alignItems: rtlLine ? 'flex-end' : 'flex-start' },
+                            ]}>
+                            <View
+                              style={[
+                                styles.lineGlowFill,
+                                { width: `${Math.max(8, activeLineProgress * 100)}%` },
+                              ]}
+                            />
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
+                  <Text style={styles.lrcCredit}>LRCLIB Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
+                </ScrollView>
+              ) : plainLyrics ? (
+                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 14, paddingBottom: 60 }}>
+                  <Text style={[styles.lyricsBody, { textAlign: isArabicLine(plainLyrics) ? 'right' : 'left' }]}>
+                    {plainLyrics}
+                  </Text>
+                </ScrollView>
+              ) : (
+                <View style={styles.centerEmpty}>
+                  <Text style={{ fontSize: 38, color: 'rgba(255,255,255,0.28)' }}>❞</Text>
+                  <Text style={styles.emptyTxt}>
+                    {isRTL ? 'لا تتوفر كلمات تلقائية لهذه النسخة بعد' : 'No auto lyrics found for this track yet'}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setDraft(lyrics || '');
+                      setEditingLyrics(true);
+                    }}
+                    style={[styles.pillBtn, { marginTop: 10, paddingHorizontal: 18, paddingVertical: 10 }]}>
+                    <Text style={[styles.pillTxt, { fontSize: 13 }]}>
+                      {isRTL ? '+ إضافة كلمات يدوياً' : '+ Add Lyrics Manually'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* Artwork View */}
+          {panel === 'art' && (
+            <>
+              <View style={styles.artWrap}>
+                <View style={{ transform: [{ scale: isPlaying ? 1 : 0.90 }] }}>
+                  <Artwork uri={track.artworkURL} size={artSize} radius={20} accent={accent} iconSize={72} />
+                </View>
+              </View>
+              <View style={[styles.titleRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                  <Text numberOfLines={1} style={styles.mainTitle}>{cleanTrackTitle(track.title)}</Text>
+                  <Text numberOfLines={1} style={styles.mainSub}>
+                    {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
+                  </Text>
+                </View>
+                {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
+                  <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
+                    <Text style={styles.circleIcon}>↓</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </>
+          )}
+
+          {/* Queue View */}
+          {panel === 'queue' && (
+            <View style={styles.midPanel}>
+              <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <Text style={styles.panelTitle}>{s.playingNext}</Text>
+                {queue.length > 1 && (
+                  <TouchableOpacity onPress={onClearQueue} style={styles.pillBtn}>
+                    <Text style={styles.pillTxt}>{s.clearQueue}</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+              <ScrollView showsVerticalScrollIndicator={false}>
+                {queue.map((item, idx) => (
+                  <TouchableOpacity
+                    key={`${item.id}-${idx}`}
+                    onPress={() => onSelectTrack(item)}
+                    style={[styles.queueRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <Artwork uri={item.artworkURL} size={44} radius={8} accent={accent} iconSize={16} />
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: idx === currentIndex ? '#FFFFFF' : '#DDDDDD',
+                          fontWeight: idx === currentIndex ? '800' : '500',
+                          fontSize: 15,
+                        }}>
+                        {cleanTrackTitle(item.title)}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: '#AAA', fontSize: 12 }}>{item.artist}</Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+          )}
+
+          {/* Scrubber */}
+          <View style={styles.scrubWrap}>
+            <TouchableOpacity
+              activeOpacity={1}
+              onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
+              onPress={handleBarPress}
+              style={styles.barTouch}>
+              <View style={styles.barTrack}>
+                <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
+              </View>
+            </TouchableOpacity>
+            <View style={styles.timeRow}>
+              <Text style={styles.timeTxt}>{fmtTime(currentTime)}</Text>
+              <Text style={[styles.timeTxt, supportsHaptics && hapticsEnabled && hapticsState === 'synced' && { color: '#FFFFFF' }]}>
+                {isBuffering
+                  ? '•••'
+                  : playbackSpeed !== 1
+                  ? `${playbackSpeed}×`
+                  : supportsHaptics && hapticsEnabled && hapticsState === 'analyzing'
+                  ? s.hapticsAnalyzing
+                  : supportsHaptics && hapticsEnabled && hapticsState === 'synced'
+                  ? s.hapticsSynced
+                  : ''}
+              </Text>
+              <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - currentTime))}</Text>
+            </View>
+          </View>
+
+          {/* Transport Controls */}
+          <View style={styles.transport}>
+            <TouchableOpacity onPress={onToggleShuffle}>
+              <Text style={[styles.sideIcon, { color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={onPrev}>
+              <Text style={styles.stepIcon}>⏮</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={onTogglePlay} style={styles.playBtn}>
+              <Text style={styles.playIcon}>{isPlaying ? '⏸' : '▶'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={onNext}>
+              <Text style={styles.stepIcon}>⏭</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={onCycleRepeat}>
+              <Text style={[styles.sideIcon, { color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
+                {repeatMode === 'one' ? '↻1' : '↻'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Speed Pills */}
+          <View style={styles.utilRow}>
+            {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+              <TouchableOpacity
+                key={r}
+                onPress={() => onChangeSpeed(r)}
+                style={[styles.tinyPill, playbackSpeed === r && { backgroundColor: accent }]}>
+                <Text style={styles.tinyTxt}>{r}×</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Bottom Mode Bar */}
+          <View style={styles.bottomBar}>
+            <TouchableOpacity
+              onPress={() => setPanel(panel === 'lyrics' ? 'art' : 'lyrics')}
+              style={[styles.modeBtn, panel === 'lyrics' && styles.modeActive]}>
+              <Text style={styles.modeTxt}>❞</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => NativeAudio.openAirPlayPicker()} style={styles.modeBtn}>
+              <Text style={styles.modeTxt}>◉</Text>
+            </TouchableOpacity>
+            {supportsHaptics && (
+              <TouchableOpacity
+                onPress={onToggleHaptics}
+                style={[styles.modeBtn, hapticsEnabled && { backgroundColor: accent + '66' }]}>
+                <Text style={styles.modeTxt}>〰</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              onPress={() => onSetSleep(sleepMinLeft > 0 ? 0 : 30)}
+              style={[styles.modeBtn, sleepMinLeft > 0 && { backgroundColor: accent + '66' }]}>
+              <Text style={[styles.modeTxt, { fontSize: 15 }]}>
+                {sleepMinLeft > 0 ? `${sleepMinLeft}m` : '☾'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setPanel(panel === 'queue' ? 'art' : 'queue')}
+              style={[styles.modeBtn, panel === 'queue' && styles.modeActive]}>
+              <Text style={styles.modeTxt}>☰</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
       </View>
     </Modal>
   );
 };
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0C0C10', paddingHorizontal: 24, paddingBottom: 24 },
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.62)' },
-  grabWrap: { alignItems: 'center', paddingTop: 12, paddingBottom: 10 },
-  grabber: { width: 40, height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.38)' },
+  root: { flex: 1, backgroundColor: '#0A0A0E' },
+  safe: { flex: 1, paddingHorizontal: 22, paddingBottom: 14 },
+  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(6,6,12,0.70)' },
+  topBar: { alignItems: 'center', justifyContent: 'space-between', paddingTop: 6, paddingBottom: 8, gap: 8 },
+  closeBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },
+  closeTxt: { color: '#FFF', fontSize: 22, fontWeight: '700', marginTop: -6 },
+  switcher: { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.10)', borderRadius: 20, padding: 3, gap: 2 },
+  switchPill: { paddingHorizontal: 13, paddingVertical: 6, borderRadius: 16 },
+  switchActive: { backgroundColor: 'rgba(255,255,255,0.26)' },
+  switchTxt: { color: 'rgba(255,255,255,0.68)', fontSize: 12.5, fontWeight: '700' },
+  switchTxtActive: { color: '#FFFFFF' },
   artWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   compactHead: { alignItems: 'center', gap: 12, paddingVertical: 8 },
-  compactTitle: { fontSize: 17, fontWeight: '700', color: '#FFF' },
-  compactSub: { fontSize: 13, color: '#BBBBCC' },
-  midPanel: { flex: 1, marginVertical: 12 },
-  panelHeader: { alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  panelTitle: { fontSize: 18, fontWeight: '700', color: '#FFF' },
+  compactTitle: { fontSize: 17, fontWeight: '800', color: '#FFF' },
+  compactSub: { fontSize: 12.5, color: '#CCCCDD', marginTop: 1 },
+  midPanel: { flex: 1, marginTop: 6, marginBottom: 6 },
+  panelHeader: { alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  panelTitle: { fontSize: 17, fontWeight: '700', color: '#FFF' },
+  syncBadge: { color: 'rgba(255,255,255,0.78)', fontSize: 12.5, fontWeight: '700' },
   pillBtn: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
   pillTxt: { color: '#FFF', fontSize: 12, fontWeight: '600' },
-  lyricsBody: { color: '#FFFFFFEE', fontSize: 20, fontWeight: '600', lineHeight: 32 },
+  lyricRow: { paddingVertical: 3 },
+  syncedLine: { fontWeight: '800', lineHeight: 35, letterSpacing: -0.2 },
+  syncedLineActive: {
+    color: '#FFFFFF',
+    fontSize: 26,
+    lineHeight: 38,
+    textShadowColor: 'rgba(255, 255, 255, 0.78)',
+    textShadowOffset: { width: 0, height: 0 },
+    textShadowRadius: 16,
+  },
+  syncedLineNear: {
+    color: 'rgba(255,255,255,0.46)',
+    fontSize: 21,
+  },
+  syncedLinePast: {
+    color: 'rgba(255,255,255,0.34)',
+    fontSize: 20,
+  },
+  syncedLineFar: {
+    color: 'rgba(255,255,255,0.22)',
+    fontSize: 20,
+  },
+  lineGlowTrack: {
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    marginTop: 6,
+    overflow: 'hidden',
+  },
+  lineGlowFill: {
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#FFFFFF',
+    shadowOpacity: 0.9,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 0 },
+  },
+  lrcCredit: { color: 'rgba(255,255,255,0.36)', fontSize: 11.5, textAlign: 'center', marginTop: 18 },
+  centerEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 20 },
+  emptyTxt: { color: 'rgba(255,255,255,0.7)', fontSize: 15, textAlign: 'center', fontWeight: '600' },
+  lyricsBody: { color: '#FFFFFFEE', fontSize: 21, fontWeight: '600', lineHeight: 36 },
   lyricsInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 14, color: '#FFF', padding: 14, fontSize: 15, textAlignVertical: 'top' },
   saveBtn: { paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
   saveTxt: { color: '#FFF', fontWeight: '700', fontSize: 15 },
   queueRow: { alignItems: 'center', gap: 12, paddingVertical: 7 },
-  titleRow: { alignItems: 'center', gap: 10, marginTop: 10 },
+  titleRow: { alignItems: 'center', gap: 10, marginTop: 8 },
   mainTitle: { fontSize: 22, fontWeight: '800', color: '#FFF' },
   mainSub: { fontSize: 14, color: '#CCCCDD', marginTop: 2 },
   circleBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', justifyContent: 'center' },
   circleIcon: { fontSize: 19, color: '#FFF', fontWeight: '700' },
-  scrubWrap: { marginTop: 16 },
-  barTouch: { paddingVertical: 12 },
+  scrubWrap: { marginTop: 6 },
+  barTouch: { paddingVertical: 10 },
   barTrack: { height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.22)', overflow: 'hidden' },
   barFill: { height: 5, borderRadius: 3 },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between' },
   timeTxt: { fontSize: 12, color: '#FFFFFFAA', fontVariant: ['tabular-nums'] },
-  transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginVertical: 14 },
+  transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginVertical: 10 },
   sideIcon: { fontSize: 21, fontWeight: '700', padding: 8 },
   stepIcon: { fontSize: 30, color: '#FFF', padding: 8 },
-  playBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
-  playIcon: { fontSize: 32, color: '#FFF' },
-  utilRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginBottom: 14 },
-  tinyPill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
+  playBtn: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
+  playIcon: { fontSize: 30, color: '#FFF' },
+  utilRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginBottom: 10 },
+  tinyPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
   tinyTxt: { color: '#FFF', fontSize: 11.5, fontWeight: '700' },
   bottomBar: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 8 },
-  modeBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  modeActive: { backgroundColor: 'rgba(255,255,255,0.22)' },
-  modeTxt: { color: '#FFFFFFCC', fontSize: 19, fontWeight: '700' },
+  modeBtn: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  modeActive: { backgroundColor: 'rgba(255,255,255,0.24)' },
+  modeTxt: { color: '#FFFFFFCC', fontSize: 18, fontWeight: '700' },
 });

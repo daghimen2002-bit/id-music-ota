@@ -4,6 +4,8 @@
 #import <AVKit/AVKit.h>
 #import <CoreHaptics/CoreHaptics.h>
 #import <CoreMedia/CoreMedia.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
 @interface IDAudioModule ()
@@ -17,17 +19,31 @@
 @property (nonatomic, assign) BOOL isBuffering;
 @property (nonatomic, assign) float playbackRate;
 @property (nonatomic, assign) BOOL hasListeners;
-// CoreHaptics Music Haptics
+
+// Apple Music-style Dual-Band CoreHaptics Engine
 @property (nonatomic, strong) CHHapticEngine *hapticEngine;
+@property (nonatomic, strong) id<CHHapticPatternPlayer> continuousPlayer;
+@property (nonatomic, strong) id<CHHapticPatternPlayer> activeTransientPlayer;
+@property (nonatomic, assign) BOOL hapticsEngineRunning;
 @property (nonatomic, assign) BOOL hapticsEnabled;
 @property (nonatomic, assign) float hapticsIntensity;
-@property (nonatomic, assign) double currentBPM;
-@property (nonatomic, strong) NSTimer *beatTimer;
-@property (nonatomic, assign) NSInteger beatCount;
-@property (nonatomic, strong) NSArray<NSNumber *> *beatPeaks;
-@property (nonatomic, assign) NSInteger lastPeakIdx;
+@property (nonatomic, copy) NSString *hapticsState; // "idle" | "analyzing" | "synced"
 @property (nonatomic, copy) NSString *analyzedTrackKey;
+@property (nonatomic, strong) NSURLSessionDataTask *hapticsDownloadTask;
+
+// 25 Hz (40ms per frame) real audio waveform envelope arrays
+@property (nonatomic, strong) NSArray<NSNumber *> *bassEnv;     // 0..1 normalized low-frequency (<180Hz) energy
+@property (nonatomic, strong) NSArray<NSNumber *> *melodyEnv;   // 0..1 normalized mid/high melody/vocal energy
+@property (nonatomic, strong) NSArray<NSNumber *> *kickFlags;   // 1 = strong kick/drum onset, 0 = none
+@property (nonatomic, strong) NSArray<NSNumber *> *snareFlags;  // 1 = crisp snare/clap/vocal accent, 0 = none
+@property (nonatomic, assign) NSInteger lastFrameIdx;
+@property (nonatomic, assign) double lastKickTime;
+@property (nonatomic, assign) double lastSnareTime;
+@property (nonatomic, assign) NSTimeInterval lastJSEmit;
 @end
+
+static const double kHapticsFrameRate = 25.0; // 40ms resolution -> tight Apple Music sync!
+static const double kHapticsFrameSec  = 1.0 / kHapticsFrameRate;
 
 @implementation IDAudioModule
 
@@ -51,9 +67,12 @@ RCT_EXPORT_MODULE(IDAudioModule);
     _player.automaticallyWaitsToMinimizeStalling = YES;
     _playbackRate = 1.0f;
     _hapticsEnabled = YES;
-    _hapticsIntensity = 0.8f;
-    _currentBPM = 116.0;
-    _lastPeakIdx = -1;
+    _hapticsIntensity = 1.0f; // Full crisp Taptic Engine punch by default!
+    _hapticsState = @"idle";
+    _lastFrameIdx = -1;
+    _lastKickTime = -1.0;
+    _lastSnareTime = -1.0;
+    _lastJSEmit = 0;
     [self setupAudioSession];
     [self setupRemoteCommands];
     [self observeSystemEvents];
@@ -81,13 +100,91 @@ RCT_EXPORT_MODULE(IDAudioModule);
   if (![CHHapticEngine capabilitiesForHardware].supportsHaptics) return;
   NSError *err = nil;
   _hapticEngine = [[CHHapticEngine alloc] initAndReturnError:&err];
-  if (_hapticEngine) {
-    _hapticEngine.autoShutdownEnabled = YES;
-    __weak typeof(self) weakSelf = self;
-    _hapticEngine.resetHandler = ^{
-      [weakSelf.hapticEngine startAndReturnError:nil];
-    };
-    [_hapticEngine startAndReturnError:nil];
+  if (!_hapticEngine) return;
+
+  _hapticEngine.playsHapticsOnly = YES; // Never duck or interfere with music audio!
+  _hapticEngine.autoShutdownEnabled = NO;
+  __weak typeof(self) weakSelf = self;
+  _hapticEngine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      weakSelf.hapticsEngineRunning = NO;
+      weakSelf.continuousPlayer = nil;
+      weakSelf.activeTransientPlayer = nil;
+    });
+  };
+  _hapticEngine.resetHandler = ^{
+    dispatch_async(dispatch_get_main_queue(), ^{
+      weakSelf.hapticsEngineRunning = NO;
+      weakSelf.continuousPlayer = nil;
+      weakSelf.activeTransientPlayer = nil;
+      if (weakSelf.isPlaying && weakSelf.hapticsEnabled) {
+        [weakSelf ensureHapticsRunning];
+      }
+    });
+  };
+}
+
+- (void)ensureHapticsRunning {
+  if (!_hapticEngine || !_hapticsEnabled) return;
+  if (!_hapticsEngineRunning) {
+    NSError *err = nil;
+    if ([_hapticEngine startAndReturnError:&err]) {
+      _hapticsEngineRunning = YES;
+    } else {
+      return;
+    }
+  }
+  if (!_continuousPlayer) {
+    // CRITICAL: CHHapticDynamicParameterIDHapticIntensityControl is a MULTIPLIER on base intensity!
+    // Base intensity MUST be 1.0f (not 0.0f) so dynamic values 0..1 actually drive the Taptic Engine!
+    // CHHapticDynamicParameterIDHapticSharpnessControl is ADDITIVE (-1..+1) on base sharpness 0.50f.
+    CHHapticEvent *base = [[CHHapticEvent alloc]
+      initWithEventType:CHHapticEventTypeHapticContinuous
+             parameters:@[
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f],
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.50f]
+             ]
+           relativeTime:0
+               duration:3600.0];
+    CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[base] parameters:@[] error:nil];
+    if (pat) {
+      id<CHHapticPatternPlayer> pl = [_hapticEngine createPlayerWithPattern:pat error:nil];
+      if (pl) {
+        [pl startAtTime:CHHapticTimeImmediate error:nil];
+        // Immediately mute until the first real waveform frame updates it
+        [pl sendParameters:@[
+          [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:0.0f relativeTime:0],
+          [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:-0.25f relativeTime:0]
+        ] atTime:CHHapticTimeImmediate error:nil];
+        _continuousPlayer = pl;
+      }
+    }
+  }
+}
+
+- (void)silenceHaptics {
+  if (_continuousPlayer) {
+    NSArray *params = @[
+      [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:0.0f relativeTime:0],
+      [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:-0.25f relativeTime:0]
+    ];
+    [_continuousPlayer sendParameters:params atTime:CHHapticTimeImmediate error:nil];
+  }
+}
+
+- (void)stopHapticsEngine {
+  [self silenceHaptics];
+  if (_continuousPlayer) {
+    [_continuousPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+    _continuousPlayer = nil;
+  }
+  if (_activeTransientPlayer) {
+    [_activeTransientPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+    _activeTransientPlayer = nil;
+  }
+  if (_hapticEngine && _hapticsEngineRunning) {
+    [_hapticEngine stopWithCompletionHandler:nil];
+    _hapticsEngineRunning = NO;
   }
 }
 
@@ -95,6 +192,22 @@ RCT_EXPORT_MODULE(IDAudioModule);
   NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
   [nc addObserver:self selector:@selector(handleInterruption:) name:AVAudioSessionInterruptionNotification object:nil];
   [nc addObserver:self selector:@selector(handleRouteChange:) name:AVAudioSessionRouteChangeNotification object:nil];
+  [nc addObserver:self selector:@selector(handleAppBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+  [nc addObserver:self selector:@selector(handleAppForeground:) name:UIApplicationWillEnterForegroundNotification object:nil];
+}
+
+- (void)handleAppBackground:(NSNotification *)note {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self stopHapticsEngine];
+  });
+}
+
+- (void)handleAppForeground:(NSNotification *)note {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (self.isPlaying && self.hapticsEnabled && self.bassEnv.count > 0) {
+      [self ensureHapticsRunning];
+    }
+  });
 }
 
 - (void)handleInterruption:(NSNotification *)note {
@@ -159,9 +272,10 @@ RCT_EXPORT_MODULE(IDAudioModule);
   }];
 }
 
+// High-precision 25 Hz (40ms) observer drives Dual-Band CoreHaptics in tight lockstep with the real song!
 - (void)setupTimeObserver {
   __weak typeof(self) weakSelf = self;
-  CMTime interval = CMTimeMakeWithSeconds(0.15, 600);
+  CMTime interval = CMTimeMakeWithSeconds(kHapticsFrameSec, 600);
   _timeObserver = [_player addPeriodicTimeObserverForInterval:interval queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
     __strong typeof(weakSelf) s = weakSelf;
     if (!s || !s.currentMeta) return;
@@ -171,20 +285,389 @@ RCT_EXPORT_MODULE(IDAudioModule);
     if (!isfinite(dur) || dur < 0) dur = [s.currentMeta[@"duration"] doubleValue];
     BOOL buff = (s.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate);
     s.isBuffering = buff;
-    if (s.isPlaying && s.hapticsEnabled) {
-      [s tickHapticsAtTime:cur];
+
+    if (s.isPlaying && !buff && s.hapticsEnabled && s.bassEnv.count > 0) {
+      [s tickDualBandHapticsAtTime:cur];
+    } else if (!s.isPlaying || buff || !s.hapticsEnabled) {
+      [s silenceHaptics];
     }
-    if (s.hasListeners) {
+
+    NSTimeInterval now = CACurrentMediaTime();
+    if (s.hasListeners && (now - s.lastJSEmit >= 0.10)) {
+      s.lastJSEmit = now;
       [s sendEventWithName:@"onPlaybackState" body:@{
         @"isPlaying": @(s.isPlaying),
         @"isBuffering": @(buff),
         @"currentTime": @(cur),
-        @"duration": @(dur)
+        @"duration": @(dur),
+        @"hapticsState": s.hapticsState ?: @"idle"
       }];
     }
   }];
 }
 
+- (void)emitPlaybackStateNow {
+  if (!_hasListeners || !_currentMeta) return;
+  double cur = CMTimeGetSeconds(_player.currentTime);
+  double dur = CMTimeGetSeconds(_player.currentItem.duration);
+  if (!isfinite(cur) || cur < 0) cur = 0;
+  if (!isfinite(dur) || dur < 0) dur = [_currentMeta[@"duration"] doubleValue];
+  [self sendEventWithName:@"onPlaybackState" body:@{
+    @"isPlaying": @(_isPlaying),
+    @"isBuffering": @(_isBuffering),
+    @"currentTime": @(cur),
+    @"duration": @(dur),
+    @"hapticsState": _hapticsState ?: @"idle"
+  }];
+}
+
+// MARK: - Dual-Band Real-Time Music Haptics Rendering
+- (void)tickDualBandHapticsAtTime:(double)cur {
+  if (!_hapticEngine || !_hapticsEnabled || _bassEnv.count == 0) return;
+  if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+
+  NSInteger idx = (NSInteger)(cur * kHapticsFrameRate);
+  if (idx < 0 || idx >= (NSInteger)_bassEnv.count) {
+    [self silenceHaptics];
+    return;
+  }
+  if (idx == _lastFrameIdx) return;
+  _lastFrameIdx = idx;
+
+  [self ensureHapticsRunning];
+  if (!_continuousPlayer) return;
+
+  float bass = _bassEnv[idx].floatValue;
+  float melody = (idx < (NSInteger)_melodyEnv.count) ? _melodyEnv[idx].floatValue : 0.0f;
+  BOOL isKick = (idx < (NSInteger)_kickFlags.count) && (_kickFlags[idx].boolValue);
+  BOOL isSnare = (idx < (NSInteger)_snareFlags.count) && (_snareFlags[idx].boolValue);
+
+  float scale = _hapticsIntensity; // 0.60..1.0
+
+  // Continuous wave tracks the REAL song melody + bass bed smoothly (goes completely quiet during silences!)
+  float combined = fminf(1.0f, (bass * 0.60f + melody * 0.56f));
+  float contIntensity = 0.0f;
+  if (combined > 0.06f) {
+    // Non-linear perceptual boost so quiet intros feel delicate and choruses feel rich & strong!
+    contIntensity = fminf(1.0f, powf(combined, 0.70f) * scale);
+  }
+  // Sharpness follows melody-vs-bass balance: bass feels warm/deep (0.14), vocals/snare feel crisp (0.90).
+  // Remember: CHHapticDynamicParameterIDHapticSharpnessControl is ADDITIVE onto base 0.50f!
+  float denom = fmaxf(0.05f, bass + melody);
+  float targetSharpness = fminf(0.95f, fmaxf(0.12f, 0.14f + (melody / denom) * 0.78f));
+  float sharpDelta = fminf(0.50f, fmaxf(-0.45f, targetSharpness - 0.50f));
+
+  NSArray *params = @[
+    [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:contIntensity relativeTime:0],
+    [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:sharpDelta relativeTime:0]
+  ];
+  [_continuousPlayer sendParameters:params atTime:CHHapticTimeImmediate error:nil];
+
+  // Punchy Taptic Engine kick transient + warm sub-bass tail directly on real drum/bass onsets!
+  if (isKick && (cur - _lastKickTime >= 0.14)) {
+    _lastKickTime = cur;
+    float punch = fminf(1.0f, fmaxf(0.62f, 0.70f + bass * 0.30f) * scale);
+    float kickSharp = fminf(0.55f, 0.22f + melody * 0.28f);
+    CHHapticEvent *kick = [[CHHapticEvent alloc]
+      initWithEventType:CHHapticEventTypeHapticTransient
+             parameters:@[
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:punch],
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:kickSharp]
+             ]
+           relativeTime:0];
+    CHHapticEvent *sub = [[CHHapticEvent alloc]
+      initWithEventType:CHHapticEventTypeHapticContinuous
+             parameters:@[
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:punch * 0.74f],
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.16f]
+             ]
+           relativeTime:0.012
+               duration:0.068];
+    CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[kick, sub] parameters:@[] error:nil];
+    if (pat) {
+      id<CHHapticPatternPlayer> pl = [_hapticEngine createPlayerWithPattern:pat error:nil];
+      if (pl) {
+        _activeTransientPlayer = pl; // Retain so ARC never cuts off kick/sub-bass mid-play!
+        [pl startAtTime:CHHapticTimeImmediate error:nil];
+      }
+    }
+  } else if (isSnare && (cur - _lastSnareTime >= 0.16) && (cur - _lastKickTime >= 0.08)) {
+    // Crisp high-sharpness snap on snares, claps, and sharp vocal accents (just like Apple Music!)
+    _lastSnareTime = cur;
+    float snap = fminf(1.0f, fmaxf(0.42f, 0.50f + melody * 0.48f) * scale);
+    CHHapticEvent *snare = [[CHHapticEvent alloc]
+      initWithEventType:CHHapticEventTypeHapticTransient
+             parameters:@[
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:snap],
+      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.86f]
+             ]
+           relativeTime:0];
+    CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[snare] parameters:@[] error:nil];
+    if (pat) {
+      id<CHHapticPatternPlayer> pl = [_hapticEngine createPlayerWithPattern:pat error:nil];
+      if (pl) {
+        _activeTransientPlayer = pl;
+        [pl startAtTime:CHHapticTimeImmediate error:nil];
+      }
+    }
+  }
+}
+
+// MARK: - Real Audio Caching (enables true waveform-synced haptics for remote streams too!)
++ (NSURL *)hapticsCacheDir {
+  NSURL *caches = [[[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask] firstObject];
+  NSURL *dir = [caches URLByAppendingPathComponent:@"idmusic_haptics" isDirectory:YES];
+  [[NSFileManager defaultManager] createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  return dir;
+}
+
++ (NSString *)sha1Hex:(NSString *)str {
+  NSData *d = [str dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(d.bytes, (CC_LONG)d.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:24];
+  for (int i = 0; i < 12; i++) [hex appendFormat:@"%02x", digest[i]];
+  return hex;
+}
+
++ (NSString *)extForURL:(NSURL *)url mime:(NSString *)mime {
+  NSString *m = (mime ?: @"").lowercaseString;
+  if ([m containsString:@"mp4"] || [m containsString:@"m4a"] || [m containsString:@"aac"]) return @"m4a";
+  if ([m containsString:@"flac"]) return @"flac";
+  if ([m containsString:@"wav"]) return @"wav";
+  if ([m containsString:@"mpeg"] || [m containsString:@"mp3"]) return @"mp3";
+  NSString *ext = url.pathExtension.lowercaseString;
+  if ([@[@"mp3", @"m4a", @"aac", @"wav", @"flac"] containsObject:ext]) return ext;
+  return @"mp3";
+}
+
++ (void)trimHapticsCache {
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSURL *dir = [self hapticsCacheDir];
+  NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:@[NSURLFileSizeKey, NSURLContentModificationDateKey] options:0 error:nil];
+  if (files.count <= 8) return;
+  NSArray<NSURL *> *sorted = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+    NSDate *da = nil, *db = nil;
+    [a getResourceValue:&da forKey:NSURLContentModificationDateKey error:nil];
+    [b getResourceValue:&db forKey:NSURLContentModificationDateKey error:nil];
+    return [db compare:da ?: [NSDate distantPast]];
+  }];
+  for (NSUInteger i = 8; i < sorted.count; i++) {
+    [fm removeItemAtURL:sorted[i] error:nil];
+  }
+}
+
+- (void)prepareHapticsForURL:(NSURL *)url trackKey:(NSString *)key {
+  [_hapticsDownloadTask cancel];
+  _hapticsDownloadTask = nil;
+  _bassEnv = @[];
+  _melodyEnv = @[];
+  _kickFlags = @[];
+  _snareFlags = @[];
+  _lastFrameIdx = -1;
+  _lastKickTime = -1.0;
+  _lastSnareTime = -1.0;
+  _analyzedTrackKey = key;
+
+  if (!_hapticEngine || !_hapticsEnabled) {
+    _hapticsState = @"idle";
+    [self emitPlaybackStateNow];
+    return;
+  }
+
+  _hapticsState = @"analyzing";
+  [self emitPlaybackStateNow];
+  if (url.isFileURL) {
+    [self analyzeDualBandAudioFile:url trackKey:key];
+    return;
+  }
+
+  // Check if we already cached this stream under any supported audio extension
+  NSString *baseHex = [IDAudioModule sha1Hex:key];
+  NSURL *dir = [IDAudioModule hapticsCacheDir];
+  for (NSString *candExt in @[@"mp3", @"m4a", @"flac", @"wav", @"aac"]) {
+    NSURL *cand = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@", baseHex, candExt]];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:cand.path]) {
+      [self analyzeDualBandAudioFile:cand trackKey:key];
+      return;
+    }
+  }
+
+  // Silently fetch stream in background (max ~22 MB so it never eats cellular data or RAM)
+  NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:25];
+  [req setValue:@"iDMusic/2.1 iOS" forHTTPHeaderField:@"User-Agent"];
+  __weak typeof(self) weakSelf = self;
+  _hapticsDownloadTask = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+    if (err || !data || data.length < 4096 || data.length > 22 * 1024 * 1024) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if ([weakSelf.analyzedTrackKey isEqualToString:key]) {
+          weakSelf.hapticsState = @"idle";
+          [weakSelf emitPlaybackStateNow];
+        }
+      });
+      return;
+    }
+    NSString *ext = [IDAudioModule extForURL:resp.URL ?: url mime:resp.MIMEType];
+    NSURL *cached = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@", baseHex, ext]];
+    [data writeToURL:cached atomically:YES];
+    [IDAudioModule trimHapticsCache];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if ([weakSelf.analyzedTrackKey isEqualToString:key]) {
+        [weakSelf analyzeDualBandAudioFile:cached trackKey:key];
+      }
+    });
+  }];
+  [_hapticsDownloadTask resume];
+}
+
+// Dual-band IIR DSP extractor (Bass <180Hz + Melody >=180Hz + adaptive kick & snare onset detection)
+- (void)analyzeDualBandAudioFile:(NSURL *)fileURL trackKey:(NSString *)key {
+  __weak typeof(self) weakSelf = self;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:fileURL options:nil];
+    AVAssetTrack *track = [[asset tracksWithMediaType:AVMediaTypeAudio] firstObject];
+    if (!track) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if ([weakSelf.analyzedTrackKey isEqualToString:key]) {
+          weakSelf.hapticsState = @"idle";
+          [weakSelf emitPlaybackStateNow];
+        }
+      });
+      return;
+    }
+    AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:nil];
+    if (!reader) return;
+
+    const double sr = 11025.0;
+    NSDictionary *settings = @{
+      AVFormatIDKey: @(kAudioFormatLinearPCM),
+      AVLinearPCMBitDepthKey: @16,
+      AVLinearPCMIsFloatKey: @NO,
+      AVLinearPCMIsBigEndianKey: @NO,
+      AVLinearPCMIsNonInterleaved: @NO,
+      AVSampleRateKey: @(sr),
+      AVNumberOfChannelsKey: @1
+    };
+    AVAssetReaderTrackOutput *out = [[AVAssetReaderTrackOutput alloc] initWithTrack:track outputSettings:settings];
+    if (![reader canAddOutput:out]) return;
+    [reader addOutput:out];
+    if (![reader startReading]) return;
+
+    const int hop = (int)(sr / kHapticsFrameRate); // 441 samples = 40ms
+    const double alphaLP = 0.097; // 1-pole low-pass cutoff ~180Hz at 11025Hz sample rate
+    double lpState = 0.0;
+    double bassSumSq = 0.0;
+    double melSumSq = 0.0;
+    int countInHop = 0;
+
+    NSMutableArray<NSNumber *> *rawBass = [NSMutableArray arrayWithCapacity:4500];
+    NSMutableArray<NSNumber *> *rawMel = [NSMutableArray arrayWithCapacity:4500];
+    const long maxSamples = (long)(sr * 480); // up to 8 minutes per song!
+    long totalSamples = 0;
+
+    while (reader.status == AVAssetReaderStatusReading && totalSamples < maxSamples) {
+      CMSampleBufferRef sb = [out copyNextSampleBuffer];
+      if (!sb) break;
+      CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
+      if (bb) {
+        size_t len = CMBlockBufferGetDataLength(bb);
+        NSMutableData *buf = [NSMutableData dataWithLength:len];
+        CMBlockBufferCopyDataBytes(bb, 0, len, buf.mutableBytes);
+        const int16_t *pcm = (const int16_t *)buf.bytes;
+        size_t n = len / 2;
+        for (size_t i = 0; i < n; i++) {
+          double x = (double)pcm[i] / 32768.0;
+          lpState += alphaLP * (x - lpState);
+          double bass = lpState;
+          double mel = x - lpState;
+          bassSumSq += bass * bass;
+          melSumSq += mel * mel;
+          countInHop++;
+          if (countInHop >= hop) {
+            [rawBass addObject:@(sqrt(bassSumSq / hop))];
+            [rawMel addObject:@(sqrt(melSumSq / hop))];
+            bassSumSq = 0.0;
+            melSumSq = 0.0;
+            countInHop = 0;
+          }
+        }
+        totalSamples += (long)n;
+      }
+      CFRelease(sb);
+    }
+
+    NSInteger frames = rawBass.count;
+    if (frames < 12) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if ([weakSelf.analyzedTrackKey isEqualToString:key]) {
+          weakSelf.hapticsState = @"idle";
+          [weakSelf emitPlaybackStateNow];
+        }
+      });
+      return;
+    }
+
+    // Adaptive percentile normalization so both soft ballads and loud pop tracks feel crisp & dynamic!
+    NSArray<NSNumber *> *sortedBass = [rawBass sortedArrayUsingSelector:@selector(compare:)];
+    NSArray<NSNumber *> *sortedMel = [rawMel sortedArrayUsingSelector:@selector(compare:)];
+    double bassLo = sortedBass[(NSInteger)(frames * 0.12)].doubleValue;
+    double bassHi = fmax(bassLo + 0.02, sortedBass[(NSInteger)(frames * 0.96)].doubleValue);
+    double melLo = sortedMel[(NSInteger)(frames * 0.12)].doubleValue;
+    double melHi = fmax(melLo + 0.02, sortedMel[(NSInteger)(frames * 0.96)].doubleValue);
+
+    NSMutableArray<NSNumber *> *normBass = [NSMutableArray arrayWithCapacity:frames];
+    NSMutableArray<NSNumber *> *normMel = [NSMutableArray arrayWithCapacity:frames];
+    for (NSInteger i = 0; i < frames; i++) {
+      double nb = fmin(1.0, fmax(0.0, (rawBass[i].doubleValue - bassLo) / (bassHi - bassLo)));
+      double nm = fmin(1.0, fmax(0.0, (rawMel[i].doubleValue - melLo) / (melHi - melLo)));
+      [normBass addObject:@(nb)];
+      [normMel addObject:@(nm)];
+    }
+
+    // Dual onset detectors: Kick (low <180Hz) + Snare/Clap/Vocal Accent (mid/high >=180Hz)
+    NSMutableArray<NSNumber *> *kicks = [NSMutableArray arrayWithCapacity:frames];
+    NSMutableArray<NSNumber *> *snares = [NSMutableArray arrayWithCapacity:frames];
+    NSInteger lastKickFrame = -10;
+    NSInteger lastSnareFrame = -10;
+    for (NSInteger i = 0; i < frames; i++) {
+      BOOL kHit = NO;
+      BOOL sHit = NO;
+      if (i >= 3 && i < frames - 1) {
+        double curB = normBass[i].doubleValue;
+        double avgB = (normBass[i-1].doubleValue + normBass[i-2].doubleValue + normBass[i-3].doubleValue) / 3.0;
+        if (curB >= 0.40 && (curB - avgB) >= 0.15 && curB >= normBass[i+1].doubleValue && (i - lastKickFrame) >= 4) {
+          kHit = YES;
+          lastKickFrame = i;
+        }
+        double curM = normMel[i].doubleValue;
+        double avgM = (normMel[i-1].doubleValue + normMel[i-2].doubleValue + normMel[i-3].doubleValue) / 3.0;
+        if (curM >= 0.46 && (curM - avgM) >= 0.18 && curM >= normMel[i+1].doubleValue && (i - lastSnareFrame) >= 4) {
+          sHit = YES;
+          lastSnareFrame = i;
+        }
+      }
+      [kicks addObject:@(kHit)];
+      [snares addObject:@(sHit)];
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if ([weakSelf.analyzedTrackKey isEqualToString:key]) {
+        weakSelf.bassEnv = normBass;
+        weakSelf.melodyEnv = normMel;
+        weakSelf.kickFlags = kicks;
+        weakSelf.snareFlags = snares;
+        weakSelf.lastFrameIdx = -1;
+        weakSelf.hapticsState = @"synced";
+        if (weakSelf.isPlaying && weakSelf.hapticsEnabled) {
+          [weakSelf ensureHapticsRunning];
+        }
+        [weakSelf emitPlaybackStateNow];
+      }
+    });
+  });
+}
+
+// MARK: - Now Playing Info & Artwork
 - (void)updateNowPlaying {
   if (!_currentMeta) {
     [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = nil;
@@ -243,154 +726,11 @@ RCT_EXPORT_MODULE(IDAudioModule);
   }] resume];
 }
 
-// MARK: - CoreHaptics Music Haptics
-- (void)stopBeatTimer {
-  [_beatTimer invalidate];
-  _beatTimer = nil;
-}
-
-- (void)startBeatTimer {
-  [self stopBeatTimer];
-  if (!_hapticsEnabled || !_hapticEngine || !_isPlaying) return;
-  double bpm = (_currentBPM >= 60 && _currentBPM <= 200) ? _currentBPM : 116.0;
-  double interval = MAX(0.30, MIN(1.05, 60.0 / bpm));
-  __weak typeof(self) weakSelf = self;
-  _beatTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer *t) {
-    if (!weakSelf.isPlaying || !weakSelf.hapticsEnabled) {
-      [weakSelf stopBeatTimer];
-      return;
-    }
-    weakSelf.beatCount += 1;
-    [weakSelf fireHapticPulse:(weakSelf.beatCount % 4 == 1)];
-  }];
-}
-
-- (void)tickHapticsAtTime:(double)cur {
-  if (_beatPeaks.count > 0) {
-    [self stopBeatTimer];
-    for (NSInteger i = 0; i < (NSInteger)_beatPeaks.count; i++) {
-      double pk = _beatPeaks[i].doubleValue;
-      if (pk >= cur - 0.10 && pk <= cur + 0.16) {
-        if (i != _lastPeakIdx) {
-          _lastPeakIdx = i;
-          [self fireHapticPulse:(i % 2 == 0)];
-        }
-        break;
-      }
-    }
-  } else if (!_beatTimer) {
-    [self startBeatTimer];
-  }
-}
-
-- (void)fireHapticPulse:(BOOL)strong {
-  if (!_hapticEngine || !_hapticsEnabled) return;
-  float level = (strong ? 0.85f : 0.45f) * _hapticsIntensity;
-  float sharp = strong ? 0.65f : 0.30f;
-  CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
-                                                    parameters:@[
-    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:level],
-    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharp]
-                                                    ]
-                                                  relativeTime:0];
-  NSMutableArray *events = [@[ev] mutableCopy];
-  if (strong) {
-    CHHapticEvent *decay = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
-                                                         parameters:@[
-      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:level * 0.42f],
-      [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.15f]
-                                                         ]
-                                                       relativeTime:0.02
-                                                           duration:0.08];
-    [events addObject:decay];
-  }
-  [_hapticEngine startAndReturnError:nil];
-  CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:events parameters:@[] error:nil];
-  if (!pat) return;
-  id<CHHapticPatternPlayer> pl = [_hapticEngine createPlayerWithPattern:pat error:nil];
-  [pl startAtTime:0 error:nil];
-}
-
-- (void)analyzeLocalBeatPeaks:(NSURL *)fileURL trackKey:(NSString *)key {
-  if (!_hapticEngine || !fileURL.isFileURL) return;
-  __weak typeof(self) weakSelf = self;
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:fileURL options:nil];
-    AVAssetTrack *track = [[asset tracksWithMediaType:AVMediaTypeAudio] firstObject];
-    if (!track) return;
-    NSError *err = nil;
-    AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&err];
-    if (!reader) return;
-    NSDictionary *settings = @{
-      AVFormatIDKey: @(kAudioFormatLinearPCM),
-      AVLinearPCMBitDepthKey: @16,
-      AVLinearPCMIsFloatKey: @NO,
-      AVLinearPCMIsBigEndianKey: @NO,
-      AVLinearPCMIsNonInterleaved: @NO,
-      AVSampleRateKey: @11025,
-      AVNumberOfChannelsKey: @1
-    };
-    AVAssetReaderTrackOutput *out = [[AVAssetReaderTrackOutput alloc] initWithTrack:track outputSettings:settings];
-    if (![reader canAddOutput:out]) return;
-    [reader addOutput:out];
-    if (![reader startReading]) return;
-
-    const int win = 1102;
-    NSMutableArray<NSNumber *> *energies = [NSMutableArray array];
-    NSMutableData *acc = [NSMutableData data];
-    int totalSamples = 0;
-    const int maxSamples = 11025 * 300;
-    while (reader.status == AVAssetReaderStatusReading && totalSamples < maxSamples) {
-      CMSampleBufferRef sb = [out copyNextSampleBuffer];
-      if (!sb) break;
-      CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
-      if (bb) {
-        size_t len = CMBlockBufferGetDataLength(bb);
-        NSMutableData *chunk = [NSMutableData dataWithLength:len];
-        CMBlockBufferCopyDataBytes(bb, 0, len, chunk.mutableBytes);
-        [acc appendData:chunk];
-        totalSamples += (int)(len / 2);
-        while (acc.length >= win * 2) {
-          const int16_t *samples = (const int16_t *)acc.bytes;
-          double sum = 0;
-          for (int i = 0; i < win; i++) {
-            double v = samples[i] / 32768.0;
-            sum += v * v;
-          }
-          [energies addObject:@(sqrt(sum / win))];
-          [acc replaceBytesInRange:NSMakeRange(0, win * 2) withBytes:NULL length:0];
-        }
-      }
-      CFRelease(sb);
-    }
-
-    NSMutableArray<NSNumber *> *peaks = [NSMutableArray array];
-    double lastT = -1.0;
-    for (NSInteger i = 7; i < (NSInteger)energies.count - 7; i++) {
-      double cur = energies[i].doubleValue;
-      if (cur < 0.06) continue;
-      double sum = 0;
-      for (NSInteger j = i - 7; j <= i + 7; j++) sum += energies[j].doubleValue;
-      double avg = sum / 15.0;
-      double t = i * (win / 11025.0);
-      if (cur >= energies[i - 1].doubleValue && cur >= energies[i + 1].doubleValue && cur > avg * 1.28 && (t - lastT) >= 0.28) {
-        [peaks addObject:@(t)];
-        lastT = t;
-      }
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if ([weakSelf.analyzedTrackKey isEqualToString:key]) {
-        weakSelf.beatPeaks = peaks;
-      }
-    });
-  });
-}
-
 // MARK: - Internal Controls
 - (void)pauseInternal {
   [_player pause];
   _isPlaying = NO;
-  [self stopBeatTimer];
+  [self silenceHaptics];
   [self updateNowPlaying];
 }
 
@@ -398,6 +738,9 @@ RCT_EXPORT_MODULE(IDAudioModule);
   [[AVAudioSession sharedInstance] setActive:YES error:nil];
   [_player playImmediatelyAtRate:_playbackRate];
   _isPlaying = YES;
+  if (_hapticsEnabled && _bassEnv.count > 0) {
+    [self ensureHapticsRunning];
+  }
   [self updateNowPlaying];
 }
 
@@ -407,7 +750,9 @@ RCT_EXPORT_MODULE(IDAudioModule);
   __weak typeof(self) weakSelf = self;
   [_player seekToTime:t toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL finished) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      weakSelf.lastPeakIdx = -1;
+      weakSelf.lastFrameIdx = -1;
+      weakSelf.lastKickTime = -1.0;
+      weakSelf.lastSnareTime = -1.0;
       [weakSelf updateNowPlaying];
     });
   }];
@@ -429,12 +774,7 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
     }
 
     self->_currentMeta = meta ?: @{};
-    self->_beatPeaks = @[];
-    self->_lastPeakIdx = -1;
     NSString *key = meta[@"id"] ?: urlStr;
-    self->_analyzedTrackKey = key;
-    double bpm = [meta[@"bpm"] doubleValue];
-    self->_currentBPM = (bpm >= 60 && bpm <= 200) ? bpm : 116.0;
 
     AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
     __weak typeof(self) weakSelf = self;
@@ -454,9 +794,7 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
     self->_isPlaying = YES;
     [self loadArtworkForMeta:self->_currentMeta];
     [self updateNowPlaying];
-    if (url.isFileURL && self->_hapticsEnabled) {
-      [self analyzeLocalBeatPeaks:url trackKey:key];
-    }
+    [self prepareHapticsForURL:url trackKey:key];
   });
 }
 
@@ -473,8 +811,22 @@ RCT_EXPORT_METHOD(setRate:(double)rate) {
 RCT_EXPORT_METHOD(setHaptics:(BOOL)enabled intensity:(double)intensity) {
   dispatch_async(dispatch_get_main_queue(), ^{
     self->_hapticsEnabled = enabled;
-    self->_hapticsIntensity = (float)MAX(0.2, MIN(1.0, intensity));
-    if (!enabled) [self stopBeatTimer];
+    self->_hapticsIntensity = (float)MAX(0.35, MIN(1.0, intensity));
+    if (!enabled) {
+      [self silenceHaptics];
+      self->_hapticsState = @"idle";
+      [self emitPlaybackStateNow];
+    } else if (self->_bassEnv.count > 0) {
+      if (self->_isPlaying) [self ensureHapticsRunning];
+      self->_hapticsState = @"synced";
+      [self emitPlaybackStateNow];
+    } else if ([self->_player.currentItem.asset isKindOfClass:[AVURLAsset class]] && self->_currentMeta) {
+      NSURL *curURL = ((AVURLAsset *)self->_player.currentItem.asset).URL;
+      NSString *key = self->_analyzedTrackKey ?: (self->_currentMeta[@"id"] ?: curURL.absoluteString);
+      if (curURL && key) {
+        [self prepareHapticsForURL:curURL trackKey:key];
+      }
+    }
   });
 }
 RCT_EXPORT_METHOD(supportsHaptics:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {

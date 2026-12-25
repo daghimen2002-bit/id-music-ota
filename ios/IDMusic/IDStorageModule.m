@@ -1,5 +1,6 @@
 #import "IDStorageModule.h"
 #import <AVFoundation/AVFoundation.h>
+#import <SafariServices/SafariServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
 
@@ -187,6 +188,29 @@ RCT_EXPORT_METHOD(exportBackupJSON:(NSString *)jsonString resolver:(RCTPromiseRe
     }
     [top presentViewController:vc animated:YES completion:nil];
     resolve(@YES);
+  });
+}
+
+RCT_EXPORT_METHOD(openInAppBrowser:(NSString *)urlStr) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSURL *url = [NSURL URLWithString:urlStr ?: @""];
+    if (!url) return;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) {
+      [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+      return;
+    }
+    UIViewController *top = [self topVC];
+    if (!top) return;
+    SFSafariViewControllerConfiguration *cfg = [[SFSafariViewControllerConfiguration alloc] init];
+    cfg.entersReaderIfAvailable = NO;
+    cfg.barCollapsingEnabled = YES;
+    SFSafariViewController *safari = [[SFSafariViewController alloc] initWithURL:url configuration:cfg];
+    safari.preferredBarTintColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:1.0];
+    safari.preferredControlTintColor = [UIColor colorWithRed:0.98 green:0.18 blue:0.28 alpha:1.0];
+    safari.dismissButtonStyle = SFSafariViewControllerDismissButtonStyleDone;
+    safari.modalPresentationStyle = UIModalPresentationPageSheet;
+    [top presentViewController:safari animated:YES completion:nil];
   });
 }
 

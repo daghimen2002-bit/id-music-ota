@@ -66,12 +66,12 @@ const DEFAULT_STATE: PersistedState = {
   themeStyle: 'appleMusic',
   language: 'ar',
   hapticsEnabled: true,
-  hapticsIntensity: 'medium',
+  hapticsIntensity: 'strong',
 };
 
 const INTENSITY_VAL: Record<HapticsIntensity, number> = {
-  light: 0.55,
-  medium: 0.8,
+  light: 0.60,
+  medium: 0.85,
   strong: 1.0,
 };
 
@@ -93,6 +93,7 @@ export default function App() {
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [sleepSecLeft, setSleepSecLeft] = useState(0);
   const [supportsHaptics, setSupportsHaptics] = useState(false);
+  const [hapticsState, setHapticsState] = useState<'idle' | 'analyzing' | 'synced'>('idle');
 
   // Remote catalog data
   const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
@@ -203,6 +204,7 @@ export default function App() {
     setCurrentTime(0);
     setDuration(fresh.duration || 0);
     setIsPlaying(true);
+    setShowNowPlaying(true);
 
     NativeAudio.play(playURL, {
       id: fresh.id,
@@ -332,6 +334,9 @@ export default function App() {
           setIsBuffering(Boolean(ev.isBuffering));
           if (typeof ev.currentTime === 'number') setCurrentTime(ev.currentTime);
           if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
+          if (ev.hapticsState === 'analyzing' || ev.hapticsState === 'synced' || ev.hapticsState === 'idle') {
+            setHapticsState(ev.hapticsState);
+          }
         }),
         AudioEvents.addListener('onTrackEnded', () => {
           if (repeatRef.current === 'one' && currentTrack) {
@@ -604,16 +609,49 @@ export default function App() {
         <Text style={styles.headerTitle}>
           {tab === 'home' ? s.tabHome : tab === 'browse' ? s.tabBrowse : tab === 'library' ? s.tabLibrary : s.tabSearch}
         </Text>
-        <TouchableOpacity onPress={() => setShowSettings(true)} style={[styles.gearBtn, { backgroundColor: theme.card }]}>
-          <Text style={{ fontSize: 18, color: theme.accent }}>⚙</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+          <TouchableOpacity
+            onPress={() => NativeStorage.openInAppBrowser('https://music.youtube.com')}
+            style={[styles.gearBtn, { backgroundColor: '#2A1215', width: undefined, paddingHorizontal: 11, borderWidth: 1, borderColor: '#FF453A55' }]}>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#FF453A' }}>
+              ▶ YouTube Music
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setShowSettings(true)} style={[styles.gearBtn, { backgroundColor: theme.card }]}>
+            <Text style={{ fontSize: 18, color: theme.accent }}>⚙</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Main Content */}
       <View style={{ flex: 1 }}>
         {tab === 'home' && (
           <ScrollView contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
-            {state.recentlyPlayed.length > 0 && renderShelf(s.recentlyPlayed, state.recentlyPlayed.slice(0, 12))}
+            <View style={styles.section}>
+              <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
+              {state.recentlyPlayed.length > 0 ? (
+                <>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
+                    {state.recentlyPlayed.slice(0, 12).map((t) => (
+                      <TouchableOpacity key={`rec-${t.id}`} onPress={() => playTrack(t, state.recentlyPlayed)} style={{ width: 142 }}>
+                        <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
+                        <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
+                        <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                  <View style={{ marginTop: 12 }}>
+                    {renderTrackList(state.recentlyPlayed.slice(0, 6), true)}
+                  </View>
+                </>
+              ) : (
+                <Text style={{ color: '#888', fontSize: 13.5, paddingHorizontal: 16, textAlign: isRTL ? 'right' : 'left' }}>
+                  {isRTL
+                    ? 'الأغاني التي تشغّلها ستظهر هنا فوراً للوصول السريع.'
+                    : 'Songs you play will appear right here for quick access.'}
+                </Text>
+              )}
+            </View>
             {state.offlineTracks.length > 0 && renderShelf(s.downloadedShelf, state.offlineTracks.slice(0, 12))}
             {trendingTracks.length > 0 && (
               <View style={styles.section}>
@@ -828,10 +866,10 @@ export default function App() {
                 <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
                   <Text style={{ color: '#999', textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
                   <TouchableOpacity
-                    onPress={() => NativeStorage.openExternalURL(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
+                    onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
                     style={[styles.actionBtn, { backgroundColor: theme.card, paddingHorizontal: 20 }]}>
                     <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
-                      {isRTL ? '↗ فتح في YouTube Music (المتصفح)' : '↗ Open in YouTube Music (Browser)'}
+                      {isRTL ? '▶ فتح في YouTube Music (داخل التطبيق)' : '▶ Open in YouTube Music (In-App)'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -848,16 +886,16 @@ export default function App() {
                   </View>
                   <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>
                     <TouchableOpacity
-                      onPress={() => NativeStorage.openExternalURL(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
+                      onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
                       style={[styles.actionBtn, { backgroundColor: theme.card }]}>
                       <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
-                        {isRTL ? '↗ فتح البحث في YouTube Music (المتصفح)' : '↗ Open in YouTube Music (Browser)'}
+                        {isRTL ? '▶ فتح البحث في YouTube Music (داخل التطبيق)' : '▶ Open Search in YouTube Music (In-App)'}
                       </Text>
                     </TouchableOpacity>
                     <Text style={{ color: '#888', fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
                       {isRTL
-                        ? 'ملاحظة: المقاطع الكاملة القابلة للتنزيل داخل التطبيق تظهر تلقائياً من Archive وAudius (أو ملفاتك في Files)، بينما YouTube يفتح في المتصفح احتراماً لشروط المنصة.'
-                        : 'Full downloadable tracks inside the app come from Archive, Audius, or your Files; YouTube opens in browser to respect platform terms.'}
+                        ? 'ملاحظة: يفتح YouTube Music الآن داخل التطبيق مباشرة عبر متصفح مدمج آمن يدعم تسجيل الدخول بـ Google، بينما المقاطع القابلة للتنزيل والكلمات المتزامنة تعمل من Archive وAudius وملفاتك.'
+                        : 'YouTube Music now opens right inside the app via the built-in secure browser (supporting Google sign-in), while full downloads & synced lyrics work from Archive, Audius, and your Files.'}
                     </Text>
                   </View>
                 </>
@@ -960,6 +998,7 @@ export default function App() {
         isDownloaded={currentTrack ? isDl(currentTrack.id) : false}
         hapticsEnabled={state.hapticsEnabled}
         supportsHaptics={supportsHaptics}
+        hapticsState={hapticsState}
         lyrics={currentTrack ? state.customLyrics[currentTrack.id] || currentTrack.notes || '' : ''}
         accent={theme.accent}
         isRTL={isRTL}
@@ -1145,7 +1184,7 @@ export default function App() {
                       : 'Sign in with Google to save and sync your listening history, favorites, and playlists across iPhone & iPad.'}
                   </Text>
                   <TouchableOpacity
-                    onPress={() => NativeStorage.openExternalURL(`${SYNC_BASE_URL}/auth`)}
+                    onPress={() => NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`)}
                     style={[styles.playAllBtn, { backgroundColor: '#FFFFFF', width: '100%', marginTop: 8 }]}>
                     <Text style={{ color: '#111111', fontWeight: '800', fontSize: 15 }}>
                       {isRTL ? 'تسجيل الدخول بحساب Google' : 'Sign in with Google'}

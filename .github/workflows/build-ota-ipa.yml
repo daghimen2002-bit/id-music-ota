@@ -79,8 +79,8 @@ jobs:
             end
             target.build_configurations.each do |bc|
               bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music"
-              bc.build_settings["MARKETING_VERSION"] = "2.0.0"
-              bc.build_settings["CURRENT_PROJECT_VERSION"] = "3"
+              bc.build_settings["MARKETING_VERSION"] = "2.1.0"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "4"
               bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
               bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
               bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
@@ -88,7 +88,7 @@ jobs:
               bc.build_settings["IPHONEOS_DEPLOYMENT_TARGET"] = "15.1"
               ldf = bc.build_settings["OTHER_LDFLAGS"] || ["$(inherited)"]
               ldf = [ldf] if ldf.is_a?(String)
-              ["-framework", "CoreHaptics", "-framework", "MediaPlayer", "-framework", "AVKit", "-framework", "UniformTypeIdentifiers"].each_slice(2) do |pair|
+              ["-framework", "CoreHaptics", "-framework", "MediaPlayer", "-framework", "AVKit", "-framework", "UniformTypeIdentifiers", "-framework", "SafariServices"].each_slice(2) do |pair|
                 unless ldf.each_cons(2).any? { |a, b| a == pair[0] && b == pair[1] }
                   ldf.concat(pair)
                 end
@@ -137,38 +137,46 @@ jobs:
           print('PLIST:', p.get('CFBundleDisplayName'), p.get('CFBundleIdentifier'), p.get('CFBundleShortVersionString'), p.get('CFBundleVersion'))
           assert p.get('CFBundleDisplayName') == 'iD Music'
           assert p.get('CFBundleIdentifier') == 'com.idaghamin.music'
+          assert p.get('CFBundleShortVersionString') == '2.1.0'
           assert 'audio' in (p.get('UIBackgroundModes') or [])
           "
           ls -lh "$APP_PATH/main.jsbundle" "$APP_PATH/Assets.car"
           file "$APP_PATH/IDMusic"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
-          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.0.0-unsigned.ipa" Payload)
-          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.0.0-unsigned.ipa" | tail -n 5
-          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.0.0-unsigned.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.1.0-unsigned.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.1.0-unsigned.ipa" | tail -n 5
+          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.1.0-unsigned.ipa"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iD-Music-OTA-v2.0.0-unsigned-ipa
-          path: iD-Music-OTA-v2.0.0-unsigned.ipa
+          name: iD-Music-OTA-v2.1.0-unsigned-ipa
+          path: iD-Music-OTA-v2.1.0-unsigned.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release v2.0.0
+      - name: Publish GitHub Release v2.1.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: "iD Music v2.0.0 — Instant OTA Edition (Unsigned IPA)"
+          tag_name: v2.1.0
+          name: "iD Music v2.1.0 — Dual-Band Music Haptics, Synced Glowing Lyrics & Built-in Browser"
           body: |
-            **iD Music v2.0.0 (Build 3)** — **True Instant Over-the-Air (OTA) Edition** (`com.idaghamin.music`).
+            **iD Music v2.1.0 (Build 4)** (`com.idaghamin.music`).
 
-            ### Install ONCE — Update UI/Logic Forever Over-the-Air!
-            - Built on **React Native 0.76.9** (native UIKit views + **Hermes** + custom pure Objective-C native modules — zero fragile community pods).
-            - **Self-Hosted SHA-256 Verified Instant OTA (`IDOTAModule`):** Future UI, search, bug-fix, and feature updates push straight to `id-music-updates/ota/` and reload in-place in **0.5 seconds** with **zero `.ipa` rebuild or re-signing**!
-            - **Full Native Audio & Lock Screen (`IDAudioModule`):** `AVPlayer` + `AVAudioSession (.playback)` + `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` + AirPlay + **CoreHaptics Music Haptics** (`AVAssetReader` beat peaks + Audius BPM!).
-            - **Background Downloads & Files Import (`IDStorageModule`):** Background `URLSession` downloads, `Files` app import (`MP3/M4A/FLAC/WAV`), and JSON Backup Export/Import.
-            - **Fast Progressive Search:** `Audius` + `Deezer Arabic` + `iTunes` + `Internet Archive` + quick `Open in YouTube Music` shortcut.
-            - **Same Bundle ID (`com.idaghamin.music`):** Install right over `v1.1.0` to keep your data & downloads!
-          files: iD-Music-OTA-v2.0.0-unsigned.ipa
+            ### What's New & Fixed in v2.1.0
+            - **Real Apple Music-style Dual-Band Music Haptics (`IDAudioModule`):**
+              - Removed the fake `116 BPM` metronome completely!
+              - Real 25 Hz (40ms) **Bass (<180Hz) + Melody (>=180Hz) DSP analyzer** (`AVAssetReader`) with fixed `1.0f` continuous base intensity multiplier + additive sharpness delta + retained transient player!
+              - **Dual kick + snare/clap transients** plus warm sub-bass rumble directly on real drum/vocal onsets!
+              - **Automatic silent stream caching** (MIME-aware extension detection) so remote tracks (`Audius`, `Archive`, `Deezer`, `iTunes`) get real waveform-synced haptics too!
+              - Live `جاري تحليل الإيقاع واللحن...` / `مزامنة الإيقاع ✓` badge in Now Playing.
+            - **Apple Music-Style Glowing Synced Lyrics (`LRCLIB`):**
+              - Tapping any song automatically opens the **fullscreen player** right on the **Lyrics** view!
+              - Auto-fetches time-synced LRC lyrics from `LRCLIB` (with Arabic→English fallback via `iTunes` and local caching).
+              - Active line glows **bright white** with centered auto-scroll, luminous text shadow, slim progress sweep bar, and **tap-any-line-to-seek**!
+            - **Recently Played Front & Center on Home:** Always visible at the top of the Home tab (cover shelf + quick-access tracks).
+            - **Built-in In-App Browser (`SFSafariViewController`):** **YouTube Music** and **Google Sign-In** now open **directly inside `iD Music`** with a dark native sheet — never kicks you out to Safari!
+            - **OTA Version Guard (`IDOTAModule`):** Embedded version synced to `4` so `v2.1.0` never prompts to downgrade to older `v2.0.x` JS bundles.
+          files: iD-Music-OTA-v2.1.0-unsigned.ipa
           draft: false
           prerelease: false

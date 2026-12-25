@@ -3,7 +3,7 @@
 #import <CommonCrypto/CommonDigest.h>
 
 static NSString * const kIDOTAManifestURL = @"https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json";
-static NSInteger const kIDEmbeddedOTAVersion = 1;
+static NSInteger const kIDEmbeddedOTAVersion = 4;
 
 @implementation IDOTAModule
 
@@ -93,7 +93,7 @@ RCT_EXPORT_METHOD(getInfo:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRe
     @"embeddedVersion": @(kIDEmbeddedOTAVersion),
     @"otaVersion": @([IDOTAModule activeOTAVersion]),
     @"isUsingOTA": @([IDOTAModule isUsingDownloadedOTA]),
-    @"otaLabel": meta[@"label"] ?: [NSString stringWithFormat:@"v2.0.%ld", (long)[IDOTAModule activeOTAVersion]],
+    @"otaLabel": meta[@"label"] ?: [NSString stringWithFormat:@"v%@", [IDOTAModule currentBinaryVersion]],
     @"manifestURL": kIDOTAManifestURL
   });
 }

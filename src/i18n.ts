@@ -54,6 +54,8 @@ export function getStrings(lang: AppLang) {
     haptics: t('اهتزاز الإيقاع (Music Haptics)', 'Music Haptics'),
     hapticsToggle: t('اهتزاز الآيفون مع إيقاع الأغنية', 'Vibrate with song beat'),
     hapticsUnsupported: t('هذا الجهاز لا يحتوي على Taptic Engine.', 'This device has no Taptic Engine.'),
+    hapticsAnalyzing: t('جاري تحليل الإيقاع واللحن...', 'Analyzing beat & melody...'),
+    hapticsSynced: t('مزامنة الإيقاع ✓', 'Beat Synced ✓'),
     light: t('خفيف', 'Light'),
     medium: t('متوسط', 'Medium'),
     strong: t('قوي', 'Strong'),

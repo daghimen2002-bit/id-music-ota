@@ -1,0 +1,217 @@
+import { cleanTrackTitle, type Track } from '../types';
+import { NativeStorage } from './native';
+
+export interface LyricLine {
+  timeSec: number;
+  text: string;
+}
+
+export interface LyricsResult {
+  synced: LyricLine[];
+  plain: string;
+  source: 'lrclib' | 'custom' | 'none';
+}
+
+const CACHE_KEY = 'idmusic_lrc_cache_v1';
+const MAX_CACHE = 80;
+
+let memCache: Record<string, { rawSynced?: string; plain?: string; ts: number }> | null = null;
+
+async function loadCache() {
+  if (memCache) return memCache;
+  try {
+    const raw = await NativeStorage.getItem(CACHE_KEY);
+    if (raw) {
+      memCache = JSON.parse(raw);
+      if (memCache && typeof memCache === 'object') return memCache;
+    }
+  } catch {}
+  memCache = {};
+  return memCache;
+}
+
+async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: string }) {
+  const cache = await loadCache();
+  cache[id] = { ...entry, ts: Date.now() };
+  const keys = Object.keys(cache);
+  if (keys.length > MAX_CACHE) {
+    keys
+      .sort((a, b) => (cache[a]?.ts || 0) - (cache[b]?.ts || 0))
+      .slice(0, keys.length - MAX_CACHE)
+      .forEach((k) => delete cache[k]);
+  }
+  try {
+    await NativeStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+  } catch {}
+}
+
+/** Parses standard [mm:ss.xx] / [mm:ss.xxx] LRC timestamps into sorted lyric lines. */
+export function parseLRC(raw: string): LyricLine[] {
+  if (!raw || !raw.trim()) return [];
+  const lines: LyricLine[] = [];
+  const tagRe = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const matches = [...rawLine.matchAll(tagRe)];
+    if (!matches.length) continue;
+    const text = rawLine.replace(tagRe, '').trim();
+    if (!text) continue;
+    for (const m of matches) {
+      const min = Number(m[1] || 0);
+      const sec = Number(m[2] || 0);
+      const fracStr = m[3] || '0';
+      const frac = fracStr.length === 1 ? Number(fracStr) / 10 : fracStr.length === 2 ? Number(fracStr) / 100 : Number(fracStr) / 1000;
+      const timeSec = min * 60 + sec + frac;
+      if (Number.isFinite(timeSec) && timeSec >= 0) {
+        lines.push({ timeSec, text });
+      }
+    }
+  }
+  return lines.sort((a, b) => a.timeSec - b.timeSec);
+}
+
+/** Returns the index of the currently active synced lyric line for `currentTime`. */
+export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): number {
+  if (!lines.length) return -1;
+  // Tiny 0.08s anticipation so the white glow lights up right as the word is sung!
+  const t = currentTime + 0.08;
+  let lo = 0;
+  let hi = lines.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid].timeSec <= t) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
+function stripNoise(raw: string): string {
+  return cleanTrackTitle(raw)
+    .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|remix|hd|4k|hq|live|cover|clip|music|version|feat\.?|ft\.?)[^)]*\)/gi, '')
+    .replace(/\[[^\]]*(?:official|audio|video|lyric|lyrics|hd|4k|hq|clip|music)[^\]]*\]/gi, '')
+    .replace(/\s[-–—|•]\s.*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isArabic(text: string): boolean {
+  return /[\u0600-\u06FF]/.test(text);
+}
+
+async function fetchJSON(url: string, timeoutMs = 6500): Promise<any | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { Accept: 'application/json', 'User-Agent': 'iDMusic/2.1 (iOS)' },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function queryLRCLIBGet(title: string, artist: string, duration?: number): Promise<any | null> {
+  if (!title) return null;
+  let qs = `track_name=${encodeURIComponent(title)}&artist_name=${encodeURIComponent(artist || '')}`;
+  if (duration && duration > 45 && duration < 900) {
+    qs += `&duration=${encodeURIComponent(String(Math.round(duration)))}`;
+  }
+  const d = await fetchJSON(`https://lrclib.net/api/get?${qs}`);
+  if (d && (d.syncedLyrics || d.plainLyrics)) return d;
+  return null;
+}
+
+function pickBestLRCLIBItem(items: any[], targetDur?: number): any | null {
+  if (!Array.isArray(items) || !items.length) return null;
+  const withSynced = items.filter((x) => typeof x?.syncedLyrics === 'string' && x.syncedLyrics.trim().length > 20);
+  const pool = withSynced.length ? withSynced : items.filter((x) => typeof x?.plainLyrics === 'string' && x.plainLyrics.trim().length > 20);
+  if (!pool.length) return null;
+  if (targetDur && targetDur > 45 && targetDur < 900) {
+    pool.sort((a, b) => Math.abs((Number(a.duration) || 0) - targetDur) - Math.abs((Number(b.duration) || 0) - targetDur));
+  }
+  return pool[0];
+}
+
+async function resolveEnglishCanonical(title: string, artist: string): Promise<{ title: string; artist: string } | null> {
+  const q = `${title} ${artist}`.trim();
+  const data = await fetchJSON(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=3`, 4500);
+  const item = data?.results?.[0];
+  if (item?.trackName && item?.artistName) {
+    return { title: String(item.trackName), artist: String(item.artistName) };
+  }
+  return null;
+}
+
+/**
+ * Fetches time-synced LRC lyrics from LRCLIB (free & legal community database).
+ * Supports both Arabic and English tracks, with iTunes canonical expansion if needed.
+ */
+export async function fetchSyncedLyrics(track: Track, customText?: string): Promise<LyricsResult> {
+  if (customText && customText.trim()) {
+    const parsed = parseLRC(customText);
+    return { synced: parsed, plain: customText.trim(), source: 'custom' };
+  }
+
+  const cache = await loadCache();
+  const hit = cache[track.id];
+  if (hit && (hit.rawSynced || hit.plain)) {
+    return {
+      synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
+      plain: hit.plain || '',
+      source: 'lrclib',
+    };
+  }
+
+  const title = stripNoise(track.title);
+  const artist = (track.artist || '').replace(/^(Local File|Unknown|Archive)$/i, '').trim();
+  const dur = track.duration || undefined;
+
+  let found = await queryLRCLIBGet(title, artist, dur);
+
+  if (!found && title) {
+    const q = `${title} ${artist}`.trim();
+    const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
+    found = pickBestLRCLIBItem(list, dur);
+  }
+
+  // Try title-only search if artist name had extra suffixes/channels
+  if (!found && title && artist) {
+    const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(title)}`);
+    found = pickBestLRCLIBItem(list, dur);
+  }
+
+  // Arabic -> English transliteration fallback via iTunes (many Arabic songs are indexed under Latin script on LRCLIB)
+  if (!found && (isArabic(title) || isArabic(artist))) {
+    const en = await resolveEnglishCanonical(title, artist);
+    if (en) {
+      found = await queryLRCLIBGet(stripNoise(en.title), en.artist, dur);
+      if (!found) {
+        const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${stripNoise(en.title)} ${en.artist}`)}`);
+        found = pickBestLRCLIBItem(list, dur);
+      }
+    }
+  }
+
+  if (found) {
+    const rawSynced = typeof found.syncedLyrics === 'string' ? found.syncedLyrics.trim() : '';
+    const plain = typeof found.plainLyrics === 'string' ? found.plainLyrics.trim() : '';
+    await saveCacheEntry(track.id, { rawSynced, plain });
+    return {
+      synced: rawSynced ? parseLRC(rawSynced) : [],
+      plain,
+      source: 'lrclib',
+    };
+  }
+
+  return { synced: [], plain: '', source: 'none' };
+}
