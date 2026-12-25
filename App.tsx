@@ -111,6 +111,7 @@ export default function App() {
   const [supportsHaptics, setSupportsHaptics] = useState(false);
   const [hapticsState, setHapticsState] = useState<'idle' | 'analyzing' | 'synced' | 'apple'>('idle');
   const [outputLatency, setOutputLatency] = useState(0);
+  const [audioDebug, setAudioDebug] = useState('');
 
   // Remote catalog data
   const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
@@ -636,6 +637,9 @@ export default function App() {
               outputLatencyRef.current = lat;
               setOutputLatency(lat);
             }
+          }
+          if (typeof ev.debugReason === 'string') {
+            setAudioDebug((prev) => (prev === ev.debugReason ? prev : ev.debugReason));
           }
           if (typeof ev.currentTime === 'number') {
             const now = Date.now();
@@ -1728,6 +1732,7 @@ export default function App() {
         supportsHaptics={supportsHaptics}
         hapticsState={hapticsState}
         outputLatency={outputLatency}
+        audioDebug={audioDebug}
         lyrics={currentTrack ? state.customLyrics[currentTrack.id] || '' : ''}
         accent={theme.accent}
         isRTL={isRTL}
@@ -1741,6 +1746,9 @@ export default function App() {
           if (seekResumeTimerRef.current) {
             clearTimeout(seekResumeTimerRef.current);
             seekResumeTimerRef.current = null;
+          }
+          if (isPlayingRef.current) {
+            toggleGuardUntilRef.current = Date.now() + 900;
           }
           lastSeekAtRef.current = Date.now();
           lastSeekTargetRef.current = target;

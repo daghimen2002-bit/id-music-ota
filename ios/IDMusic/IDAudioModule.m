@@ -15,6 +15,9 @@
 @property (nonatomic, strong) id timeObserver;
 @property (nonatomic, strong) id endObserver;
 @property (nonatomic, strong) id failedObserver;
+@property (nonatomic, strong) id stalledObserver;
+@property (nonatomic, assign) NSInteger seekSeq;
+@property (atomic, copy) NSString *lastDebugReason;
 @property (atomic, strong) NSDictionary *currentMeta;
 @property (nonatomic, strong) UIImage *cachedArtwork;
 @property (nonatomic, copy) NSString *cachedArtworkURL;
@@ -256,6 +259,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
   AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)typeNum.unsignedIntegerValue;
   dispatch_async(dispatch_get_main_queue(), ^{
     if (type == AVAudioSessionInterruptionTypeBegan) {
+      self.lastDebugReason = @"interruptionBegan";
       [self pauseInternal];
     } else if (type == AVAudioSessionInterruptionTypeEnded) {
       NSNumber *optsNum = note.userInfo[AVAudioSessionInterruptionOptionKey];
@@ -271,6 +275,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
   dispatch_async(dispatch_get_main_queue(), ^{
     [self refreshOutputLatency];
     if (reasonNum && reasonNum.unsignedIntegerValue == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
+      self.lastDebugReason = @"routeOldDevice";
       [self pauseInternal];
     }
   });
@@ -287,12 +292,13 @@ RCT_EXPORT_MODULE(IDAudioModule);
   }];
   cc.pauseCommand.enabled = YES;
   [cc.pauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+    weakSelf.lastDebugReason = @"remotePause";
     [weakSelf pauseInternal];
     return MPRemoteCommandHandlerStatusSuccess;
   }];
   cc.togglePlayPauseCommand.enabled = YES;
   [cc.togglePlayPauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
-    if (weakSelf.isPlaying) { [weakSelf pauseInternal]; } else { [weakSelf resumeInternal]; }
+    if (weakSelf.isPlaying) { weakSelf.lastDebugReason = @"remoteTogglePause"; [weakSelf pauseInternal]; } else { [weakSelf resumeInternal]; }
     return MPRemoteCommandHandlerStatusSuccess;
   }];
   cc.nextTrackCommand.enabled = YES;
@@ -313,44 +319,50 @@ RCT_EXPORT_MODULE(IDAudioModule);
   }];
 }
 
-// High-precision 25 Hz (40ms) observer runs on dedicated hapticsQueue so UI touches/buttons are NEVER blocked!
+// High-precision 25 Hz (40ms) AVPlayer observer runs on main queue (Apple thread-safety contract),
+// while ALL CoreHaptics XPC calls dispatch asynchronously onto dedicated serial hapticsQueue!
 - (void)setupTimeObserver {
   __weak typeof(self) weakSelf = self;
   CMTime interval = CMTimeMakeWithSeconds(kHapticsFrameSec, 600);
-  _timeObserver = [_player addPeriodicTimeObserverForInterval:interval queue:_hapticsQueue usingBlock:^(CMTime time) {
+  _timeObserver = [_player addPeriodicTimeObserverForInterval:interval queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
     __strong typeof(weakSelf) s = weakSelf;
     if (!s || !s.currentMeta) return;
     double cur = CMTimeGetSeconds(time);
     double dur = CMTimeGetSeconds(s.player.currentItem.duration);
     if (!isfinite(cur) || cur < 0) cur = 0;
     if (!isfinite(dur) || dur < 0) dur = [s.currentMeta[@"duration"] doubleValue];
-    BOOL buff = (s.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate);
-    BOOL actuallyPlaying = (s.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) || (s.isPlaying && buff);
+    AVPlayerTimeControlStatus tcs = s.player.timeControlStatus;
+    BOOL buff = (tcs == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate);
+    BOOL actuallyPlaying = (tcs == AVPlayerTimeControlStatusPlaying) || (s.isPlaying && buff);
     s.isBuffering = buff;
 
-    if (s.isPlaying && !buff && s.hapticsEnabled && s.bassEnv.count > 0) {
-      [s tickDualBandHapticsAtTime:cur];
+    if (s.isPlaying && !buff && s.hapticsEnabled && !s.systemHapticsHandlesTrack && s.bassEnv.count > 0) {
+      dispatch_async(s.hapticsQueue, ^{
+        [s tickDualBandHapticsAtTime:cur];
+      });
     } else if (!s.isPlaying || buff || !s.hapticsEnabled) {
-      [s silenceHaptics];
+      dispatch_async(s.hapticsQueue, ^{
+        [s silenceHaptics];
+      });
     }
 
     NSTimeInterval now = CACurrentMediaTime();
     NSTimeInterval minEmit = actuallyPlaying ? 0.065 : 0.25;
     if (s.hasListeners && (now - s.lastJSEmit >= minEmit)) {
       s.lastJSEmit = now;
-      NSString *hState = s.hapticsState ?: @"idle";
-      double outLat = s.cachedOutputLatency;
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (!s.hasListeners) return;
-        [s sendEventWithName:@"onPlaybackState" body:@{
-          @"isPlaying": @(actuallyPlaying),
-          @"isBuffering": @(buff),
-          @"currentTime": @(cur),
-          @"duration": @(dur),
-          @"hapticsState": hState,
-          @"outputLatency": @(outLat)
-        }];
-      });
+      NSString *reason = s.lastDebugReason ?: @"";
+      if (tcs == AVPlayerTimeControlStatusPaused && s.isPlaying && reason.length == 0) {
+        reason = [NSString stringWithFormat:@"tcsPaused@%.1fs r=%.2f", cur, s.player.rate];
+      }
+      [s sendEventWithName:@"onPlaybackState" body:@{
+        @"isPlaying": @(actuallyPlaying),
+        @"isBuffering": @(buff),
+        @"currentTime": @(cur),
+        @"duration": @(dur),
+        @"hapticsState": s.hapticsState ?: @"idle",
+        @"outputLatency": @(s.cachedOutputLatency),
+        @"debugReason": reason
+      }];
     }
   }];
 }
@@ -361,15 +373,17 @@ RCT_EXPORT_MODULE(IDAudioModule);
   double dur = CMTimeGetSeconds(_player.currentItem.duration);
   if (!isfinite(cur) || cur < 0) cur = 0;
   if (!isfinite(dur) || dur < 0) dur = [_currentMeta[@"duration"] doubleValue];
-  BOOL buff = (_player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate);
-  BOOL actuallyPlaying = (_player.timeControlStatus == AVPlayerTimeControlStatusPlaying) || (_isPlaying && buff);
+  AVPlayerTimeControlStatus tcs = _player.timeControlStatus;
+  BOOL buff = (tcs == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate);
+  BOOL actuallyPlaying = (tcs == AVPlayerTimeControlStatusPlaying) || (_isPlaying && buff);
   [self sendEventWithName:@"onPlaybackState" body:@{
     @"isPlaying": @(actuallyPlaying),
     @"isBuffering": @(buff),
     @"currentTime": @(cur),
     @"duration": @(dur),
     @"hapticsState": _hapticsState ?: @"idle",
-    @"outputLatency": @(self.cachedOutputLatency)
+    @"outputLatency": @(self.cachedOutputLatency),
+    @"debugReason": _lastDebugReason ?: @""
   }];
 }
 
@@ -1040,16 +1054,18 @@ RCT_EXPORT_MODULE(IDAudioModule);
 }
 
 - (void)resumeInternal {
+  self.lastDebugReason = @"";
   [[AVAudioSession sharedInstance] setActive:YES error:nil];
   [_player play];
   if (_playbackRate != 1.0f) _player.rate = _playbackRate;
   _isPlaying = YES;
-  if (_hapticsEnabled && _bassEnv.count > 0) {
+  if (_hapticsEnabled && _bassEnv.count > 0 && !_systemHapticsHandlesTrack) {
     dispatch_async(self.hapticsQueue, ^{
       [self ensureHapticsRunning];
     });
   }
   [self updateNowPlaying];
+  [self emitPlaybackStateNow];
 }
 
 - (void)seekInternal:(double)seconds {
@@ -1062,19 +1078,26 @@ RCT_EXPORT_MODULE(IDAudioModule);
   AVPlayerItem *curItem = _player.currentItem;
   if (!curItem) return;
   [curItem cancelPendingSeeks];
+  self.seekSeq += 1;
+  NSInteger mySeq = self.seekSeq;
+  BOOL wantPlay = _isPlaying;
   CMTime t = CMTimeMakeWithSeconds(seconds, 600);
   CMTime tol = CMTimeMakeWithSeconds(0.5, 600);
   __weak typeof(self) weakSelf = self;
   [_player seekToTime:t toleranceBefore:tol toleranceAfter:tol completionHandler:^(BOOL finished) {
     dispatch_async(dispatch_get_main_queue(), ^{
       __strong typeof(weakSelf) s = weakSelf;
-      if (!s) return;
+      if (!s || mySeq != s.seekSeq) return;
       dispatch_async(s.hapticsQueue, ^{
         s.lastFrameIdx = -1;
         s.lastKickTime = -1.0;
         s.lastSnareTime = -1.0;
       });
-      if (finished && s.isPlaying) {
+      if (!finished) {
+        s.lastDebugReason = [NSString stringWithFormat:@"seekCancelled@%.1fs", seconds];
+      } else if (wantPlay || s.isPlaying) {
+        s.isPlaying = YES;
+        s.lastDebugReason = @"";
         [s.player play];
         if (s.playbackRate != 1.0f) s.player.rate = s.playbackRate;
       }
@@ -1103,19 +1126,33 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
       [[NSNotificationCenter defaultCenter] removeObserver:self->_failedObserver];
       self->_failedObserver = nil;
     }
+    if (self->_stalledObserver) {
+      [[NSNotificationCenter defaultCenter] removeObserver:self->_stalledObserver];
+      self->_stalledObserver = nil;
+    }
 
     self->_currentMeta = meta ?: @{};
+    self->_lastDebugReason = @"";
+    self->_seekSeq += 1;
     NSString *key = meta[@"id"] ?: urlStr;
 
-    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{
+      AVURLAssetPreferPreciseDurationAndTimingKey: @YES
+    }];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
     __weak typeof(self) weakSelf = self;
     self->_endObserver = [[NSNotificationCenter defaultCenter]
       addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
                   object:item
                    queue:[NSOperationQueue mainQueue]
               usingBlock:^(NSNotification *n) {
-      if (weakSelf.hasListeners) {
-        [weakSelf sendEventWithName:@"onTrackEnded" body:@{}];
+      __strong typeof(weakSelf) s = weakSelf;
+      if (!s) return;
+      double cur = CMTimeGetSeconds(s.player.currentTime);
+      double dur = CMTimeGetSeconds(s.player.currentItem.duration);
+      s.lastDebugReason = [NSString stringWithFormat:@"itemEnded@%.1f/%.1fs", isfinite(cur) ? cur : 0, isfinite(dur) ? dur : 0];
+      if (s.hasListeners) {
+        [s sendEventWithName:@"onTrackEnded" body:@{}];
       }
     }];
     self->_failedObserver = [[NSNotificationCenter defaultCenter]
@@ -1125,15 +1162,34 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
               usingBlock:^(NSNotification *n) {
       __strong typeof(weakSelf) s = weakSelf;
       if (!s) return;
+      NSError *err = n.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey];
+      s.lastDebugReason = [NSString stringWithFormat:@"itemFailed(%ld):%@", (long)err.code, err.localizedDescription ?: @"unknown"];
       s.isPlaying = NO;
       dispatch_async(s.hapticsQueue, ^{
         [s silenceHaptics];
       });
       [s emitPlaybackStateNow];
     }];
+    self->_stalledObserver = [[NSNotificationCenter defaultCenter]
+      addObserverForName:AVPlayerItemPlaybackStalledNotification
+                  object:item
+                   queue:[NSOperationQueue mainQueue]
+              usingBlock:^(NSNotification *n) {
+      __strong typeof(weakSelf) s = weakSelf;
+      if (!s) return;
+      s.lastDebugReason = @"itemStalled(retrying)";
+      [s emitPlaybackStateNow];
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (s.player.currentItem == item && s.isPlaying) {
+          [s.player play];
+          if (s.playbackRate != 1.0f) s.player.rate = s.playbackRate;
+        }
+      });
+    }];
 
     [[AVAudioSession sharedInstance] setActive:YES error:nil];
     [self refreshOutputLatency];
+    self->_player.automaticallyWaitsToMinimizeStalling = !url.isFileURL;
     [self->_player replaceCurrentItemWithPlayerItem:item];
     [self->_player play];
     if (self->_playbackRate != 1.0f) self->_player.rate = self->_playbackRate;

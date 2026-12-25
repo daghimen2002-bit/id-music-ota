@@ -36,6 +36,7 @@ interface Props {
   supportsHaptics: boolean;
   hapticsState?: 'idle' | 'analyzing' | 'synced' | 'apple';
   outputLatency?: number;
+  audioDebug?: string;
   lyrics: string;
   accent: string;
   isRTL: boolean;
@@ -78,6 +79,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   supportsHaptics,
   hapticsState = 'idle',
   outputLatency = 0,
+  audioDebug = '',
   lyrics,
   accent,
   isRTL,
@@ -568,6 +570,11 @@ export const NowPlayingModal: React.FC<Props> = ({
               </Text>
               <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - currentTime))}</Text>
             </View>
+            {Boolean(audioDebug) && (
+              <Text numberOfLines={1} style={styles.debugPill}>
+                {audioDebug}
+              </Text>
+            )}
           </View>
 
           {/* Transport Controls */}
@@ -720,6 +727,17 @@ const styles = StyleSheet.create({
   barFill: { height: 5, borderRadius: 3 },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between' },
   timeTxt: { fontSize: 12, color: '#FFFFFFAA', fontVariant: ['tabular-nums'] },
+  debugPill: {
+    marginTop: 4,
+    textAlign: 'center',
+    fontSize: 10.5,
+    color: '#FFBF69',
+    backgroundColor: 'rgba(255,159,28,0.14)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
   transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginVertical: 10 },
   sideIcon: { fontSize: 21, fontWeight: '700', padding: 8 },
   stepTouch: { padding: 10, alignItems: 'center', justifyContent: 'center' },
