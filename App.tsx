@@ -328,7 +328,7 @@ export default function App() {
       if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
       const info = await NativeOTA.getInfo();
       setOtaInfo(info);
-      const upd = await NativeOTA.checkForUpdate('');
+      const upd = await NativeOTA.checkForUpdate(`https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`);
       if (upd?.available) setOtaUpdate(upd);
       const ses = await loadCloudSession();
       if (ses) {
@@ -451,6 +451,10 @@ export default function App() {
             return copy;
           });
           delete pendingDlMetaRef.current[ev.id];
+          if (ev?.error) {
+            const ar = stateRef.current.language === 'ar';
+            Alert.alert('iD Music', ar ? `تعذّر التنزيل: ${ev.error}` : `Download failed: ${ev.error}`);
+          }
         }),
       );
     }
@@ -607,7 +611,7 @@ export default function App() {
   const handleCheckOTA = async () => {
     setOtaChecking(true);
     setOtaMsg(null);
-    const res = await NativeOTA.checkForUpdate('');
+    const res = await NativeOTA.checkForUpdate(`https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`);
     setOtaChecking(false);
     if (res?.available) {
       setOtaUpdate(res);
@@ -892,10 +896,36 @@ export default function App() {
                 borderColor={theme.border}
                 isRTL={isRTL}
                 onStartDownload={(track, dlUrl, ext, meta) => {
+                  const safeUrl = dlUrl.includes(' ') ? encodeURI(dlUrl) : dlUrl;
                   pendingDlMetaRef.current[track.id] = track;
                   setDlProgress((prev) => ({ ...prev, [track.id]: 0.02 }));
                   setActiveDownloadsMeta((prev) => ({ ...prev, [track.id]: meta }));
-                  NativeStorage.downloadTrack(track.id, dlUrl, ext);
+                  NativeStorage.downloadTrack(track.id, safeUrl, ext);
+                  // Fail fast with exact HTTP code if remote URL rejects direct download (prevents endless 2% stall)
+                  fetch(safeUrl, { method: 'HEAD' })
+                    .then((res) => {
+                      if ([401, 403, 404, 410].includes(res.status) && pendingDlMetaRef.current[track.id]) {
+                        NativeStorage.cancelDownload(track.id);
+                        delete pendingDlMetaRef.current[track.id];
+                        setDlProgress((prev) => {
+                          const copy = { ...prev };
+                          delete copy[track.id];
+                          return copy;
+                        });
+                        setActiveDownloadsMeta((prev) => {
+                          const copy = { ...prev };
+                          delete copy[track.id];
+                          return copy;
+                        });
+                        Alert.alert(
+                          'iD Music',
+                          stateRef.current.language === 'ar'
+                            ? `تعذّر تنزيل الملف لأن الرابط رفض الطلب (HTTP ${res.status}).`
+                            : `Download blocked: URL returned HTTP ${res.status}.`,
+                        );
+                      }
+                    })
+                    .catch(() => {});
                 }}
                 onCancelDownload={(id) => {
                   NativeStorage.cancelDownload(id);
