@@ -1,0 +1,300 @@
+#import "IDStorageModule.h"
+#import <AVFoundation/AVFoundation.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <UIKit/UIKit.h>
+
+@interface IDStorageModule () <NSURLSessionDownloadDelegate, UIDocumentPickerDelegate>
+@property (nonatomic, strong) NSURLSession *dlSession;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *taskMap;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSURLSessionDownloadTask *> *activeTasks;
+@property (nonatomic, copy) RCTPromiseResolveBlock pickerResolve;
+@property (nonatomic, assign) BOOL pickerIsBackup;
+@property (nonatomic, assign) BOOL hasListeners;
+@end
+
+@implementation IDStorageModule
+
+RCT_EXPORT_MODULE(IDStorageModule);
+
++ (BOOL)requiresMainQueueSetup {
+  return YES;
+}
+
+- (NSArray<NSString *> *)supportedEvents {
+  return @[@"onDownloadProgress", @"onDownloadComplete", @"onDownloadError"];
+}
+
+- (void)startObserving { _hasListeners = YES; }
+- (void)stopObserving { _hasListeners = NO; }
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _taskMap = [NSMutableDictionary dictionary];
+    _activeTasks = [NSMutableDictionary dictionary];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:@"com.idaghamin.music.ota.downloads"];
+    cfg.discretionary = NO;
+    cfg.sessionSendsLaunchEvents = YES;
+    _dlSession = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
+  }
+  return self;
+}
+
++ (NSURL *)docsDir {
+  return [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+}
+
++ (NSURL *)downloadsDir {
+  NSURL *d = [[self docsDir] URLByAppendingPathComponent:@"Downloads" isDirectory:YES];
+  [[NSFileManager defaultManager] createDirectoryAtURL:d withIntermediateDirectories:YES attributes:nil error:nil];
+  return d;
+}
+
++ (NSURL *)kvFileURL {
+  return [[self docsDir] URLByAppendingPathComponent:@"idmusic_rn_kv.json"];
+}
+
+- (NSMutableDictionary *)readKV {
+  NSData *d = [NSData dataWithContentsOfURL:[IDStorageModule kvFileURL]];
+  if (!d) return [NSMutableDictionary dictionary];
+  id obj = [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil];
+  return [obj isKindOfClass:[NSMutableDictionary class]] ? obj : [NSMutableDictionary dictionary];
+}
+
+- (void)writeKV:(NSDictionary *)dict {
+  NSData *d = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+  [d writeToURL:[IDStorageModule kvFileURL] atomically:YES];
+}
+
+- (UIViewController *)topVC {
+  UIWindow *win = nil;
+  for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+    if ([s isKindOfClass:[UIWindowScene class]]) {
+      for (UIWindow *w in ((UIWindowScene *)s).windows) {
+        if (w.isKeyWindow) { win = w; break; }
+      }
+    }
+    if (win) break;
+  }
+  UIViewController *vc = win.rootViewController;
+  while (vc.presentedViewController) vc = vc.presentedViewController;
+  return vc;
+}
+
+- (NSString *)safeFileKey:(NSString *)raw {
+  NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"];
+  NSMutableString *out = [NSMutableString string];
+  for (NSUInteger i = 0; i < raw.length; i++) {
+    unichar c = [raw characterAtIndex:i];
+    [out appendString:[allowed characterIsMember:c] ? [NSString stringWithCharacters:&c length:1] : @"_"];
+  }
+  return out.length > 0 ? out : [[NSUUID UUID] UUIDString];
+}
+
+// MARK: - Persistent KV Storage
+RCT_EXPORT_METHOD(getItem:(NSString *)key resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  NSDictionary *kv = [self readKV];
+  resolve(kv[key] ?: [NSNull null]);
+}
+
+RCT_EXPORT_METHOD(setItem:(NSString *)key value:(NSString *)value resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  NSMutableDictionary *kv = [self readKV];
+  kv[key] = value ?: @"";
+  [self writeKV:kv];
+  resolve(@YES);
+}
+
+// MARK: - Background Offline Downloads
+RCT_EXPORT_METHOD(downloadTrack:(NSString *)trackID url:(NSString *)urlStr ext:(NSString *)ext) {
+  if (_activeTasks[trackID]) return;
+  NSURL *url = [NSURL URLWithString:urlStr ?: @""];
+  if (!url) return;
+  NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+  [req setValue:@"iDMusic/2.0 iOS" forHTTPHeaderField:@"User-Agent"];
+  NSURLSessionDownloadTask *task = [_dlSession downloadTaskWithRequest:req];
+  task.taskDescription = trackID;
+  _taskMap[@(task.taskIdentifier)] = @{ @"id": trackID, @"ext": (ext.length > 0 ? ext : @"mp3") };
+  _activeTasks[trackID] = task;
+  [task resume];
+}
+
+RCT_EXPORT_METHOD(cancelDownload:(NSString *)trackID) {
+  [_activeTasks[trackID] cancel];
+  [_activeTasks removeObjectForKey:trackID];
+}
+
+RCT_EXPORT_METHOD(deleteFile:(NSString *)fileName resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  NSURL *f = [[IDStorageModule downloadsDir] URLByAppendingPathComponent:fileName ?: @""];
+  [[NSFileManager defaultManager] removeItemAtURL:f error:nil];
+  resolve(@YES);
+}
+
+RCT_EXPORT_METHOD(deleteAllDownloads:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:[IDStorageModule downloadsDir] includingPropertiesForKeys:nil options:0 error:nil];
+  for (NSURL *f in files) [fm removeItemAtURL:f error:nil];
+  resolve(@YES);
+}
+
+RCT_EXPORT_METHOD(getStorageUsage:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  NSFileManager *fm = [NSFileManager defaultManager];
+  long long total = 0;
+  NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:[IDStorageModule downloadsDir] includingPropertiesForKeys:@[NSURLFileSizeKey] options:0 error:nil];
+  for (NSURL *f in files) {
+    NSNumber *sz = nil;
+    [f getResourceValue:&sz forKey:NSURLFileSizeKey error:nil];
+    total += sz.longLongValue;
+  }
+  resolve(@(total));
+}
+
+RCT_EXPORT_METHOD(getDownloadsPath:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  resolve([IDStorageModule downloadsDir].path);
+}
+
+// MARK: - Files Importer & Backup Share/Import
+RCT_EXPORT_METHOD(importAudioFiles:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    self->_pickerResolve = resolve;
+    self->_pickerIsBackup = NO;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeAudio] asCopy:YES];
+    picker.allowsMultipleSelection = YES;
+    picker.delegate = self;
+    [[self topVC] presentViewController:picker animated:YES completion:nil];
+  });
+}
+
+RCT_EXPORT_METHOD(importBackupJSON:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    self->_pickerResolve = resolve;
+    self->_pickerIsBackup = YES;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
+    picker.allowsMultipleSelection = NO;
+    picker.delegate = self;
+    [[self topVC] presentViewController:picker animated:YES completion:nil];
+  });
+}
+
+RCT_EXPORT_METHOD(exportBackupJSON:(NSString *)jsonString resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"iD-Music-Backup.json"]];
+    [jsonString writeToURL:tmp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[tmp] applicationActivities:nil];
+    UIViewController *top = [self topVC];
+    if (vc.popoverPresentationController) {
+      vc.popoverPresentationController.sourceView = top.view;
+      vc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 1, 1);
+    }
+    [top presentViewController:vc animated:YES completion:nil];
+    resolve(@YES);
+  });
+}
+
+RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSURL *url = [NSURL URLWithString:urlStr ?: @""];
+    if (url) [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+  });
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+  if (!_pickerResolve) return;
+  RCTPromiseResolveBlock res = _pickerResolve;
+  _pickerResolve = nil;
+
+  if (_pickerIsBackup) {
+    NSURL *u = urls.firstObject;
+    NSString *text = u ? [NSString stringWithContentsOfURL:u encoding:NSUTF8StringEncoding error:nil] : nil;
+    res(text ?: [NSNull null]);
+    return;
+  }
+
+  NSMutableArray *imported = [NSMutableArray array];
+  NSFileManager *fm = [NSFileManager defaultManager];
+  for (NSURL *src in urls) {
+    NSString *ext = src.pathExtension.lowercaseString;
+    if (ext.length == 0) ext = @"mp3";
+    NSString *tid = [NSString stringWithFormat:@"local-%@", [[NSUUID UUID] UUIDString]];
+    NSString *fileName = [NSString stringWithFormat:@"%@.%@", tid, ext];
+    NSURL *dest = [[IDStorageModule downloadsDir] URLByAppendingPathComponent:fileName];
+    [fm removeItemAtURL:dest error:nil];
+    if (![fm copyItemAtURL:src toURL:dest error:nil]) continue;
+
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dest options:nil];
+    double dur = CMTimeGetSeconds(asset.duration);
+    if (!isfinite(dur) || dur < 0) dur = 0;
+    NSString *title = [src.lastPathComponent stringByDeletingPathExtension];
+    NSString *artist = @"Local File";
+    for (AVMetadataItem *item in asset.commonMetadata) {
+      if ([item.commonKey isEqualToString:AVMetadataCommonKeyTitle] && item.stringValue.length > 0) title = item.stringValue;
+      if ([item.commonKey isEqualToString:AVMetadataCommonKeyArtist] && item.stringValue.length > 0) artist = item.stringValue;
+    }
+    [imported addObject:@{
+      @"id": tid,
+      @"title": title ?: @"Audio",
+      @"artist": artist,
+      @"duration": @(dur),
+      @"localFileName": fileName,
+      @"localPath": dest.path
+    }];
+  }
+  res(imported);
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+  if (_pickerResolve) {
+    RCTPromiseResolveBlock res = _pickerResolve;
+    _pickerResolve = nil;
+    res(_pickerIsBackup ? [NSNull null] : @[]);
+  }
+}
+
+// MARK: - NSURLSessionDownloadDelegate
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didWriteData:(int64_t)bytesWritten totalBytesWritten:(int64_t)totalBytesWritten totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+  if (totalBytesExpectedToWrite <= 0 || !_hasListeners) return;
+  double p = (double)totalBytesWritten / (double)totalBytesExpectedToWrite;
+  NSString *tid = downloadTask.taskDescription ?: @"";
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self sendEventWithName:@"onDownloadProgress" body:@{ @"id": tid, @"progress": @(MIN(MAX(p, 0.01), 0.99)) }];
+  });
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)location {
+  NSDictionary *info = _taskMap[@(downloadTask.taskIdentifier)];
+  [_taskMap removeObjectForKey:@(downloadTask.taskIdentifier)];
+  if (!info) return;
+  NSString *tid = info[@"id"];
+  NSString *ext = info[@"ext"] ?: @"mp3";
+  NSString *fileName = [NSString stringWithFormat:@"%@.%@", [self safeFileKey:tid], ext];
+  NSURL *dest = [[IDStorageModule downloadsDir] URLByAppendingPathComponent:fileName];
+  NSFileManager *fm = [NSFileManager defaultManager];
+  [fm removeItemAtURL:dest error:nil];
+  NSError *err = nil;
+  [fm moveItemAtURL:location toURL:dest error:&err];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self->_activeTasks removeObjectForKey:tid];
+    if (self->_hasListeners) {
+      if (err) {
+        [self sendEventWithName:@"onDownloadError" body:@{ @"id": tid, @"error": err.localizedDescription ?: @"Save failed" }];
+      } else {
+        [self sendEventWithName:@"onDownloadComplete" body:@{ @"id": tid, @"localFileName": fileName, @"localPath": dest.path }];
+      }
+    }
+  });
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+  if (!error) return;
+  NSDictionary *info = _taskMap[@(task.taskIdentifier)];
+  [_taskMap removeObjectForKey:@(task.taskIdentifier)];
+  if (!info) return;
+  NSString *tid = info[@"id"];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self->_activeTasks removeObjectForKey:tid];
+    if (self->_hasListeners && error.code != NSURLErrorCancelled) {
+      [self sendEventWithName:@"onDownloadError" body:@{ @"id": tid, @"error": error.localizedDescription ?: @"Download error" }];
+    }
+  });
+}
+
+@end

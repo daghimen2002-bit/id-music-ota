@@ -1,0 +1,125 @@
+export type TrackSource = 'audius' | 'archive' | 'deezer' | 'itunes' | 'local';
+
+export type ThemeStyle = 'appleMusic' | 'youtubeMusic' | 'idBlue';
+export type AppLang = 'ar' | 'en';
+export type RepeatMode = 'off' | 'all' | 'one';
+export type HapticsIntensity = 'light' | 'medium' | 'strong';
+export type SearchFilter = 'all' | 'audius' | 'deezer' | 'itunes' | 'archive';
+
+export interface Track {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  genre: string;
+  bpm?: number;
+  artworkURL?: string;
+  streamURL?: string;
+  downloadURL?: string;
+  isDownloadable: boolean;
+  source: TrackSource;
+  localFileName?: string;
+  localPath?: string;
+  notes?: string;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  tracks: Track[];
+  artworkURL?: string;
+  isRemote?: boolean;
+}
+
+export interface PersistedState {
+  favorites: Track[];
+  playlists: Playlist[];
+  recentlyPlayed: Track[];
+  recentSearches: string[];
+  offlineTracks: Track[];
+  customLyrics: Record<string, string>;
+  themeStyle: ThemeStyle;
+  language: AppLang;
+  hapticsEnabled: boolean;
+  hapticsIntensity: HapticsIntensity;
+}
+
+export interface OTAInfo {
+  binaryVersion: string;
+  embeddedVersion: number;
+  otaVersion: number;
+  isUsingOTA: boolean;
+  otaLabel: string;
+  manifestURL: string;
+}
+
+export interface OTAManifest {
+  available: boolean;
+  otaVersion?: number;
+  label?: string;
+  notesAr?: string;
+  notesEn?: string;
+  bundleURL?: string;
+  sha256?: string;
+  mandatory?: boolean;
+  error?: string;
+}
+
+export interface GenreItem {
+  id: string;
+  titleAr: string;
+  titleEn: string;
+  query: string;
+  c1: string;
+  c2: string;
+}
+
+export const GENRES: GenreItem[] = [
+  { id: 'arabic', titleAr: 'أغاني عربية', titleEn: 'Arabic Hits', query: 'arabic pop', c1: '#C9184A', c2: '#4A0E23' },
+  { id: 'pop', titleAr: 'بوب', titleEn: 'Pop', query: 'pop', c1: '#FA2D48', c2: '#9E1438' },
+  { id: 'lofi', titleAr: 'لو فاي ودراسة', titleEn: 'Lo-Fi & Study', query: 'lofi', c1: '#5E5CE6', c2: '#1C1C3C' },
+  { id: 'hiphop', titleAr: 'هيب هوب', titleEn: 'Hip-Hop', query: 'hip hop', c1: '#FF6B00', c2: '#8A1C14' },
+  { id: 'electronic', titleAr: 'إلكترونيك', titleEn: 'Electronic', query: 'electronic', c1: '#00B4D8', c2: '#03045E' },
+  { id: 'ambient', titleAr: 'هادئة ومريحة', titleEn: 'Ambient', query: 'ambient', c1: '#2A9D8F', c2: '#0F3D3E' },
+  { id: 'classical', titleAr: 'كلاسيكية', titleEn: 'Classical', query: 'classical piano', c1: '#8E6C56', c2: '#2F221A' },
+  { id: 'jazz', titleAr: 'جاز', titleEn: 'Jazz', query: 'jazz', c1: '#D4A373', c2: '#5C3D2E' },
+  { id: 'rock', titleAr: 'روك', titleEn: 'Rock', query: 'rock', c1: '#E63946', c2: '#2B2D42' },
+  { id: 'instrumental', titleAr: 'موسيقى آلية', titleEn: 'Instrumental', query: 'instrumental', c1: '#7B2CBF', c2: '#240046' },
+];
+
+export const THEMES: Record<ThemeStyle, { name: string; accent: string; bg: string; card: string; border: string; tabBar: string }> = {
+  appleMusic: { name: 'Apple Music Red', accent: '#FA2D48', bg: '#0D0D10', card: '#1C1C20', border: '#2E2E36', tabBar: 'rgba(18,18,22,0.92)' },
+  youtubeMusic: { name: 'YouTube Music OLED', accent: '#FF0033', bg: '#000000', card: '#141414', border: '#262626', tabBar: 'rgba(8,8,8,0.95)' },
+  idBlue: { name: 'iD Blue', accent: '#0A84FF', bg: '#090F1A', card: '#121D30', border: '#20304D', tabBar: 'rgba(9,15,26,0.94)' },
+};
+
+export function cleanTrackTitle(raw: string): string {
+  let s = raw || '';
+  for (const p of ['y2mate.com - ', 'y2mate.is - ', 'YT2mp3.info - ', 'savefrom.net - ']) {
+    if (s.toLowerCase().startsWith(p.toLowerCase())) s = s.slice(p.length);
+  }
+  for (const ext of ['.mp3', '.m4a', '.flac', '.wav']) {
+    if (s.toLowerCase().endsWith(ext)) s = s.slice(0, -ext.length);
+  }
+  return s.replace(/_/g, ' ').trim() || raw;
+}
+
+export function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+export function isCleanArtworkURL(url?: string): boolean {
+  if (!url) return false;
+  const l = url.toLowerCase();
+  if (l.includes('archive.org/services/img/')) return false;
+  if (l.includes('waveform') || l.includes('spectrogram')) return false;
+  return true;
+}

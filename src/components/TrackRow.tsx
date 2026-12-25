@@ -1,0 +1,181 @@
+import React from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Artwork } from './Artwork';
+import { cleanTrackTitle, fmtTime, type Track } from '../types';
+
+interface Props {
+  track: Track;
+  isCurrent: boolean;
+  isFavorite: boolean;
+  isDownloaded: boolean;
+  dlProgress?: number;
+  accent: string;
+  isRTL: boolean;
+  indexNumber?: number;
+  onPress: () => void;
+  onDownload?: () => void;
+  onFavorite?: () => void;
+  onAddToPlaylist?: () => void;
+}
+
+export const TrackRow: React.FC<Props> = ({
+  track,
+  isCurrent,
+  isFavorite,
+  isDownloaded,
+  dlProgress,
+  accent,
+  isRTL,
+  indexNumber,
+  onPress,
+  onDownload,
+  onFavorite,
+  onAddToPlaylist,
+}) => {
+  const badgeColor =
+    track.source === 'local'
+      ? '#32D74B'
+      : track.source === 'archive'
+      ? '#FF9F0A'
+      : track.source === 'deezer'
+      ? '#A238FF'
+      : track.source === 'audius'
+      ? accent
+      : '#8E8E93';
+
+  const badgeLabel = isDownloaded
+    ? '↓'
+    : track.source === 'audius'
+    ? 'FULL'
+    : track.source === 'archive'
+    ? 'ARCHIVE'
+    : track.source === 'local'
+    ? 'LOCAL'
+    : '30s';
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.72}
+      onPress={onPress}
+      style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+      {indexNumber !== undefined ? (
+        <Text style={[styles.index, { color: isCurrent ? accent : '#8E8E93' }]}>
+          {isCurrent ? '♪' : indexNumber}
+        </Text>
+      ) : (
+        <Artwork uri={track.artworkURL} size={50} radius={8} accent={accent} iconSize={20} />
+      )}
+
+      <View style={[styles.meta, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.title,
+            {
+              color: isCurrent ? accent : '#FFFFFF',
+              textAlign: isRTL ? 'right' : 'left',
+            },
+          ]}>
+          {cleanTrackTitle(track.title)}
+        </Text>
+        <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          <View style={[styles.badge, { backgroundColor: badgeColor + '2B' }]}>
+            <Text style={[styles.badgeTxt, { color: badgeColor }]}>{badgeLabel}</Text>
+          </View>
+          <Text numberOfLines={1} style={styles.artist}>
+            {track.artist}
+          </Text>
+          {track.duration > 0 && (
+            <Text style={styles.dur}>· {fmtTime(track.duration)}</Text>
+          )}
+        </View>
+      </View>
+
+      <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
+          <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
+        ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
+          <TouchableOpacity onPress={onDownload} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+            <Text style={styles.iconBtn}>↓</Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {onFavorite && (
+          <TouchableOpacity onPress={onFavorite} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+            <Text style={[styles.iconBtn, { color: isFavorite ? accent : '#8E8E93' }]}>
+              {isFavorite ? '♥' : '♡'}
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {onAddToPlaylist && (
+          <TouchableOpacity onPress={onAddToPlaylist} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+            <Text style={styles.iconBtn}>＋</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    </TouchableOpacity>
+  );
+};
+
+const styles = StyleSheet.create({
+  row: {
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    gap: 12,
+  },
+  index: {
+    width: 24,
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  meta: {
+    flex: 1,
+    gap: 4,
+    overflow: 'hidden',
+  },
+  title: {
+    fontSize: 16,
+    fontWeight: '600',
+    width: '100%',
+  },
+  subRow: {
+    alignItems: 'center',
+    gap: 6,
+    width: '100%',
+  },
+  badge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 4,
+  },
+  badgeTxt: {
+    fontSize: 9,
+    fontWeight: '800',
+  },
+  artist: {
+    fontSize: 12.5,
+    color: '#A1A1AA',
+    flexShrink: 1,
+  },
+  dur: {
+    fontSize: 11.5,
+    color: '#71717A',
+  },
+  actions: {
+    alignItems: 'center',
+    gap: 10,
+  },
+  iconBtn: {
+    fontSize: 18,
+    color: '#C4C4CC',
+    fontWeight: '600',
+    paddingHorizontal: 2,
+  },
+  pct: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+});

@@ -1,0 +1,163 @@
+name: Build iD Music v2.0 OTA Edition (Unsigned IPA)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-26
+
+permissions:
+  contents: write
+
+jobs:
+  build-ota-ipa:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Select latest Xcode 16.x
+        run: |
+          if [ -d "/Applications/Xcode_16.4.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          elif [ -d "/Applications/Xcode_16.3.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.3.app/Contents/Developer
+          fi
+          xcodebuild -version
+
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Bundle embedded main.jsbundle (OTA v1 fallback)
+        run: |
+          npx react-native bundle \
+            --platform ios \
+            --dev false \
+            --entry-file index.js \
+            --bundle-output ios/main.jsbundle \
+            --assets-dest ios
+          ls -lh ios/main.jsbundle
+
+      - name: Register custom Objective-C native modules & settings in Xcode project
+        run: |
+          ruby -e '
+            require "xcodeproj"
+            proj = Xcodeproj::Project.open("ios/IDMusic.xcodeproj")
+            target = proj.targets.find { |t| t.name == "IDMusic" }
+            group = proj.main_group["IDMusic"]
+            ["IDOTAModule.h", "IDOTAModule.m", "IDAudioModule.h", "IDAudioModule.m", "IDStorageModule.h", "IDStorageModule.m"].each do |f|
+              unless group.files.any? { |gf| gf.path == f }
+                ref = group.new_reference(f)
+                target.add_file_references([ref]) if f.end_with?(".m")
+              end
+            end
+            # Ensure embedded main.jsbundle is bundled in Copy Bundle Resources
+            res_group = proj.main_group
+            unless res_group.files.any? { |gf| gf.path == "main.jsbundle" }
+              bref = res_group.new_reference("main.jsbundle")
+              target.resources_build_phase.add_file_reference(bref)
+            end
+            target.build_configurations.each do |bc|
+              bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music"
+              bc.build_settings["MARKETING_VERSION"] = "2.0.0"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "3"
+              bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
+              bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
+              bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
+              bc.build_settings["CODE_SIGN_IDENTITY"] = ""
+              bc.build_settings["IPHONEOS_DEPLOYMENT_TARGET"] = "15.1"
+            end
+            proj.save
+            puts "Xcode project updated cleanly."
+          '
+
+      - name: Install CocoaPods (RN 0.76.9 classic bridge + Hermes)
+        working-directory: ios
+        env:
+          RCT_NEW_ARCH_ENABLED: "0"
+        run: |
+          pod install --repo-update || pod install
+
+      - name: Archive unsigned Release (arm64)
+        working-directory: ios
+        env:
+          SKIP_BUNDLING: "1"
+        run: |
+          xcodebuild archive \
+            -workspace IDMusic.xcworkspace \
+            -scheme IDMusic \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/IDMusic.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            DEVELOPMENT_TEAM="" \
+            RCT_NEW_ARCH_ENABLED=0
+
+      - name: Package & verify unsigned IPA
+        run: |
+          APP_PATH="$RUNNER_TEMP/IDMusic.xcarchive/Products/Applications/IDMusic.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/main.jsbundle"
+          python3 -c "
+          import plistlib
+          with open('$APP_PATH/Info.plist', 'rb') as f:
+              p = plistlib.load(f)
+          print('PLIST:', p.get('CFBundleDisplayName'), p.get('CFBundleIdentifier'), p.get('CFBundleShortVersionString'), p.get('CFBundleVersion'))
+          assert p.get('CFBundleDisplayName') == 'iD Music'
+          assert p.get('CFBundleIdentifier') == 'com.idaghamin.music'
+          assert 'audio' in (p.get('UIBackgroundModes') or [])
+          "
+          ls -lh "$APP_PATH/main.jsbundle" "$APP_PATH/Assets.car"
+          file "$APP_PATH/IDMusic"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.0.0-unsigned.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.0.0-unsigned.ipa" | tail -n 5
+          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.0.0-unsigned.ipa"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iD-Music-OTA-v2.0.0-unsigned-ipa
+          path: iD-Music-OTA-v2.0.0-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release v2.0.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.0
+          name: "iD Music v2.0.0 — Instant OTA Edition (Unsigned IPA)"
+          body: |
+            **iD Music v2.0.0 (Build 3)** — **True Instant Over-the-Air (OTA) Edition** (`com.idaghamin.music`).
+
+            ### Install ONCE — Update UI/Logic Forever Over-the-Air!
+            - Built on **React Native 0.76.9** (native UIKit views + **Hermes** + custom pure Objective-C native modules — zero fragile community pods).
+            - **Self-Hosted SHA-256 Verified Instant OTA (`IDOTAModule`):** Future UI, search, bug-fix, and feature updates push straight to `id-music-updates/ota/` and reload in-place in **0.5 seconds** with **zero `.ipa` rebuild or re-signing**!
+            - **Full Native Audio & Lock Screen (`IDAudioModule`):** `AVPlayer` + `AVAudioSession (.playback)` + `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` + AirPlay + **CoreHaptics Music Haptics** (`AVAssetReader` beat peaks + Audius BPM!).
+            - **Background Downloads & Files Import (`IDStorageModule`):** Background `URLSession` downloads, `Files` app import (`MP3/M4A/FLAC/WAV`), and JSON Backup Export/Import.
+            - **Fast Progressive Search:** `Audius` + `Deezer Arabic` + `iTunes` + `Internet Archive` + quick `Open in YouTube Music` shortcut.
+            - **Same Bundle ID (`com.idaghamin.music`):** Install right over `v1.1.0` to keep your data & downloads!
+          files: iD-Music-OTA-v2.0.0-unsigned.ipa
+          draft: false
+          prerelease: false
