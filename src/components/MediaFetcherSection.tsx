@@ -246,6 +246,18 @@ export const MediaFetcherSection: React.FC<Props> = ({
     }
   };
 
+  const IOS_UNSUPPORTED = new Set(['webm', 'opus', 'ogg', 'mkv', 'weba']);
+
+  const splitArtistTitle = (raw: string): { artist: string; title: string } => {
+    const cleaned = cleanTrackTitle(raw);
+    const firstPart = cleaned.split(/\s+\|\s+/)[0].trim();
+    const parts = firstPart.split(/\s+[-–—]\s+/);
+    if (parts.length >= 2 && parts[0].trim().length >= 2 && parts[1].trim().length >= 2) {
+      return { artist: parts[0].trim(), title: parts.slice(1).join(' - ').trim() };
+    }
+    return { artist: '', title: firstPart || cleaned };
+  };
+
   const { audioFormats, videoFormats } = useMemo(() => {
     const audio: ExtractFormat[] = [];
     const video: ExtractFormat[] = [];
@@ -261,17 +273,27 @@ export const MediaFetcherSection: React.FC<Props> = ({
         video.push(f);
       }
     }
+    const rank = (f: ExtractFormat) => {
+      const e = f.ext.toLowerCase();
+      if (e === 'm4a' || e === 'mp3' || e === 'mp4') return 0;
+      if (e === 'aac' || e === 'wav' || e === 'flac' || e === 'mov' || e === 'm4v') return 1;
+      if (IOS_UNSUPPORTED.has(e)) return 3;
+      return 2;
+    };
+    audio.sort((a, b) => rank(a) - rank(b));
+    video.sort((a, b) => rank(a) - rank(b));
     return { audioFormats: audio, videoFormats: video };
   }, [extracted]);
 
-  const handleSelectFormat = (fmt: ExtractFormat) => {
+  const startFormatDownload = (fmt: ExtractFormat) => {
     if (!extracted) return;
     const dlId = `fetch-${Date.now()}-${fmt.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-    const ext = fmt.ext || 'mp3';
+    const ext = (fmt.ext || 'mp3').toLowerCase();
+    const parsed = splitArtistTitle(extracted.title);
     const track: Track = {
       id: dlId,
-      title: cleanTrackTitle(extracted.title),
-      artist: isRTL ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`,
+      title: parsed.title || cleanTrackTitle(extracted.title),
+      artist: parsed.artist || (isRTL ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`),
       album: isRTL ? 'ملفاتي' : 'My Files',
       duration: extracted.duration || 0,
       genre: VIDEO_EXTS.has(ext) ? 'Video' : 'Audio',
@@ -291,6 +313,24 @@ export const MediaFetcherSection: React.FC<Props> = ({
       quality: fmt.quality,
       thumbnail: extracted.thumbnail,
     });
+  };
+
+  const handleSelectFormat = (fmt: ExtractFormat) => {
+    const ext = (fmt.ext || '').toLowerCase();
+    if (IOS_UNSUPPORTED.has(ext)) {
+      Alert.alert(
+        isRTL ? 'صيغة غير مدعومة على iOS' : 'Unsupported Format on iOS',
+        isRTL
+          ? `صيغة ${ext.toUpperCase()} لا يدعمها مشغّل Apple (AVPlayer). اختر M4A أو MP3 أو MP4 ليعمل الصوت والكلمات والاهتزاز.`
+          : `iOS AVPlayer cannot play ${ext.toUpperCase()} files. Please pick M4A, MP3, or MP4 for playback, lyrics, and haptics.`,
+        [
+          { text: isRTL ? 'اختيار صيغة أخرى' : 'Pick Another', style: 'cancel' },
+          { text: isRTL ? 'تنزيل على أي حال' : 'Download Anyway', onPress: () => startFormatDownload(fmt) },
+        ],
+      );
+      return;
+    }
+    startFormatDownload(fmt);
   };
 
   // Duplicate detection
@@ -690,19 +730,34 @@ export const MediaFetcherSection: React.FC<Props> = ({
                   <Text style={[styles.groupTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
                     {isRTL ? 'الصوت (Audio — MP3 / M4A)' : 'Audio (MP3 / M4A)'}
                   </Text>
-                  {audioFormats.map((f) => (
-                    <TouchableOpacity
-                      key={`aud-${f.id}`}
-                      onPress={() => handleSelectFormat(f)}
-                      style={[styles.fmtRow, { backgroundColor: 'rgba(255,255,255,0.09)', borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                      <View style={[styles.fmtBadge, { backgroundColor: accent + '33' }]}>
-                        <Text style={[styles.fmtBadgeTxt, { color: accent }]}>{f.ext.toUpperCase()}</Text>
-                      </View>
-                      <Text style={[styles.fmtQuality, { textAlign: isRTL ? 'right' : 'left' }]}>{f.quality}</Text>
-                      {f.filesize ? <Text style={styles.fmtSize}>{formatSize(f.filesize)}</Text> : null}
-                      <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 16 }}>↓</Text>
-                    </TouchableOpacity>
-                  ))}
+                  {audioFormats.map((f) => {
+                    const unsupported = IOS_UNSUPPORTED.has(f.ext.toLowerCase());
+                    return (
+                      <TouchableOpacity
+                        key={`aud-${f.id}`}
+                        onPress={() => handleSelectFormat(f)}
+                        style={[
+                          styles.fmtRow,
+                          {
+                            backgroundColor: unsupported ? 'rgba(255,69,58,0.10)' : 'rgba(255,255,255,0.09)',
+                            borderColor: unsupported ? 'rgba(255,69,58,0.35)' : borderColor,
+                            flexDirection: isRTL ? 'row-reverse' : 'row',
+                          },
+                        ]}>
+                        <View style={[styles.fmtBadge, { backgroundColor: unsupported ? '#FF453A33' : accent + '33' }]}>
+                          <Text style={[styles.fmtBadgeTxt, { color: unsupported ? '#FF6B6B' : accent }]}>{f.ext.toUpperCase()}</Text>
+                        </View>
+                        <Text style={[styles.fmtQuality, { textAlign: isRTL ? 'right' : 'left' }]}>
+                          {f.quality}
+                          {unsupported ? (isRTL ? ' · غير مدعوم على iOS' : ' · Not iOS') : ''}
+                        </Text>
+                        {f.filesize ? <Text style={styles.fmtSize}>{formatSize(f.filesize)}</Text> : null}
+                        <Text style={{ color: unsupported ? '#FF6B6B' : '#FFF', fontWeight: '800', fontSize: 16 }}>
+                          {unsupported ? '!' : '↓'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
               )}
 

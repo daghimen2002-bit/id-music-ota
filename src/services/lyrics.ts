@@ -214,8 +214,24 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     };
   }
 
-  const title = stripNoise(track.title);
-  const artist = (track.artist || '').replace(/^(Local File|Unknown|Archive|Internet Archive)$/i, '').trim();
+  const rawArtist = (track.artist || '').trim();
+  const isPlaceholderArtist = /^(?:local file|downloaded(?:\s*\([^)]*\))?|direct(?:\s*\([^)]*\))?|unknown|archive|internet archive|ملف محلي(?:\s*\([^)]*\))?|رابط مباشر(?:\s*\([^)]*\))?)$/i.test(rawArtist);
+  let rawTitle = track.title || '';
+  let artist = isPlaceholderArtist ? '' : rawArtist;
+
+  // If artist is blank/placeholder and title looks like "Artist - Song Title" or "Song | ...":
+  if (!artist && rawTitle) {
+    const cleanPipe = rawTitle.split(/\s+\|\s+/)[0].trim();
+    const dashParts = cleanPipe.split(/\s+[-–—]\s+/);
+    if (dashParts.length >= 2 && dashParts[0].trim().length >= 2 && dashParts[1].trim().length >= 2) {
+      artist = dashParts[0].trim();
+      rawTitle = dashParts.slice(1).join(' - ').trim();
+    } else {
+      rawTitle = cleanPipe;
+    }
+  }
+
+  let title = stripNoise(rawTitle);
   const dur = track.duration && track.duration > 45 ? track.duration : undefined;
 
   let found = await queryLRCLIBGet(title, artist, dur);
@@ -227,6 +243,17 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     const q = `${title} ${artist}`.trim();
     const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
     found = pickBestLRCLIBItem(list, dur, artist);
+  }
+
+  // Try reversed Artist/Title order in case filename was "Song - Artist" instead of "Artist - Song"
+  if (!found && isPlaceholderArtist && artist && title) {
+    const rev = await queryLRCLIBGet(artist, title, dur);
+    if (rev && artistMatches(String(rev.artistName || ''), String(rev.trackName || ''), title)) {
+      found = rev;
+    } else {
+      const revList = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${artist} ${title}`)}`);
+      found = pickBestLRCLIBItem(revList, dur, title);
+    }
   }
 
   // Try title-only search ONLY if candidate strictly matches the artist (prevents wrong English songs like "Butter" by "Aloosh"!)

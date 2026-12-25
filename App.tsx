@@ -225,78 +225,77 @@ export default function App() {
     let activeSes = pulled.session || ses;
     setCloudSession(activeSes);
 
-    let queuedTracks: Track[] = [];
-    let mergedSnapshot: PersistedState | null = null;
+    const queuedTracks: Track[] = [];
+    let mergedSnapshot: PersistedState = stateRef.current;
 
     if (pulled.state) {
+      const prev = stateRef.current;
       const remote = pulled.state;
       const dupKey = (t: Track) => `${cleanTrackTitle(t.title).toLowerCase()}::${(t.artist || '').toLowerCase()}`;
 
-      setState((prev) => {
-        // Merge file folders by id
-        const fMap = new Map<string, { id: string; name: string }>();
-        for (const f of [...(prev.fileFolders || []), ...(remote.fileFolders || [])]) {
-          if (f?.id && f?.name && !fMap.has(f.id)) fMap.set(f.id, f);
-        }
-        const mergedFolders = Array.from(fMap.values());
+      // Merge file folders by id
+      const fMap = new Map<string, { id: string; name: string }>();
+      for (const f of [...(prev.fileFolders || []), ...(remote.fileFolders || [])]) {
+        if (f?.id && f?.name && !fMap.has(f.id)) fMap.set(f.id, f);
+      }
+      const mergedFolders = Array.from(fMap.values());
 
-        // Merge playlists by id
-        const pMap = new Map<string, Playlist>();
-        for (const p of [...(prev.playlists || []), ...(remote.playlists || [])]) {
-          if (p?.id && !pMap.has(p.id)) pMap.set(p.id, p);
-        }
-        const mergedPlaylists = Array.from(pMap.values());
+      // Merge playlists by id
+      const pMap = new Map<string, Playlist>();
+      for (const p of [...(prev.playlists || []), ...(remote.playlists || [])]) {
+        if (p?.id && !pMap.has(p.id)) pMap.set(p.id, p);
+      }
+      const mergedPlaylists = Array.from(pMap.values());
 
-        // Merge favorites by id
-        const favMap = new Map<string, Track>();
-        for (const t of [...(prev.favorites || []), ...(remote.favorites || [])]) {
-          if (t?.id && !favMap.has(t.id)) favMap.set(t.id, t);
-        }
-        const mergedFavs = Array.from(favMap.values());
+      // Merge favorites by id
+      const favMap = new Map<string, Track>();
+      for (const t of [...(prev.favorites || []), ...(remote.favorites || [])]) {
+        if (t?.id && !favMap.has(t.id)) favMap.set(t.id, t);
+      }
+      const mergedFavs = Array.from(favMap.values());
 
-        // Merge offlineTracks: keep local copies intact; queue missing remote tracks with valid http(s) URL
-        const localTracks = prev.offlineTracks || [];
-        const localIds = new Set(localTracks.map((x) => x.id));
-        const localKeys = new Set(localTracks.filter((x) => Boolean(x.localPath)).map(dupKey));
-        const remoteToAdd: Track[] = [];
-        for (const rt of remote.offlineTracks || []) {
-          const dlUrl = (rt.downloadURL || rt.streamURL || '').trim();
-          if (!/^https?:\/\//i.test(dlUrl)) continue;
-          if (localIds.has(rt.id)) {
-            const existing = localTracks.find((x) => x.id === rt.id);
-            if (existing && !existing.localPath && !attemptedAutoDlRef.current.has(rt.id)) {
-              queuedTracks.push(existing);
-            }
-            continue;
+      // Merge offlineTracks: keep local copies intact; queue missing remote tracks with valid http(s) URL
+      const localTracks = prev.offlineTracks || [];
+      const localIds = new Set(localTracks.map((x) => x.id));
+      const localKeys = new Set(localTracks.filter((x) => Boolean(x.localPath)).map(dupKey));
+      const remoteToAdd: Track[] = [];
+      for (const rt of remote.offlineTracks || []) {
+        const dlUrl = (rt.downloadURL || rt.streamURL || '').trim();
+        if (!/^https?:\/\//i.test(dlUrl)) continue;
+        if (localIds.has(rt.id)) {
+          const existing = localTracks.find((x) => x.id === rt.id);
+          if (existing && !existing.localPath && !attemptedAutoDlRef.current.has(rt.id)) {
+            queuedTracks.push(existing);
           }
-          if (localKeys.has(dupKey(rt))) continue;
-          const entry: Track = {
-            ...rt,
-            localPath: undefined,
-            localFileName: undefined,
-            addedAt: rt.addedAt || Date.now(),
-          };
-          remoteToAdd.push(entry);
-          if (!attemptedAutoDlRef.current.has(entry.id)) {
-            queuedTracks.push(entry);
-          }
+          continue;
         }
-
-        const mergedOffline = [...remoteToAdd, ...localTracks];
-        const merged: PersistedState = {
-          ...prev,
-          favorites: mergedFavs,
-          playlists: mergedPlaylists,
-          fileFolders: mergedFolders,
-          offlineTracks: mergedOffline,
-          recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
-          recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
-          customLyrics: { ...(remote.customLyrics || {}), ...prev.customLyrics },
+        if (localKeys.has(dupKey(rt))) continue;
+        const entry: Track = {
+          ...rt,
+          localPath: undefined,
+          localFileName: undefined,
+          addedAt: rt.addedAt || Date.now(),
         };
-        mergedSnapshot = merged;
-        NativeStorage.setItem(STORE_KEY, JSON.stringify(merged));
-        return merged;
-      });
+        remoteToAdd.push(entry);
+        if (!attemptedAutoDlRef.current.has(entry.id)) {
+          queuedTracks.push(entry);
+        }
+      }
+
+      const mergedOffline = [...remoteToAdd, ...localTracks];
+      mergedSnapshot = {
+        ...prev,
+        favorites: mergedFavs,
+        playlists: mergedPlaylists,
+        fileFolders: mergedFolders,
+        offlineTracks: mergedOffline,
+        recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
+        recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
+        customLyrics: { ...(remote.customLyrics || {}), ...prev.customLyrics },
+      };
+      stateRef.current = mergedSnapshot;
+      setState(mergedSnapshot);
+      NativeStorage.setItem(STORE_KEY, JSON.stringify(mergedSnapshot));
     }
 
     // Automatically download synced tracks missing locally (silent errors for expired 3rd-party links)
@@ -327,8 +326,7 @@ export default function App() {
     }
 
     if (pushAfter) {
-      const toPush = mergedSnapshot || stateRef.current;
-      const pushed = await pushLibraryToCloud(activeSes, toPush);
+      const pushed = await pushLibraryToCloud(activeSes, mergedSnapshot);
       if (pushed) {
         activeSes = pushed.session;
         setCloudSession(activeSes);
@@ -364,6 +362,18 @@ export default function App() {
     const fresh = resolveTrack(track);
     const playURL = fresh.localPath || fresh.streamURL || fresh.downloadURL;
     if (!playURL) return;
+
+    const extCheck = /\.(webm|opus|ogg|mkv)(?:$|[?#])/i.exec(fresh.localFileName || playURL);
+    if (extCheck) {
+      const ar = stateRef.current.language === 'ar';
+      Alert.alert(
+        'iD Music',
+        ar
+          ? `صيغة ${extCheck[1].toUpperCase()} غير مدعومة في مشغّل iOS (AVPlayer). يرجى تنزيل الأغنية بصيغة M4A أو MP3 لتعمل مع الكلمات والاهتزاز.`
+          : `iOS AVPlayer cannot play ${extCheck[1].toUpperCase()} files. Please download as M4A or MP3 for playback, lyrics, and haptics.`,
+      );
+      return;
+    }
 
     if (list && list.length > 0) {
       const mapped = list.map(resolveTrack);
@@ -448,11 +458,22 @@ export default function App() {
   // Initial hydrate + OTA auto-check + native listeners
   useEffect(() => {
     (async () => {
-      const raw = await NativeStorage.getItem(STORE_KEY);
+      const [raw, dlDir] = await Promise.all([
+        NativeStorage.getItem(STORE_KEY),
+        NativeStorage.getDownloadsPath(),
+      ]);
+      const cleanDlDir = (dlDir || '').replace(/\/+$/, '');
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
-          setState({ ...DEFAULT_STATE, ...parsed });
+          const mergedInit: PersistedState = { ...DEFAULT_STATE, ...parsed };
+          if (cleanDlDir && Array.isArray(mergedInit.offlineTracks)) {
+            mergedInit.offlineTracks = mergedInit.offlineTracks.map((t) =>
+              t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}` } : t,
+            );
+          }
+          stateRef.current = mergedInit;
+          setState(mergedInit);
         } catch {}
       }
       setHydrated(true);

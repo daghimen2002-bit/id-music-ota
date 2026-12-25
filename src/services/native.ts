@@ -33,6 +33,9 @@ export const NativeStorage = {
   getStorageUsage: async (): Promise<number> => {
     try { return Number((await IDStorageModule?.getStorageUsage()) || 0); } catch { return 0; }
   },
+  getDownloadsPath: async (): Promise<string> => {
+    try { return String((await IDStorageModule?.getDownloadsPath()) || ''); } catch { return ''; }
+  },
   importAudioFiles: async (): Promise<any[]> => {
     try { return (await IDStorageModule?.importAudioFiles()) || []; } catch { return []; }
   },
