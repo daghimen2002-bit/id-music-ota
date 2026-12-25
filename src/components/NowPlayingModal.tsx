@@ -34,7 +34,7 @@ interface Props {
   isDownloaded: boolean;
   hapticsEnabled: boolean;
   supportsHaptics: boolean;
-  hapticsState?: 'idle' | 'analyzing' | 'synced';
+  hapticsState?: 'idle' | 'analyzing' | 'synced' | 'apple';
   lyrics: string;
   accent: string;
   isRTL: boolean;
@@ -510,11 +510,13 @@ export const NowPlayingModal: React.FC<Props> = ({
             </TouchableOpacity>
             <View style={styles.timeRow}>
               <Text style={styles.timeTxt}>{fmtTime(currentTime)}</Text>
-              <Text style={[styles.timeTxt, supportsHaptics && hapticsEnabled && hapticsState === 'synced' && { color: '#FFFFFF' }]}>
+              <Text style={[styles.timeTxt, (supportsHaptics && hapticsEnabled && (hapticsState === 'synced' || hapticsState === 'apple')) && { color: '#FFFFFF' }]}>
                 {isBuffering
                   ? '•••'
                   : playbackSpeed !== 1
                   ? `${playbackSpeed}×`
+                  : hapticsState === 'apple'
+                  ? (isRTL ? 'اهتزاز آبل ✓' : 'Apple Haptics ✓')
                   : supportsHaptics && hapticsEnabled && hapticsState === 'analyzing'
                   ? s.hapticsAnalyzing
                   : supportsHaptics && hapticsEnabled && hapticsState === 'synced'

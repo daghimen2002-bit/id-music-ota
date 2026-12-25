@@ -109,7 +109,7 @@ export default function App() {
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [sleepSecLeft, setSleepSecLeft] = useState(0);
   const [supportsHaptics, setSupportsHaptics] = useState(false);
-  const [hapticsState, setHapticsState] = useState<'idle' | 'analyzing' | 'synced'>('idle');
+  const [hapticsState, setHapticsState] = useState<'idle' | 'analyzing' | 'synced' | 'apple'>('idle');
 
   // Remote catalog data
   const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
@@ -586,7 +586,7 @@ export default function App() {
             setDuration(ev.duration);
           }
           if (
-            (ev.hapticsState === 'analyzing' || ev.hapticsState === 'synced' || ev.hapticsState === 'idle') &&
+            (ev.hapticsState === 'analyzing' || ev.hapticsState === 'synced' || ev.hapticsState === 'apple' || ev.hapticsState === 'idle') &&
             ev.hapticsState !== hapticsStateRef.current
           ) {
             hapticsStateRef.current = ev.hapticsState;

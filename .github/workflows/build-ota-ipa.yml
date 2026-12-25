@@ -79,8 +79,8 @@ jobs:
             end
             target.build_configurations.each do |bc|
               bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music"
-              bc.build_settings["MARKETING_VERSION"] = "2.4.1"
-              bc.build_settings["CURRENT_PROJECT_VERSION"] = "8"
+              bc.build_settings["MARKETING_VERSION"] = "2.5.0"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "9"
               bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
               bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
               bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
@@ -137,40 +137,46 @@ jobs:
           print('PLIST:', p.get('CFBundleDisplayName'), p.get('CFBundleIdentifier'), p.get('CFBundleShortVersionString'), p.get('CFBundleVersion'))
           assert p.get('CFBundleDisplayName') == 'iD Music'
           assert p.get('CFBundleIdentifier') == 'com.idaghamin.music'
-          assert p.get('CFBundleShortVersionString') == '2.4.1'
+          assert p.get('CFBundleShortVersionString') == '2.5.0'
           assert 'audio' in (p.get('UIBackgroundModes') or [])
           "
           ls -lh "$APP_PATH/main.jsbundle" "$APP_PATH/Assets.car"
           file "$APP_PATH/IDMusic"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
-          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.4.1-unsigned.ipa" Payload)
-          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.4.1-unsigned.ipa" | tail -n 5
-          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.4.1-unsigned.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.0-unsigned.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.0-unsigned.ipa" | tail -n 5
+          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.0-unsigned.ipa"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iD-Music-OTA-v2.4.1-unsigned-ipa
-          path: iD-Music-OTA-v2.4.1-unsigned.ipa
+          name: iD-Music-OTA-v2.5.0-unsigned-ipa
+          path: iD-Music-OTA-v2.5.0-unsigned.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release v2.4.1
+      - name: Publish GitHub Release v2.5.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.4.1
-          name: "iD Music v2.4.1 — Zero-Lag Native Audio/Downloads & Red iD Icon"
+          tag_name: v2.5.0
+          name: "iD Music v2.5.0 — Smart Apple Music Haptics, Zero-Lag Engine & Red iD Icon"
           body: |
-            **iD Music v2.4.1 (Build 8)** (`com.idaghamin.music`).
+            **iD Music v2.5.0 (Build 9)** (`com.idaghamin.music`).
 
-            ### What's New in v2.4.1
-            - **Official iOS Music Haptics Support (`Settings → Accessibility → Music Haptics → Available Apps`):** Declared `MusicHapticsSupported = YES` in `Info.plist` and automatically resolves & publishes real track ISRCs (`MPNowPlayingInfoPropertyInternationalStandardRecordingCode`) via Deezer API so Apple's system Music Haptics daemon can run smoothly even in the background and Lock Screen (`Full Mix` / `Vocals Only` / `Strong`) for known songs.
-            - **Dedicated CoreHaptics Background Queue (`IDAudioModule.m`):** Moved the 25 Hz `AVPlayer` periodic observer and all `CHHapticEngine` IPC calls off the iOS main UI thread onto a dedicated serial queue so buttons stay instant.
-            - **Native Download Progress Throttle (`IDStorageModule.m`):** Throttled `onDownloadProgress` events at the Objective-C layer (`>= 0.30s` or `>= 3%` jump) to prevent flooding the React Native bridge.
-            - **All OTA Updates Baked In (`v2.3.1` → `v2.4.5` / `OTA #29`):**
-              - Kugou Synced LRC + LRCLIB + `api.lyrics.ovh` multi-source lyrics + automatic high-res (`600×600`) cover art for imported Files tracks.
-              - Smooth zero-lag UI: throttled playback/download updates, `React.memo`, flex mini-player stacking above tab bar, removed heavy translucent shadows & textShadow blur.
-              - Embedded OTA version bumped to `29`.
-          files: iD-Music-OTA-v2.4.1-unsigned.ipa
+            ### What's New in v2.5.0 (All-in-One Release)
+            - **Official iOS Music Haptics + Automatic Smart Switching (`Settings → Accessibility → Music Haptics → Available Apps`):**
+              - Declared `MusicHapticsSupported = true` in `Info.plist` so **iD Music** appears officially next to Apple Music.
+              - Automatically resolves & publishes real track **ISRCs** (`MPNowPlayingInfoPropertyInternationalStandardRecordingCode`) via Deezer API.
+              - Checks Apple's **`MAMusicHapticsManager`** dynamically at runtime: when Music Haptics is ON and Apple has a haptic track for the song's ISRC, our in-app engine automatically steps aside so **Apple's official engine runs cleanly both inside AND outside the app + Lock Screen** (zero double vibration!). When unavailable or OFF, our Dual-Band `CHHapticEngine` automatically takes over inside the app.
+            - **AirPods & Bluetooth Tight Sync (`outputLatency` Compensation):** Dynamically measures `AVAudioSession.outputLatency` (updating automatically on route changes) and delays in-app Taptic Engine pulses to match exact Bluetooth audio arrival at your ears.
+            - **Zero-Lag Native Architecture:**
+              - Moved 25 Hz `AVPlayer` time observer and all `CHHapticEngine` XPC calls off the iOS main UI thread onto a dedicated serial `_hapticsQueue`.
+              - Throttled `onDownloadProgress` natively inside `IDStorageModule.m` (`>= 0.30s` or `>= 3%` jump) to prevent bridge flooding.
+            - **New Red `iD` Music Icon** (frosted crimson `iD` + bold crisp white music note emblem).
+            - **All OTAs Baked In Through `OTA #30` (`v2.4.5` + Apple Haptics badge):**
+              - Kugou Synced LRC + LRCLIB + `api.lyrics.ovh` multi-source lyrics + automatic `600×600` cover artwork for imported Files tracks.
+              - Flex non-overlapping mini-player above tab bar, `React.memo`, throttled playback/download events, removed heavy translucent shadows & `textShadowRadius` blur.
+              - Embedded OTA version bumped to `30`.
+          files: iD-Music-OTA-v2.5.0-unsigned.ipa
           draft: false
           prerelease: false

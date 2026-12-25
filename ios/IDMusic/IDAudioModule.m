@@ -7,6 +7,8 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#import <dlfcn.h>
+#import <objc/message.h>
 
 @interface IDAudioModule ()
 @property (nonatomic, strong) AVPlayer *player;
@@ -18,6 +20,9 @@
 @property (atomic, copy) NSString *cachedISRC;
 @property (atomic, copy) NSString *isrcTrackKey;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *isrcCache;
+@property (atomic, assign) BOOL systemHapticsActive;
+@property (atomic, assign) BOOL systemHapticsAvailableForTrack;
+@property (atomic, assign) BOOL systemHapticsHandlesTrack;
 @property (atomic, assign) BOOL isPlaying;
 @property (atomic, assign) BOOL isBuffering;
 @property (atomic, assign) float playbackRate;
@@ -43,6 +48,7 @@
 @property (atomic, assign) NSInteger lastFrameIdx;
 @property (atomic, assign) double lastKickTime;
 @property (atomic, assign) double lastSnareTime;
+@property (atomic, assign) double cachedOutputLatency;
 @property (nonatomic, assign) NSTimeInterval lastHapticStartAttempt;
 @property (nonatomic, assign) NSTimeInterval lastJSEmit;
 @end
@@ -85,6 +91,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
     [self setupRemoteCommands];
     [self observeSystemEvents];
     [self setupHaptics];
+    [self setupSystemMusicHapticsObserver];
     [self setupTimeObserver];
   }
   return self;
@@ -102,6 +109,15 @@ RCT_EXPORT_MODULE(IDAudioModule);
     [session setCategory:AVAudioSessionCategoryPlayback error:nil];
   }
   [session setActive:YES error:nil];
+  [self refreshOutputLatency];
+}
+
+- (void)refreshOutputLatency {
+  AVAudioSession *session = [AVAudioSession sharedInstance];
+  double lat = session.outputLatency;
+  if (!isfinite(lat) || lat < 0.0) lat = 0.0;
+  // AirPods/A2DP typically add 0.12-0.25s; clamp safely to [0, 0.45]s.
+  self.cachedOutputLatency = fmin(0.45, lat);
 }
 
 - (void)setupHaptics {
@@ -137,7 +153,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
 }
 
 - (void)ensureHapticsRunning {
-  if (!_hapticEngine || !_hapticsEnabled) return;
+  if (!_hapticEngine || !_hapticsEnabled || _systemHapticsHandlesTrack) return;
   if (!_hapticsEngineRunning) {
     NSTimeInterval now = CACurrentMediaTime();
     if (_lastHapticStartAttempt > 0 && (now - _lastHapticStartAttempt < 1.2)) {
@@ -221,9 +237,13 @@ RCT_EXPORT_MODULE(IDAudioModule);
 }
 
 - (void)handleAppForeground:(NSNotification *)note {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self refreshSystemMusicHapticsState];
+    [self reconcileActiveHapticsEngine];
+  });
   dispatch_async(self.hapticsQueue, ^{
     self.lastHapticStartAttempt = 0;
-    if (self.isPlaying && self.hapticsEnabled && self.bassEnv.count > 0) {
+    if (self.isPlaying && self.hapticsEnabled && !self.systemHapticsHandlesTrack && self.bassEnv.count > 0) {
       [self ensureHapticsRunning];
     }
   });
@@ -247,11 +267,12 @@ RCT_EXPORT_MODULE(IDAudioModule);
 
 - (void)handleRouteChange:(NSNotification *)note {
   NSNumber *reasonNum = note.userInfo[AVAudioSessionRouteChangeReasonKey];
-  if (reasonNum && reasonNum.unsignedIntegerValue == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self refreshOutputLatency];
+    if (reasonNum && reasonNum.unsignedIntegerValue == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
       [self pauseInternal];
-    });
-  }
+    }
+  });
 }
 
 - (void)setupRemoteCommands {
@@ -347,9 +368,11 @@ RCT_EXPORT_MODULE(IDAudioModule);
 
 // MARK: - Dual-Band Real-Time Music Haptics Rendering
 - (void)tickDualBandHapticsAtTime:(double)cur {
-  if (!_hapticEngine || !_hapticsEnabled || _bassEnv.count == 0) return;
+  if (!_hapticEngine || !_hapticsEnabled || _systemHapticsHandlesTrack || _bassEnv.count == 0) return;
 
-  NSInteger idx = (NSInteger)(cur * kHapticsFrameRate);
+  // Delay haptic frame lookup by active Bluetooth/AirPods outputLatency so taps arrive with the audio!
+  double syncCur = fmax(0.0, cur - self.cachedOutputLatency);
+  NSInteger idx = (NSInteger)(syncCur * kHapticsFrameRate);
   if (idx < 0 || idx >= (NSInteger)_bassEnv.count) {
     [self silenceHaptics];
     return;
@@ -695,11 +718,15 @@ RCT_EXPORT_MODULE(IDAudioModule);
         weakSelf.kickFlags = kicks;
         weakSelf.snareFlags = snares;
         weakSelf.lastFrameIdx = -1;
-        weakSelf.hapticsState = @"synced";
-        if (weakSelf.isPlaying && weakSelf.hapticsEnabled) {
-          dispatch_async(weakSelf.hapticsQueue, ^{
-            [weakSelf ensureHapticsRunning];
-          });
+        if (weakSelf.systemHapticsHandlesTrack) {
+          weakSelf.hapticsState = @"apple";
+        } else {
+          weakSelf.hapticsState = @"synced";
+          if (weakSelf.isPlaying && weakSelf.hapticsEnabled) {
+            dispatch_async(weakSelf.hapticsQueue, ^{
+              [weakSelf ensureHapticsRunning];
+            });
+          }
         }
         [weakSelf emitPlaybackStateNow];
       }
@@ -740,12 +767,128 @@ RCT_EXPORT_MODULE(IDAudioModule);
   [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = info;
 }
 
+- (id)systemMusicHapticsManager {
+  if (@available(iOS 18.0, *)) {
+    static dispatch_once_t onceToken;
+    static Class mgrCls = Nil;
+    dispatch_once(&onceToken, ^{
+      dlopen("/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility", RTLD_LAZY);
+      mgrCls = NSClassFromString(@"MAMusicHapticsManager");
+    });
+    if (!mgrCls) return nil;
+    SEL sharedSel = NSSelectorFromString(@"sharedManager");
+    if (![mgrCls respondsToSelector:sharedSel]) {
+      sharedSel = NSSelectorFromString(@"shared");
+    }
+    if (![mgrCls respondsToSelector:sharedSel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(mgrCls, sharedSel);
+  }
+  return nil;
+}
+
+- (void)setupSystemMusicHapticsObserver {
+  if (@available(iOS 18.0, *)) {
+    id mgr = [self systemMusicHapticsManager];
+    if (!mgr) return;
+    [self refreshSystemMusicHapticsState];
+    void *handle = dlopen("/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility", RTLD_LAZY);
+    if (handle) {
+      NSString * __unsafe_unretained *notifPtr = (NSString * __unsafe_unretained *)dlsym(handle, "MAMusicHapticsManagerActiveStatusDidChangeNotification");
+      if (notifPtr && *notifPtr) {
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleSystemMusicHapticsChanged:)
+                                                     name:*notifPtr
+                                                   object:nil];
+      }
+    }
+  }
+}
+
+- (void)refreshSystemMusicHapticsState {
+  if (@available(iOS 18.0, *)) {
+    id mgr = [self systemMusicHapticsManager];
+    SEL activeSel = NSSelectorFromString(@"isActive");
+    if (mgr && [mgr respondsToSelector:activeSel]) {
+      BOOL active = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, activeSel);
+      self.systemHapticsActive = active;
+      return;
+    }
+  }
+  self.systemHapticsActive = NO;
+}
+
+- (void)handleSystemMusicHapticsChanged:(NSNotification *)note {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self refreshSystemMusicHapticsState];
+    if (self.systemHapticsActive && self.cachedISRC.length >= 10 && self.isrcTrackKey.length > 0) {
+      [self checkAppleHapticsAvailabilityForISRC:self.cachedISRC trackKey:self.isrcTrackKey];
+    } else {
+      [self reconcileActiveHapticsEngine];
+    }
+  });
+}
+
+- (void)reconcileActiveHapticsEngine {
+  BOOL shouldUseApple = (self.systemHapticsActive && self.systemHapticsAvailableForTrack && self.hapticsEnabled);
+  if (shouldUseApple != self.systemHapticsHandlesTrack) {
+    self.systemHapticsHandlesTrack = shouldUseApple;
+    if (shouldUseApple) {
+      dispatch_async(self.hapticsQueue, ^{
+        [self stopHapticsEngine];
+      });
+      self.hapticsState = @"apple";
+      [self emitPlaybackStateNow];
+    } else {
+      self.hapticsState = (self.bassEnv.count > 0 && self.hapticsEnabled) ? @"synced" : @"idle";
+      if (self.isPlaying && self.hapticsEnabled && self.bassEnv.count > 0) {
+        dispatch_async(self.hapticsQueue, ^{
+          self.lastHapticStartAttempt = 0;
+          [self ensureHapticsRunning];
+        });
+      }
+      [self emitPlaybackStateNow];
+    }
+  }
+}
+
+- (void)checkAppleHapticsAvailabilityForISRC:(NSString *)isrc trackKey:(NSString *)key {
+  if (@available(iOS 18.0, *)) {
+    if (isrc.length < 10) {
+      self.systemHapticsAvailableForTrack = NO;
+      [self reconcileActiveHapticsEngine];
+      return;
+    }
+    id mgr = [self systemMusicHapticsManager];
+    SEL checkSel = NSSelectorFromString(@"checkHapticTrackAvailabilityForMediaMatchingCode:completionHandler:");
+    if (!mgr || ![mgr respondsToSelector:checkSel]) {
+      self.systemHapticsAvailableForTrack = NO;
+      [self reconcileActiveHapticsEngine];
+      return;
+    }
+    __weak typeof(self) weakSelf = self;
+    void (^handler)(BOOL) = ^(BOOL available) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || ![s.isrcTrackKey isEqualToString:key]) return;
+        s.systemHapticsAvailableForTrack = available;
+        [s refreshSystemMusicHapticsState];
+        [s reconcileActiveHapticsEngine];
+      });
+    };
+    ((void (*)(id, SEL, NSString *, void (^)(BOOL)))objc_msgSend)(mgr, checkSel, isrc, handler);
+  }
+}
+
 - (void)resolveISRCForMeta:(NSDictionary *)meta trackKey:(NSString *)key {
   self.isrcTrackKey = key;
+  self.systemHapticsAvailableForTrack = NO;
+  [self reconcileActiveHapticsEngine];
+
   NSString *direct = [meta[@"isrc"] isKindOfClass:[NSString class]] ? meta[@"isrc"] : @"";
   if (direct.length >= 10) {
     self.cachedISRC = direct;
     [self updateNowPlaying];
+    [self checkAppleHapticsAvailabilityForISRC:direct trackKey:key];
     return;
   }
   NSString *cached = nil;
@@ -755,6 +898,9 @@ RCT_EXPORT_MODULE(IDAudioModule);
   if (cached) {
     self.cachedISRC = cached.length > 0 ? cached : nil;
     [self updateNowPlaying];
+    if (cached.length >= 10) {
+      [self checkAppleHapticsAvailabilityForISRC:cached trackKey:key];
+    }
     return;
   }
   self.cachedISRC = nil;
@@ -796,6 +942,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
           if ([s2.isrcTrackKey isEqualToString:key]) {
             s2.cachedISRC = isrc;
             [s2 updateNowPlaying];
+            [s2 checkAppleHapticsAvailabilityForISRC:isrc trackKey:key];
           }
         });
       }
@@ -902,6 +1049,7 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
     }];
 
     [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    [self refreshOutputLatency];
     [self->_player replaceCurrentItemWithPlayerItem:item];
     [self->_player playImmediatelyAtRate:self->_playbackRate];
     self->_isPlaying = YES;
@@ -927,24 +1075,31 @@ RCT_EXPORT_METHOD(setHaptics:(BOOL)enabled intensity:(double)intensity) {
     self->_hapticsEnabled = enabled;
     self->_hapticsIntensity = (float)MAX(0.35, MIN(1.0, intensity));
     if (!enabled) {
+      self->_systemHapticsHandlesTrack = NO;
       dispatch_async(self.hapticsQueue, ^{
         [self silenceHaptics];
       });
       self->_hapticsState = @"idle";
       [self emitPlaybackStateNow];
-    } else if (self->_bassEnv.count > 0) {
-      if (self->_isPlaying) {
-        dispatch_async(self.hapticsQueue, ^{
-          [self ensureHapticsRunning];
-        });
-      }
-      self->_hapticsState = @"synced";
-      [self emitPlaybackStateNow];
-    } else if ([self->_player.currentItem.asset isKindOfClass:[AVURLAsset class]] && self->_currentMeta) {
-      NSURL *curURL = ((AVURLAsset *)self->_player.currentItem.asset).URL;
-      NSString *key = self->_analyzedTrackKey ?: (self->_currentMeta[@"id"] ?: curURL.absoluteString);
-      if (curURL && key) {
-        [self prepareHapticsForURL:curURL trackKey:key];
+    } else {
+      [self reconcileActiveHapticsEngine];
+      if (self->_systemHapticsHandlesTrack) {
+        self->_hapticsState = @"apple";
+        [self emitPlaybackStateNow];
+      } else if (self->_bassEnv.count > 0) {
+        if (self->_isPlaying) {
+          dispatch_async(self.hapticsQueue, ^{
+            [self ensureHapticsRunning];
+          });
+        }
+        self->_hapticsState = @"synced";
+        [self emitPlaybackStateNow];
+      } else if ([self->_player.currentItem.asset isKindOfClass:[AVURLAsset class]] && self->_currentMeta) {
+        NSURL *curURL = ((AVURLAsset *)self->_player.currentItem.asset).URL;
+        NSString *key = self->_analyzedTrackKey ?: (self->_currentMeta[@"id"] ?: curURL.absoluteString);
+        if (curURL && key) {
+          [self prepareHapticsForURL:curURL trackKey:key];
+        }
       }
     }
   });
