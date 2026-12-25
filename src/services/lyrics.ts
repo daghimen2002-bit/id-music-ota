@@ -1,4 +1,5 @@
 import { cleanTrackTitle, type Track } from '../types';
+import { cleanFilenameForLookup, extractArtistAndTitle, fetchCanonicalTrackMeta } from './metadata';
 import { NativeStorage } from './native';
 
 export interface LyricLine {
@@ -214,24 +215,10 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     };
   }
 
-  const rawArtist = (track.artist || '').trim();
-  const isPlaceholderArtist = /^(?:local file|downloaded(?:\s*\([^)]*\))?|direct(?:\s*\([^)]*\))?|unknown|archive|internet archive|ملف محلي(?:\s*\([^)]*\))?|رابط مباشر(?:\s*\([^)]*\))?)$/i.test(rawArtist);
-  let rawTitle = track.title || '';
-  let artist = isPlaceholderArtist ? '' : rawArtist;
-
-  // If artist is blank/placeholder and title looks like "Artist - Song Title" or "Song | ...":
-  if (!artist && rawTitle) {
-    const cleanPipe = rawTitle.split(/\s+\|\s+/)[0].trim();
-    const dashParts = cleanPipe.split(/\s+[-–—]\s+/);
-    if (dashParts.length >= 2 && dashParts[0].trim().length >= 2 && dashParts[1].trim().length >= 2) {
-      artist = dashParts[0].trim();
-      rawTitle = dashParts.slice(1).join(' - ').trim();
-    } else {
-      rawTitle = cleanPipe;
-    }
-  }
-
-  let title = stripNoise(rawTitle);
+  const extracted = extractArtistAndTitle(track.title, track.artist);
+  let artist = extracted.artist;
+  const isPlaceholder = !artist;
+  let title = stripNoise(cleanFilenameForLookup(extracted.title));
   const dur = track.duration && track.duration > 45 ? track.duration : undefined;
 
   let found = await queryLRCLIBGet(title, artist, dur);
@@ -246,7 +233,7 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   }
 
   // Try reversed Artist/Title order in case filename was "Song - Artist" instead of "Artist - Song"
-  if (!found && isPlaceholderArtist && artist && title) {
+  if (!found && isPlaceholder && artist && title) {
     const rev = await queryLRCLIBGet(artist, title, dur);
     if (rev && artistMatches(String(rev.artistName || ''), String(rev.trackName || ''), title)) {
       found = rev;
@@ -278,17 +265,23 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     }
   }
 
-  // Arabic -> English transliteration fallback via iTunes
-  if (!found && (isArabic(title) || isArabic(artist))) {
-    const en = await resolveEnglishCanonical(title, artist);
-    if (en) {
-      found = await queryLRCLIBGet(stripNoise(en.title), en.artist, dur);
-      if (found && !artistMatches(String(found.artistName || ''), String(found.trackName || ''), en.artist)) {
+  // Canonical iTunes / Deezer lookup fallback (fixes BOTH noisy Arabic & English imported filenames!)
+  if (!found && (title || artist)) {
+    const canon = await fetchCanonicalTrackMeta(track.title, track.artist, dur);
+    if (canon) {
+      const ct = stripNoise(canon.title);
+      const ca = canon.artist;
+      found = await queryLRCLIBGet(ct, ca, dur);
+      if (found && !artistMatches(String(found.artistName || ''), String(found.trackName || ''), ca)) {
         found = null;
       }
       if (!found) {
-        const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${stripNoise(en.title)} ${en.artist}`)}`);
-        found = pickBestLRCLIBItem(list, dur, en.artist);
+        const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${ct} ${ca}`)}`);
+        found = pickBestLRCLIBItem(list, dur, ca);
+      }
+      if (!found) {
+        const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(ct)}`);
+        found = pickBestLRCLIBItem(list2, dur, ca);
       }
     }
   }

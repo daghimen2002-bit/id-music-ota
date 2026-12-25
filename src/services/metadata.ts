@@ -1,0 +1,223 @@
+import { cleanTrackTitle, type Track } from '../types';
+
+export interface CanonicalTrackMeta {
+  title: string;
+  artist: string;
+  album?: string;
+  artworkURL?: string;
+}
+
+const PLACEHOLDER_ARTIST_RE =
+  /^(?:local\s*file|imported|downloaded(?:\s*\([^)]*\))?|direct(?:\s*\([^)]*\))?|unknown(?:\s*artist)?|archive|internet\s*archive|youtube|ملف\s*محلي(?:\s*\([^)]*\))?|رابط\s*مباشر(?:\s*\([^)]*\))?)?$/i;
+
+export function isPlaceholderArtist(artist?: string): boolean {
+  const a = (artist || '').trim();
+  return !a || PLACEHOLDER_ARTIST_RE.test(a);
+}
+
+/** Strips file extensions, download-site tags, bitrates, and Arabic/English noise from imported filenames. */
+export function cleanFilenameForLookup(raw: string): string {
+  let s = cleanTrackTitle(raw || '');
+  s = s
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    .replace(/\bwww\.[a-z0-9.-]+\.[a-z]{2,}\b/gi, ' ')
+    .replace(/\b(?:y2mate|ytmp3(?:free)?|yt2mp3|savefrom|snappea|ssyoutube|snapinsta|snaptik|spotdl|soundcloud|audiomack|anghami|albumaty|nogomi|dandanh|arabseed|melody4arab|mp3quran|matb3aa|sm3na|panet)\b/gi, ' ')
+    .replace(/\b(?:128|160|192|256|320|48|64|96)\s*k(?:bps)?\b/gi, ' ')
+    .replace(/\b(?:mp3|m4a|flac|wav|aac|ogg|opus|webm|mp4|kbps|hq|hd|uhd|4k|1080p|720p|480p|audio|video|official|lyric(?:s)?|visualizer|music|clip|prod\.?|remix|cover|live|version|extended|radio\s*edit|full\s*song|free\s*download|download|mp3\s*free)\b/gi, ' ')
+    .replace(/(?:حصرياً|حصريا|فيديو\s*كليب|كليب|بالكلمات|مترجمة|مترجم|كلمات|أغنية|اغنية|الأغنية|الاغنية|الاصليه|الأصلية|جديد|نسخة\s*أصلية|صوت\s*فقط|تحميل|مجاناً|مجانا|رسمي|الرسمية|بدون\s*حقوق|بدون\s*موسيقى)/g, ' ')
+    .replace(/\((?:\s*|\d{4}|[^)]{0,3})\)/g, ' ')
+    .replace(/\[(?:\s*|\d{4}|[^\]]{0,3})\]/g, ' ')
+    .replace(/[\(\[\{]\s*[\)\]\}]/g, ' ')
+    .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+    .replace(/[_•·]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[-–—|\s]+|[-–—|\s]+$/g, '')
+    .trim();
+  return s || cleanTrackTitle(raw || '');
+}
+
+/** Extracts likely { artist, title } from a track whose artist may be a placeholder. */
+export function extractArtistAndTitle(rawTitle: string, rawArtist?: string): { artist: string; title: string } {
+  const placeholder = isPlaceholderArtist(rawArtist);
+  let artist = placeholder ? '' : (rawArtist || '').trim();
+  let title = cleanFilenameForLookup(rawTitle || '');
+
+  if (!artist && title) {
+    const firstPipe = title.split(/\s*\|\s*/)[0].trim();
+    const parts = firstPipe.split(/\s+[-–—]\s+/);
+    if (parts.length >= 2 && parts[0].trim().length >= 2 && parts[1].trim().length >= 2) {
+      artist = parts[0].trim();
+      title = parts.slice(1).join(' - ').trim();
+    } else {
+      title = firstPipe || title;
+    }
+  }
+  return { artist, title };
+}
+
+function normTokens(s: string): string[] {
+  return (s || '')
+    .toLowerCase()
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/\b(el|al|the|feat|ft|and|with)\b/g, ' ')
+    .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+}
+
+function relevanceScore(qTokens: string[], candTitle: string, candArtist: string, targetDur?: number, candDur?: number): number {
+  if (!qTokens.length) return 0;
+  const hay = `${candTitle} ${candArtist}`
+    .toLowerCase()
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u065F]/g, '');
+  const hayCompact = hay.replace(/\s+/g, '');
+  let hits = 0;
+  for (const tok of qTokens) {
+    if (hay.includes(tok) || hayCompact.includes(tok)) hits += 1;
+  }
+  const ratio = hits / qTokens.length;
+  if (hits === 0) return -1;
+  if (qTokens.length >= 2 && ratio < 0.45) return -1;
+  let score = ratio * 100 + hits * 10;
+  if (targetDur && candDur && targetDur > 30 && candDur > 30) {
+    const diff = Math.abs(targetDur - candDur);
+    if (diff <= 5) score += 30;
+    else if (diff <= 15) score += 15;
+    else if (diff > 60) score -= 25;
+  }
+  return score;
+}
+
+async function fetchJSON(url: string, timeoutMs = 6000): Promise<any | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function upgradeITunesArtwork(url?: string): string | undefined {
+  if (!url) return undefined;
+  return String(url).replace(/\/\d+x\d+bb\.(jpg|png)/i, '/600x600bb.$1');
+}
+
+/**
+ * Looks up official song metadata & high-res original cover artwork from public iTunes / Deezer catalogs.
+ * Works for both Arabic and English imported local files!
+ */
+export async function fetchCanonicalTrackMeta(
+  rawTitle: string,
+  rawArtist?: string,
+  durationSec?: number,
+): Promise<CanonicalTrackMeta | null> {
+  const { artist, title } = extractArtistAndTitle(rawTitle, rawArtist);
+  const query = `${artist} ${title}`.trim();
+  if (!query || query.length < 3) return null;
+
+  // Reject meaningless camera/voice-memo filenames like "IMG 1234", "AUD 001", "Recording 2"
+  if (/^(?:img|aud|vid|rec|recording|audio|voice|track|song|file|clip|sound)\s*\d*$/i.test(query)) {
+    return null;
+  }
+
+  const qTokens = normTokens(query);
+  if (!qTokens.length) return null;
+
+  // 1. iTunes Search API (best official high-res 600x600 cover art + canonical titles)
+  const itData = await fetchJSON(
+    `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=6`,
+  );
+  let best: { score: number; meta: CanonicalTrackMeta } | null = null;
+  for (const r of itData?.results || []) {
+    if (!r?.trackName || !r?.artistName) continue;
+    const sc = relevanceScore(
+      qTokens,
+      String(r.trackName),
+      String(r.artistName),
+      durationSec,
+      r.trackTimeMillis ? Number(r.trackTimeMillis) / 1000 : undefined,
+    );
+    if (sc > 0 && (!best || sc > best.score)) {
+      best = {
+        score: sc,
+        meta: {
+          title: String(r.trackName),
+          artist: String(r.artistName),
+          album: r.collectionName ? String(r.collectionName) : undefined,
+          artworkURL: upgradeITunesArtwork(r.artworkUrl100 || r.artworkUrl60),
+        },
+      };
+    }
+  }
+  if (best && best.score >= 55) return best.meta;
+
+  // 2. Fallback: Deezer public search API (great coverage for Arabic releases!)
+  const dzData = await fetchJSON(`https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=6`);
+  for (const r of dzData?.data || []) {
+    if (!r?.title || !r?.artist?.name) continue;
+    const sc = relevanceScore(
+      qTokens,
+      String(r.title),
+      String(r.artist.name),
+      durationSec,
+      r.duration ? Number(r.duration) : undefined,
+    );
+    if (sc > 0 && (!best || sc > best.score)) {
+      const art = r.album?.cover_xl || r.album?.cover_big || r.album?.cover_medium;
+      best = {
+        score: sc,
+        meta: {
+          title: String(r.title),
+          artist: String(r.artist.name),
+          album: r.album?.title ? String(r.album.title) : undefined,
+          artworkURL: art ? String(art) : undefined,
+        },
+      };
+    }
+  }
+  return best && best.score >= 50 ? best.meta : null;
+}
+
+/**
+ * Enriches an imported/local track with its official original cover art & clean artist name
+ * when artwork is missing or artist is a placeholder like "Local File".
+ */
+export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | null> {
+  const needsArt = !track.artworkURL;
+  const needsArtist = isPlaceholderArtist(track.artist);
+  if (!needsArt && !needsArtist) return null;
+
+  // Try full cleaned filename first
+  let meta = await fetchCanonicalTrackMeta(track.title, track.artist, track.duration);
+
+  // If mixed Arabic + English filename didn't match, try each script independently
+  if (!meta) {
+    const cleaned = cleanFilenameForLookup(track.title);
+    const latin = cleaned.replace(/[\u0600-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const arabic = cleaned.replace(/[a-zA-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+    for (const part of [arabic, latin]) {
+      if (part.length >= 3 && part !== cleaned) {
+        meta = await fetchCanonicalTrackMeta(part, '', track.duration);
+        if (meta) break;
+      }
+    }
+  }
+
+  if (!meta) return null;
+  const patch: Partial<Track> = {};
+  if (needsArt && meta.artworkURL) patch.artworkURL = meta.artworkURL;
+  if (needsArtist && meta.artist) patch.artist = meta.artist;
+  if (needsArtist && meta.album) patch.album = meta.album;
+  return Object.keys(patch).length > 0 ? patch : null;
+}

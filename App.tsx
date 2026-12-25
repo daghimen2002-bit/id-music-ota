@@ -43,6 +43,7 @@ import {
   searchJamendoAPI,
   searchYouTubeAPI,
 } from './src/services/youtube';
+import { enrichLocalTrack, isPlaceholderArtist } from './src/services/metadata';
 import { AudioEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   exchangePairingCode,
@@ -781,6 +782,35 @@ export default function App() {
     setLoadingPlaylist(false);
   }, []);
 
+  const triedEnrichRef = useRef<Set<string>>(new Set());
+
+  const enrichLocalBatch = useCallback(async (tracks: Track[]) => {
+    const candidates = tracks.filter(
+      (t) =>
+        t.source === 'local' &&
+        (!t.artworkURL || isPlaceholderArtist(t.artist)) &&
+        !triedEnrichRef.current.has(t.id),
+    );
+    if (candidates.length === 0) return;
+
+    const patchMap: Record<string, Partial<Track>> = {};
+    for (const tr of candidates.slice(0, 12)) {
+      triedEnrichRef.current.add(tr.id);
+      const patch = await enrichLocalTrack(tr);
+      if (patch) patchMap[tr.id] = patch;
+    }
+    const ids = Object.keys(patchMap);
+    if (ids.length === 0) return;
+
+    persist((prev) => ({
+      ...prev,
+      offlineTracks: prev.offlineTracks.map((x) => (patchMap[x.id] ? { ...x, ...patchMap[x.id] } : x)),
+      favorites: prev.favorites.map((x) => (patchMap[x.id] ? { ...x, ...patchMap[x.id] } : x)),
+      recentlyPlayed: prev.recentlyPlayed.map((x) => (patchMap[x.id] ? { ...x, ...patchMap[x.id] } : x)),
+    }));
+    setCurrentTrack((prev) => (prev && patchMap[prev.id] ? { ...prev, ...patchMap[prev.id] } : prev));
+  }, [persist]);
+
   const handleImportFiles = async () => {
     const imported = await NativeStorage.importAudioFiles();
     if (imported.length > 0) {
@@ -799,8 +829,18 @@ export default function App() {
       }));
       persist((prev) => ({ ...prev, offlineTracks: [...tracks, ...prev.offlineTracks] }));
       setStorageBytes(await NativeStorage.getStorageUsage());
+      // Fetch original high-res album artwork & real artist/album in background right away!
+      enrichLocalBatch(tracks);
     }
   };
+
+  // Also enrich already-imported/downloaded local tracks missing original artwork or real artist
+  useEffect(() => {
+    if (!hydrated) return;
+    if (stateRef.current.offlineTracks.length > 0) {
+      enrichLocalBatch(stateRef.current.offlineTracks);
+    }
+  }, [hydrated, enrichLocalBatch]);
 
   const handleCheckOTA = async () => {
     setOtaChecking(true);
