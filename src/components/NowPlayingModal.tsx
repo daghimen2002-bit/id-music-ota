@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './Artwork';
+import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { NativeAudio } from '../services/native';
@@ -151,12 +152,29 @@ export const NowPlayingModal: React.FC<Props> = ({
     };
   }, [track?.id, lyrics]);
 
+  const [smoothTime, setSmoothTime] = useState(currentTime);
+  const anchorRef = useRef({ base: currentTime, at: Date.now() });
+
+  useEffect(() => {
+    anchorRef.current = { base: currentTime, at: Date.now() };
+    setSmoothTime(currentTime);
+  }, [currentTime, track?.id]);
+
+  useEffect(() => {
+    if (!visible || !isPlaying || isBuffering || panel !== 'lyrics') return;
+    const iv = setInterval(() => {
+      const dt = (Date.now() - anchorRef.current.at) / 1000;
+      setSmoothTime(anchorRef.current.base + Math.max(0, dt) * playbackSpeed);
+    }, 60);
+    return () => clearInterval(iv);
+  }, [visible, isPlaying, isBuffering, panel, playbackSpeed]);
+
   const activeIdx = useMemo(
-    () => findActiveLyricIndex(syncedLines, currentTime),
-    [syncedLines, currentTime],
+    () => findActiveLyricIndex(syncedLines, smoothTime),
+    [syncedLines, smoothTime],
   );
 
-  // Smoothly auto-scroll to keep the glowing white active line centered!
+  // Smoothly auto-scroll to keep the active line centered!
   useEffect(() => {
     if (!visible || panel !== 'lyrics' || editingLyrics) return;
     if (activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
@@ -184,14 +202,6 @@ export const NowPlayingModal: React.FC<Props> = ({
     const ratio = Math.min(Math.max(x / Math.max(barWidth, 1), 0), 1);
     onSeek(ratio * total);
   };
-
-  const activeLineProgress = (() => {
-    if (activeIdx < 0 || !syncedLines[activeIdx]) return 0;
-    const start = syncedLines[activeIdx].timeSec;
-    const next = syncedLines[activeIdx + 1]?.timeSec ?? total;
-    const span = Math.max(0.4, next - start);
-    return Math.min(1, Math.max(0, (currentTime - start) / span));
-  })();
 
   const handleUserScrollStart = () => {
     userScrolling.current = true;
@@ -364,33 +374,29 @@ export const NowPlayingModal: React.FC<Props> = ({
                           onSeek(line.timeSec);
                         }}
                         style={styles.lyricRow}>
-                        <Text
-                          style={[
-                            styles.syncedLine,
-                            { textAlign: rtlLine ? 'right' : 'left' },
-                            isActive
-                              ? styles.syncedLineActive
-                              : isPast
-                              ? styles.syncedLinePast
-                              : isNear
-                              ? styles.syncedLineNear
-                              : styles.syncedLineFar,
-                          ]}>
-                          {line.text}
-                        </Text>
-                        {isActive && (
-                          <View
+                        {isActive ? (
+                          <GlowingLyricLine
+                            text={line.text}
+                            startSec={line.timeSec}
+                            endSec={syncedLines[i + 1]?.timeSec ?? total}
+                            currentTime={smoothTime}
+                            isRTL={rtlLine}
+                            fontSize={26}
+                            lineHeight={39}
+                          />
+                        ) : (
+                          <Text
                             style={[
-                              styles.lineGlowTrack,
-                              { alignItems: rtlLine ? 'flex-end' : 'flex-start' },
+                              styles.syncedLine,
+                              { textAlign: rtlLine ? 'right' : 'left' },
+                              isPast
+                                ? styles.syncedLinePast
+                                : isNear
+                                ? styles.syncedLineNear
+                                : styles.syncedLineFar,
                             ]}>
-                            <View
-                              style={[
-                                styles.lineGlowFill,
-                                { width: `${Math.max(8, activeLineProgress * 100)}%` },
-                              ]}
-                            />
-                          </View>
+                            {line.text}
+                          </Text>
                         )}
                       </TouchableOpacity>
                     );
@@ -624,22 +630,6 @@ const styles = StyleSheet.create({
   syncedLineFar: {
     color: 'rgba(255,255,255,0.22)',
     fontSize: 20,
-  },
-  lineGlowTrack: {
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    marginTop: 6,
-    overflow: 'hidden',
-  },
-  lineGlowFill: {
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#FFFFFF',
-    shadowOpacity: 0.9,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 0 },
   },
   lrcCredit: { color: 'rgba(255,255,255,0.36)', fontSize: 11.5, textAlign: 'center', marginTop: 18 },
   centerEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 20 },

@@ -12,7 +12,7 @@ export interface LyricsResult {
   source: 'lrclib' | 'custom' | 'none';
 }
 
-const CACHE_KEY = 'idmusic_lrc_cache_v1';
+const CACHE_KEY = 'idmusic_lrc_cache_v2';
 const MAX_CACHE = 80;
 
 let memCache: Record<string, { rawSynced?: string; plain?: string; ts: number }> | null = null;
@@ -131,10 +131,42 @@ async function queryLRCLIBGet(title: string, artist: string, duration?: number):
   return null;
 }
 
-function pickBestLRCLIBItem(items: any[], targetDur?: number): any | null {
+function normText(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/\b(el|al|the|feat|ft|official|lyrics|video|audio)\b/g, ' ')
+    .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function artistMatches(candidateArtist: string, candidateTitle: string, targetArtist: string): boolean {
+  const ta = normText(targetArtist);
+  if (!ta) return true;
+  const hay = `${normText(candidateArtist)} ${normText(candidateTitle)}`;
+  const hayCompact = hay.replace(/\s+/g, '');
+  const tokens = ta.split(' ').filter((w) => w.length >= 3);
+  if (!tokens.length) return true;
+  // Require strong overlap (handles "Ali El Deek" vs "Ali Aldeek" -> "alideek" matches!)
+  if (hayCompact.includes(ta.replace(/\s+/g, ''))) return true;
+  const matched = tokens.filter((w) => hay.includes(w) || hayCompact.includes(w));
+  if (tokens.length === 1) return matched.length === 1;
+  return matched.length >= Math.min(2, tokens.length);
+}
+
+function pickBestLRCLIBItem(items: any[], targetDur?: number, targetArtist = ''): any | null {
   if (!Array.isArray(items) || !items.length) return null;
-  const withSynced = items.filter((x) => typeof x?.syncedLyrics === 'string' && x.syncedLyrics.trim().length > 20);
-  const pool = withSynced.length ? withSynced : items.filter((x) => typeof x?.plainLyrics === 'string' && x.plainLyrics.trim().length > 20);
+  const hasArtist = normText(targetArtist).length >= 3;
+  const artistFiltered = hasArtist
+    ? items.filter((x) => artistMatches(String(x?.artistName || ''), String(x?.trackName || ''), targetArtist))
+    : items;
+  if (hasArtist && artistFiltered.length === 0) return null;
+  const withSynced = artistFiltered.filter((x) => typeof x?.syncedLyrics === 'string' && x.syncedLyrics.trim().length > 20);
+  const pool = withSynced.length ? withSynced : artistFiltered.filter((x) => typeof x?.plainLyrics === 'string' && x.plainLyrics.trim().length > 20);
   if (!pool.length) return null;
   if (targetDur && targetDur > 45 && targetDur < 900) {
     pool.sort((a, b) => Math.abs((Number(a.duration) || 0) - targetDur) - Math.abs((Number(b.duration) || 0) - targetDur));
@@ -164,7 +196,7 @@ function isJunkSavedLyrics(text?: string): boolean {
 
 /**
  * Fetches time-synced LRC lyrics from LRCLIB (free & legal community database).
- * Supports both Arabic and English tracks, with iTunes canonical expansion if needed.
+ * Supports both Arabic and English tracks, with strict artist matching so unrelated songs never appear!
  */
 export async function fetchSyncedLyrics(track: Track, customText?: string): Promise<LyricsResult> {
   if (customText && !isJunkSavedLyrics(customText)) {
@@ -184,20 +216,23 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
 
   const title = stripNoise(track.title);
   const artist = (track.artist || '').replace(/^(Local File|Unknown|Archive|Internet Archive)$/i, '').trim();
-  const dur = track.duration || undefined;
+  const dur = track.duration && track.duration > 45 ? track.duration : undefined;
 
   let found = await queryLRCLIBGet(title, artist, dur);
+  if (found && artist && !artistMatches(String(found.artistName || ''), String(found.trackName || ''), artist)) {
+    found = null;
+  }
 
   if (!found && title) {
     const q = `${title} ${artist}`.trim();
     const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
-    found = pickBestLRCLIBItem(list, dur);
+    found = pickBestLRCLIBItem(list, dur, artist);
   }
 
-  // Try title-only search if artist name had extra suffixes/channels
+  // Try title-only search ONLY if candidate strictly matches the artist (prevents wrong English songs like "Butter" by "Aloosh"!)
   if (!found && title && artist) {
     const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(title)}`);
-    found = pickBestLRCLIBItem(list, dur);
+    found = pickBestLRCLIBItem(list, dur, artist);
   }
 
   // Mixed Arabic + English titles (e.g. "Elissa Maktooba Leek إليسا مكتوبة ليك") -> try each script separately!
@@ -207,20 +242,26 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     for (const part of [latinOnly, arabicOnly]) {
       if (part.length >= 3 && part !== title) {
         const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(part)}`);
-        found = pickBestLRCLIBItem(list, dur);
+        found = pickBestLRCLIBItem(list, dur, artist);
+        if (!found && !artist && part.split(' ').length >= 3) {
+          found = pickBestLRCLIBItem(list, dur, part.split(' ')[0]);
+        }
         if (found) break;
       }
     }
   }
 
-  // Arabic -> English transliteration fallback via iTunes (many Arabic songs are indexed under Latin script on LRCLIB)
+  // Arabic -> English transliteration fallback via iTunes
   if (!found && (isArabic(title) || isArabic(artist))) {
     const en = await resolveEnglishCanonical(title, artist);
     if (en) {
       found = await queryLRCLIBGet(stripNoise(en.title), en.artist, dur);
+      if (found && !artistMatches(String(found.artistName || ''), String(found.trackName || ''), en.artist)) {
+        found = null;
+      }
       if (!found) {
         const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${stripNoise(en.title)} ${en.artist}`)}`);
-        found = pickBestLRCLIBItem(list, dur);
+        found = pickBestLRCLIBItem(list, dur, en.artist);
       }
     }
   }

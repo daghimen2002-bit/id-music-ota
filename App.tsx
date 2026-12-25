@@ -946,7 +946,6 @@ export default function App() {
                 ['all', s.filterAll],
                 ['youtube', 'YouTube'],
                 ['audius', 'Audius'],
-                ['jamendo', 'Jamendo'],
                 ['archive', s.filterArchive],
                 ['deezer', s.filterDeezer],
                 ['itunes', s.filterItunes],
@@ -966,26 +965,13 @@ export default function App() {
               ))}
             </View>
 
-            {ytSearchErr && (
+            {ytSearchErr && ytSearchErr !== 'missing_key' && (
               <View style={{ marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#261416', gap: 6 }}>
                 <Text style={{ color: '#FF99A2', fontSize: 12.5, textAlign: isRTL ? 'right' : 'left', lineHeight: 18 }}>
-                  {ytSearchErr === 'missing_key'
-                    ? (searchFilter === 'jamendo'
-                        ? (isRTL ? 'أضف مفتاح Jamendo Client ID المجاني من الإعدادات لتفعيل بحث Jamendo.' : 'Add your free Jamendo Client ID in Settings to enable Jamendo search.')
-                        : (isRTL ? 'أضف مفتاح YouTube Data API v3 من الإعدادات لتفعيل بحث YouTube المباشر داخل التطبيق.' : 'Add your YouTube Data API v3 key in Settings to enable in-app YouTube search.'))
-                    : ytSearchErr === 'youtube_proxy_not_configured'
-                    ? (isRTL ? 'جاري إكمال ربط خادم بحث YouTube الرسمي...' : 'YouTube search server proxy is not yet configured.')
-                    : `API: ${ytSearchErr}`}
+                  {ytSearchErr === 'youtube_proxy_not_configured'
+                    ? (isRTL ? 'خادم بحث YouTube الرسمي بانتظار ربط Google Cloud لتفعيله تلقائياً.' : 'Official YouTube search server proxy is waiting for Google Cloud connection.')
+                    : ytSearchErr}
                 </Text>
-                {ytSearchErr === 'missing_key' && (
-                  <TouchableOpacity
-                    onPress={() => setShowSettings(true)}
-                    style={[styles.chip, { alignSelf: isRTL ? 'flex-end' : 'flex-start', backgroundColor: theme.accent }]}>
-                    <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12 }}>
-                      {isRTL ? 'فتح الإعدادات' : 'Open Settings'}
-                    </Text>
-                  </TouchableOpacity>
-                )}
               </View>
             )}
 
@@ -1377,51 +1363,6 @@ export default function App() {
                 </>
               )}
               {cloudMsg && <Text style={{ color: '#4ADE80', fontSize: 12.5, marginTop: 6, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
-            </View>
-
-            {/* Official YouTube Data API v3 & Jamendo API Keys (Stored locally on device) */}
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
-                {isRTL ? 'مفاتيح البحث الرسمية (YouTube v3 & Jamendo)' : 'Official Search API Keys (YouTube v3 & Jamendo)'}
-              </Text>
-              <Text style={{ color: '#AAA', fontSize: 12, lineHeight: 17, textAlign: isRTL ? 'right' : 'left' }}>
-                {isRTL
-                  ? 'تُحفظ المفاتيح محلياً على جهازك فقط. استخدم مفتاح YouTube Data API v3 المجاني من Google Cloud للبحث المباشر وتشغيل المقاطع داخل المشغّل المدمج (Audius يعمل فوراً بدون مفتاح).'
-                  : 'Keys are stored locally on your device only. Paste your free YouTube Data API v3 key from Google Cloud for embedded YouTube search & playback (Audius works immediately with zero key).'}
-              </Text>
-              <TextInput
-                value={ytKeyDraft}
-                onChangeText={setYtKeyDraft}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="YouTube Data API v3 Key (AIza...)"
-                placeholderTextColor="#666"
-                style={[styles.input, { backgroundColor: '#25252D', color: '#FFF', fontSize: 13, marginTop: 4 }]}
-              />
-              <TextInput
-                value={jamendoDraft}
-                onChangeText={setJamendoDraft}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="Jamendo Client ID (optional)"
-                placeholderTextColor="#666"
-                style={[styles.input, { backgroundColor: '#25252D', color: '#FFF', fontSize: 13 }]}
-              />
-              <TouchableOpacity
-                onPress={async () => {
-                  const y = ytKeyDraft.trim();
-                  const j = jamendoDraft.trim();
-                  await Promise.all([saveYouTubeAPIKey(y), saveJamendoClientId(j)]);
-                  setYtApiKey(y);
-                  setJamendoClientId(j);
-                  setApiKeysMsg(isRTL ? 'تم حفظ المفاتيح محلياً على جهازك ✓' : 'API keys saved locally ✓');
-                }}
-                style={[styles.playAllBtn, { backgroundColor: theme.accent, width: '100%', marginTop: 4 }]}>
-                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 14 }}>
-                  {isRTL ? 'حفظ المفاتيح' : 'Save Keys'}
-                </Text>
-              </TouchableOpacity>
-              {apiKeysMsg && <Text style={{ color: '#4ADE80', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>{apiKeysMsg}</Text>}
             </View>
 
             {/* Theme */}

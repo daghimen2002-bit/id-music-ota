@@ -13,6 +13,7 @@ import {
   type ViewProps,
 } from 'react-native';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
+import { GlowingLyricLine } from './GlowingLyricLine';
 import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
 import { NativeStorage } from '../services/native';
 
@@ -226,14 +227,26 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                       lineLayouts.current[i] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height };
                     }}
                     onPress={() => sendCmd(`seek:${line.timeSec.toFixed(1)}`)}>
-                    <Text
-                      style={[
-                        styles.lyricLine,
-                        { textAlign: rtlLine ? 'right' : 'left' },
-                        isActive ? styles.lyricActive : isNear ? styles.lyricNear : styles.lyricDim,
-                      ]}>
-                      {line.text}
-                    </Text>
+                    {isActive ? (
+                      <GlowingLyricLine
+                        text={line.text}
+                        startSec={line.timeSec}
+                        endSec={syncedLines[i + 1]?.timeSec ?? (duration || track.duration || line.timeSec + 4)}
+                        currentTime={currentTime}
+                        isRTL={rtlLine}
+                        fontSize={23}
+                        lineHeight={35}
+                      />
+                    ) : (
+                      <Text
+                        style={[
+                          styles.lyricLine,
+                          { textAlign: rtlLine ? 'right' : 'left' },
+                          isNear ? styles.lyricNear : styles.lyricDim,
+                        ]}>
+                        {line.text}
+                      </Text>
+                    )}
                   </TouchableOpacity>
                 );
               })}
