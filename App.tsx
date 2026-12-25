@@ -188,6 +188,13 @@ export default function App() {
   const nowPlayingOpenRef = useRef(showNowPlaying);
   const lastTimeEmitRef = useRef(0);
   const lastTimeValRef = useRef(0);
+  const trackStartedAtRef = useRef(0);
+  const lastTrackEndRef = useRef(0);
+  const currentTrackRef = useRef<Track | null>(currentTrack);
+  const playTrackRef = useRef<((t: Track, list?: Track[]) => void) | null>(null);
+  const playNextRef = useRef<(() => void) | null>(null);
+  const playPrevRef = useRef<(() => void) | null>(null);
+  const persistRef = useRef<((u: (prev: PersistedState) => PersistedState) => void) | null>(null);
   const toggleGuardUntilRef = useRef(0);
   const stateRef = useRef(state);
   useEffect(() => { queueRef.current = queue; }, [queue]);
@@ -198,6 +205,7 @@ export default function App() {
   useEffect(() => { durationRef.current = duration; }, [duration]);
   useEffect(() => { hapticsStateRef.current = hapticsState; }, [hapticsState]);
   useEffect(() => { nowPlayingOpenRef.current = showNowPlaying; }, [showNowPlaying]);
+  useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
   useEffect(() => { stateRef.current = state; }, [state]);
 
   const cloudSessionRef = useRef<CloudSession | null>(null);
@@ -417,6 +425,8 @@ export default function App() {
       setCurrentIndex(0);
     }
 
+    trackStartedAtRef.current = Date.now();
+    lastTimeValRef.current = 0;
     setCurrentTrack(fresh);
     setCurrentTime(0);
     setDuration(fresh.duration || 0);
@@ -486,6 +496,13 @@ export default function App() {
       NativeAudio.seek(0);
     }
   }, [currentTime, playTrack]);
+
+  useEffect(() => {
+    playTrackRef.current = playTrack;
+    playNextRef.current = playNext;
+    playPrevRef.current = playPrev;
+    persistRef.current = persist;
+  }, [playTrack, playNext, playPrev, persist]);
 
   // Initial hydrate + OTA auto-check + native listeners
   useEffect(() => {
@@ -604,15 +621,24 @@ export default function App() {
           }
         }),
         AudioEvents.addListener('onTrackEnded', () => {
-          if (repeatRef.current === 'one' && currentTrack) {
-            playTrack(currentTrack);
+          const now = Date.now();
+          // Ignore duplicate/phantom end events fired right after track start or back-to-back!
+          if (!isPlayingRef.current) return;
+          if (now - trackStartedAtRef.current < 2000) return;
+          if (now - lastTrackEndRef.current < 2000) return;
+          // If track has a real known duration > 15s and barely started (< 5s), don't seizure-skip!
+          if (durationRef.current > 15 && lastTimeValRef.current < 5) return;
+          lastTrackEndRef.current = now;
+          const ct = currentTrackRef.current;
+          if (repeatRef.current === 'one' && ct) {
+            playTrackRef.current?.(ct);
           } else {
-            playNext();
+            playNextRef.current?.();
           }
         }),
         AudioEvents.addListener('onRemoteCommand', (ev: any) => {
-          if (ev.command === 'next') playNext();
-          if (ev.command === 'prev') playPrev();
+          if (ev.command === 'next') playNextRef.current?.();
+          if (ev.command === 'prev') playPrevRef.current?.();
         }),
       );
     }
@@ -672,7 +698,7 @@ export default function App() {
               localPath: ev.localPath,
               addedAt: meta.addedAt || Date.now(),
             };
-            persist((prev) => ({
+            persistRef.current?.((prev) => ({
               ...prev,
               offlineTracks: [updated, ...prev.offlineTracks.filter((x) => x.id !== updated.id)],
             }));
@@ -702,7 +728,7 @@ export default function App() {
       );
     }
     return () => subs.forEach((sub) => sub?.remove?.());
-  }, [currentTrack, persist, playNext, playPrev, playTrack]);
+  }, []);
 
   // Sleep timer
   useEffect(() => {

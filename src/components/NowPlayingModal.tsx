@@ -164,7 +164,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
       setSmoothTime(anchorRef.current.base + Math.max(0, dt) * playbackSpeed);
-    }, 180);
+    }, 120);
     return () => clearInterval(iv);
   }, [visible, isPlaying, isBuffering, panel, playbackSpeed, syncedLines.length]);
 

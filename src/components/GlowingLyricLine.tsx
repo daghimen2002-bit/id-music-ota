@@ -28,12 +28,15 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
 
-  // Weight each word slightly by length so longer Arabic/English words stay glowing naturally
-  const weights = words.map((w) => Math.max(2, w.length + 1));
+  // Weight each word slightly by length so longer Arabic/English words stay lit naturally
+  const weights = words.map((w) => Math.max(2, Math.min(12, w.length + 1)));
   const totalWeight = weights.reduce((a, b) => a + b, 0);
-  // Leave slight tail breathing room (90% of span) so the final word glows right before next line
-  const span = Math.max(0.45, (endSec - startSec) * 0.90);
-  const elapsed = Math.max(0, currentTime + 0.08 - startSec);
+  // Cap line singing span so long instrumental pauses never stretch a short line slowly!
+  const rawSpan = Math.max(0.45, (endSec - startSec) * 0.90);
+  const naturalMaxSpan = Math.max(1.2, words.length * 0.72);
+  const span = Math.min(rawSpan, naturalMaxSpan);
+  const elapsed = Math.max(0, currentTime + 0.06 - startSec);
+  const lineFinished = elapsed >= span + 0.25;
 
   let acc = 0;
   return (
@@ -51,8 +54,8 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
         const wStart = (acc / totalWeight) * span;
         acc += weights[idx];
         const wEnd = (acc / totalWeight) * span;
-        const isCurrentWord = elapsed >= wStart && elapsed < wEnd;
-        const isSung = elapsed >= wEnd;
+        const isCurrentWord = !lineFinished && elapsed >= wStart && elapsed < wEnd;
+        const isSung = lineFinished || elapsed >= wEnd;
 
         return (
           <Text
@@ -75,17 +78,22 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
 
 const styles = StyleSheet.create({
   base: {
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.2,
   },
   wordCurrent: {
     color: '#FFFFFF',
     fontWeight: '900',
+    textShadowColor: 'rgba(255, 255, 255, 0.85)',
+    textShadowOffset: { width: 0, height: 0 },
+    textShadowRadius: 8,
   },
   wordSung: {
-    color: 'rgba(255, 255, 255, 0.92)',
+    color: 'rgba(255, 255, 255, 0.50)',
+    fontWeight: '700',
   },
   wordUpcoming: {
-    color: 'rgba(255, 255, 255, 0.34)',
+    color: 'rgba(255, 255, 255, 0.26)',
+    fontWeight: '700',
   },
 });
