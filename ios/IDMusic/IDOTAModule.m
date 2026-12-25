@@ -87,7 +87,7 @@ RCT_EXPORT_MODULE(IDOTAModule);
 }
 
 RCT_EXPORT_METHOD(getInfo:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  NSDictionary *meta = [self readMeta];
+  NSDictionary *meta = [IDOTAModule readMeta];
   resolve(@{
     @"binaryVersion": [IDOTAModule currentBinaryVersion],
     @"embeddedVersion": @(kIDEmbeddedOTAVersion),
