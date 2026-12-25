@@ -164,7 +164,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
       setSmoothTime(anchorRef.current.base + Math.max(0, dt) * playbackSpeed);
-    }, 90);
+    }, 180);
     return () => clearInterval(iv);
   }, [visible, isPlaying, isBuffering, panel, playbackSpeed, syncedLines.length]);
 
@@ -224,7 +224,7 @@ export const NowPlayingModal: React.FC<Props> = ({
           <Image
             source={{ uri: track.artworkURL }}
             style={StyleSheet.absoluteFillObject}
-            blurRadius={28}
+            blurRadius={14}
             resizeMode="cover"
           />
         )}
@@ -408,7 +408,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                       </TouchableOpacity>
                     );
                   })}
-                  <Text style={styles.lrcCredit}>LRCLIB Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
+                  <Text style={styles.lrcCredit}>LRCLIB / Kugou Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
                 </ScrollView>
               ) : plainLyrics ? (
                 <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 14, paddingBottom: 60 }}>
@@ -623,9 +623,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 26,
     lineHeight: 38,
-    textShadowColor: 'rgba(255, 255, 255, 0.78)',
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 16,
+    fontWeight: '900',
   },
   syncedLineNear: {
     color: 'rgba(255,255,255,0.46)',

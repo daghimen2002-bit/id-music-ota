@@ -16,7 +16,7 @@ interface Props {
  * Zero underline progress bar — each word smoothly lights up bright white as it is sung!
  * Splits strictly on whitespace so Arabic cursive shaping inside every word stays 100% intact.
  */
-export const GlowingLyricLine: React.FC<Props> = ({
+export const GlowingLyricLine: React.FC<Props> = React.memo(({
   text,
   startSec,
   endSec,
@@ -71,7 +71,7 @@ export const GlowingLyricLine: React.FC<Props> = ({
       })}
     </Text>
   );
-};
+});
 
 const styles = StyleSheet.create({
   base: {
@@ -80,19 +80,12 @@ const styles = StyleSheet.create({
   },
   wordCurrent: {
     color: '#FFFFFF',
-    textShadowColor: 'rgba(255, 255, 255, 0.95)',
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 18,
+    fontWeight: '900',
   },
   wordSung: {
-    color: '#FFFFFF',
-    textShadowColor: 'rgba(255, 255, 255, 0.45)',
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 10,
+    color: 'rgba(255, 255, 255, 0.92)',
   },
   wordUpcoming: {
     color: 'rgba(255, 255, 255, 0.34)',
-    textShadowColor: 'transparent',
-    textShadowRadius: 0,
   },
 });

@@ -356,10 +356,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     zIndex: 40,
-    shadowColor: '#000',
-    shadowOpacity: 0.42,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 },
   },
   topBar: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 8 },
   circleBtn: {

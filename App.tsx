@@ -205,11 +205,17 @@ export default function App() {
   const silentDlIdsRef = useRef<Set<string>>(new Set());
   const attemptedAutoDlRef = useRef<Set<string>>(new Set());
   const lastCloudPullRef = useRef<number>(0);
+  const dlEmitRef = useRef<Record<string, { intPct: number; at: number }>>({});
+
+  const kvWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const persist = useCallback((updater: (prev: PersistedState) => PersistedState) => {
     setState((prev) => {
       const next = updater(prev);
-      NativeStorage.setItem(STORE_KEY, JSON.stringify(next));
+      if (kvWriteTimerRef.current) clearTimeout(kvWriteTimerRef.current);
+      kvWriteTimerRef.current = setTimeout(() => {
+        NativeStorage.setItem(STORE_KEY, JSON.stringify(next));
+      }, 400);
       if (cloudSessionRef.current) {
         if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
         syncTimerRef.current = setTimeout(async () => {
@@ -614,9 +620,19 @@ export default function App() {
       subs.push(
         DownloadEvents.addListener('onDownloadProgress', (ev: any) => {
           const pct = Number(ev.progress || 0);
-          setDlProgress((prev) => ({ ...prev, [ev.id]: pct }));
-          const st = dlSpeedRef.current[ev.id];
+          const id = String(ev.id || '');
           const now = Date.now();
+          const prevMeta = dlEmitRef.current[id];
+          const intPct = Math.round(pct * 100);
+          if (prevMeta && prevMeta.intPct === intPct && now - prevMeta.at < 450) {
+            return;
+          }
+          if (prevMeta && now - prevMeta.at < 350 && intPct < 99) {
+            return;
+          }
+          dlEmitRef.current[id] = { intPct, at: now };
+          setDlProgress((prev) => (Math.round((prev[id] || 0) * 100) === intPct ? prev : { ...prev, [id]: pct }));
+          const st = dlSpeedRef.current[id];
           if (st && st.totalBytes > 0 && now - st.lastAt >= 450 && pct > st.lastPct) {
             const dtSec = Math.max(0.1, (now - st.lastAt) / 1000);
             const dBytes = (pct - st.lastPct) * st.totalBytes;
@@ -629,13 +645,14 @@ export default function App() {
                 ? `${(st.emaBps / (1024 * 1024)).toFixed(2)} MB/s`
                 : `${Math.max(1, Math.round(st.emaBps / 1024))} KB/s`;
             setActiveDownloadsMeta((prev) =>
-              prev[ev.id] ? { ...prev, [ev.id]: { ...prev[ev.id], speedText } } : prev,
+              prev[id] ? { ...prev, [id]: { ...prev[id], speedText } } : prev,
             );
           }
         }),
         DownloadEvents.addListener('onDownloadComplete', async (ev: any) => {
           silentDlIdsRef.current.delete(ev?.id);
           delete dlSpeedRef.current[ev.id];
+          delete dlEmitRef.current[ev.id];
           setDlProgress((prev) => {
             const copy = { ...prev };
             delete copy[ev.id];
@@ -1552,7 +1569,6 @@ export default function App() {
               borderColor: 'rgba(255,255,255,0.22)',
               borderTopColor: 'rgba(255,255,255,0.36)',
               flexDirection: isRTL ? 'row-reverse' : 'row',
-              bottom: Platform.OS === 'ios' ? 84 : 74,
             },
           ]}>
           <Artwork uri={currentTrack.artworkURL} size={42} radius={8} accent={theme.accent} iconSize={18} />
@@ -2087,9 +2103,9 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.20)',
   },
   mini: {
-    position: 'absolute',
-    left: 12,
-    right: 12,
+    marginHorizontal: 12,
+    marginTop: 4,
+    marginBottom: 8,
     borderRadius: 22,
     borderWidth: 1,
     paddingHorizontal: 12,
@@ -2097,10 +2113,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.44,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
   },
   miniTitle: { color: '#FFF', fontWeight: '700', fontSize: 14 },
   miniSub: { color: 'rgba(255,255,255,0.68)', fontSize: 12 },
@@ -2114,10 +2126,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 28,
     borderWidth: 1,
-    shadowColor: '#000',
-    shadowOpacity: 0.46,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: 8 },
   },
   tabItem: {
     flex: 1,
