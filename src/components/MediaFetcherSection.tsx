@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,7 +12,6 @@ import {
   View,
 } from 'react-native';
 import { API_BASE_URL } from '../config/fetcherConfig';
-import { NativeStorage } from '../services/native';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { Artwork } from './Artwork';
 
@@ -53,7 +52,6 @@ interface Props {
   onDeleteTrack: (track: Track) => void;
 }
 
-const API_OVERRIDE_KEY = 'idmusic_fetcher_api_base_v1';
 const AUDIO_EXTS = new Set(['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus', 'weba']);
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'm4v']);
 
@@ -91,37 +89,9 @@ export const MediaFetcherSection: React.FC<Props> = ({
   const [extracted, setExtracted] = useState<ExtractResponse | null>(null);
   const [showQualitySheet, setShowQualitySheet] = useState(false);
 
-  // Optional runtime override for API_BASE_URL stored locally (OTA-safe, zero native deps)
-  const [apiBase, setApiBase] = useState(API_BASE_URL);
-  const [apiDraft, setApiDraft] = useState(API_BASE_URL);
-  const [showApiConfig, setShowApiConfig] = useState(false);
-
   // Rename modal state
   const [renameTarget, setRenameTarget] = useState<Track | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
-
-  useEffect(() => {
-    (async () => {
-      const saved = await NativeStorage.getItem(API_OVERRIDE_KEY);
-      if (saved && saved.trim()) {
-        setApiBase(normalizeBase(saved));
-        setApiDraft(normalizeBase(saved));
-      }
-    })();
-  }, []);
-
-  const handleSaveApiBase = async () => {
-    const clean = normalizeBase(apiDraft);
-    if (clean && !/^https?:\/\//i.test(clean)) {
-      Alert.alert('iD Music', isRTL ? 'يجب أن يبدأ الرابط بـ https:// أو http://' : 'Base URL must start with https:// or http://');
-      return;
-    }
-    const next = clean || API_BASE_URL;
-    setApiBase(next);
-    await NativeStorage.setItem(API_OVERRIDE_KEY, clean);
-    setShowApiConfig(false);
-    setFetchError(null);
-  };
 
   const handleFetch = async () => {
     const target = urlInput.trim();
@@ -129,13 +99,12 @@ export const MediaFetcherSection: React.FC<Props> = ({
       setFetchError(isRTL ? 'أدخل رابطاً صالحاً يبدأ بـ https://' : 'Enter a valid URL starting with https://');
       return;
     }
-    const base = normalizeBase(apiBase);
+    const base = normalizeBase(API_BASE_URL);
     if (isPlaceholderBase(base)) {
-      setShowApiConfig(true);
       setFetchError(
         isRTL
-          ? 'قم بضبط API_BASE_URL أولاً في خانة الخادم أعلاه ثم أعد المحاولة.'
-          : 'Configure API_BASE_URL first in the server field above, then try again.',
+          ? 'خدمة الجلب غير مفعّلة حالياً في إعداد التطبيق.'
+          : 'The extraction service endpoint is not configured yet.',
       );
       return;
     }
@@ -260,40 +229,9 @@ export const MediaFetcherSection: React.FC<Props> = ({
     <View style={styles.wrap}>
       {/* 1. URL Input & Format Fetcher */}
       <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
-        <View style={[styles.cardHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
-            {isRTL ? 'جلب الصيغ والتنزيل من رابط' : 'URL Format Fetcher'}
-          </Text>
-          <TouchableOpacity onPress={() => setShowApiConfig((v) => !v)} style={styles.cfgToggle}>
-            <Text style={{ color: accent, fontSize: 12, fontWeight: '700' }}>
-              {showApiConfig ? (isRTL ? 'إخفاء الخادم' : 'Hide API') : (isRTL ? 'الخادم' : 'API URL')}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {showApiConfig && (
-          <View style={styles.apiBox}>
-            <Text style={[styles.hint, { textAlign: isRTL ? 'right' : 'left' }]}>
-              {isRTL
-                ? 'عنوان الخادم (يُرسل إليه POST /extract)'
-                : 'Configurable server base URL (receives POST /extract)'}
-            </Text>
-            <View style={[styles.inputRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <TextInput
-                value={apiDraft}
-                onChangeText={setApiDraft}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="https://your-api.example.com"
-                placeholderTextColor="#666"
-                style={[styles.input, { flex: 1, textAlign: 'left' }]}
-              />
-              <TouchableOpacity onPress={handleSaveApiBase} style={[styles.btn, { backgroundColor: accent }]}>
-                <Text style={styles.btnTxt}>{isRTL ? 'حفظ' : 'Save'}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
+        <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+          {isRTL ? 'جلب الصيغ والتنزيل من رابط' : 'URL Format Fetcher'}
+        </Text>
 
         <View style={[styles.inputRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TextInput
@@ -537,11 +475,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
 const styles = StyleSheet.create({
   wrap: { paddingHorizontal: 16, gap: 14, paddingTop: 4 },
   card: { borderRadius: 16, padding: 14, gap: 10, borderWidth: 1 },
-  cardHeader: { alignItems: 'center', justifyContent: 'space-between' },
   cardTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-  cfgToggle: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.08)' },
-  apiBox: { gap: 6, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)' },
-  hint: { color: '#999', fontSize: 12 },
   inputRow: { gap: 8, alignItems: 'center' },
   input: { backgroundColor: '#25252D', color: '#FFFFFF', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11, fontSize: 14 },
   btn: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 12, alignItems: 'center', justifyContent: 'center', minWidth: 72 },
