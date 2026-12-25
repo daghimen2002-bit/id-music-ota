@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   requireNativeComponent,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   UIManager,
+  useWindowDimensions,
   View,
   type ViewProps,
 } from 'react-native';
@@ -52,6 +54,22 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   onCollapse,
   onClose,
 }) => {
+  const { width: winW, height: winH } = useWindowDimensions();
+  const isPortrait = winH >= winW;
+  const isIPad = Platform.OS === 'ios' && (Platform as any).isPad;
+  const safeTopPad =
+    Platform.OS !== 'ios'
+      ? 14
+      : isIPad
+      ? 34
+      : !isPortrait
+      ? 16
+      : winH >= 852
+      ? 62
+      : winH >= 812
+      ? 52
+      : 28;
+
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isYTPlaying, setIsYTPlaying] = useState(true);
@@ -140,7 +158,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       ]}>
       {/* Slot 0: Top Bar (only rendered when expanded; index 1 stays mounted!) */}
       {expanded ? (
-        <View style={[styles.topBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        <View style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 12, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity onPress={onCollapse} style={styles.circleBtn} accessibilityLabel="Minimize player">
             <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -4 }}>⌄</Text>
           </TouchableOpacity>

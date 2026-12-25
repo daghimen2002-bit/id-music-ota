@@ -135,6 +135,8 @@ export function cleanTrackTitle(raw: string): string {
     .replace(/_/g, ' ')
     .replace(/^(?:y\s*2\s*mate(?:\.(?:com|is|mx))?|yt2mp3\.info|savefrom\.net|snappea|ssyoutube)\s*[-–—:•]?\s*/gi, '')
     .replace(/\b(?:with\s+lyrics|official\s+(?:music\s+)?video|official\s+audio|lyric\s+video|hq\s+audio|hd\s+audio|بالكلمات|فيديو\s*كليب|مترجمة|مترجم)\b/gi, '')
+    .replace(/[\(\[\{]\s*[\)\]\}]/g, '')
+    .replace(/\s*[-–—|]+\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
   return s || raw;
