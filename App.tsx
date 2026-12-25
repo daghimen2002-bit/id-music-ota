@@ -30,6 +30,15 @@ import {
 } from './src/services/api';
 import { AudioEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
+  exchangePairingCode,
+  loadCloudSession,
+  pullLibraryFromCloud,
+  pushLibraryToCloud,
+  saveCloudSession,
+  SYNC_BASE_URL,
+  type CloudSession,
+} from './src/services/cloudSync';
+import {
   cleanTrackTitle,
   GENRES,
   THEMES,
@@ -130,6 +139,13 @@ export default function App() {
   const [otaInstalling, setOtaInstalling] = useState(false);
   const [otaMsg, setOtaMsg] = useState<string | null>(null);
 
+  // Google Sign-In & Cloud History Sync state
+  const [cloudSession, setCloudSession] = useState<CloudSession | null>(null);
+  const [pairingCode, setPairingCode] = useState('');
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudMsg, setCloudMsg] = useState<string | null>(null);
+  const syncTimerRef = useRef<any>(null);
+
   const theme = THEMES[state.themeStyle];
   const s = useMemo(() => getStrings(state.language), [state.language]);
   const isRTL = state.language === 'ar';
@@ -143,10 +159,22 @@ export default function App() {
   useEffect(() => { repeatRef.current = repeatMode; }, [repeatMode]);
   useEffect(() => { stateRef.current = state; }, [state]);
 
+  const cloudSessionRef = useRef<CloudSession | null>(null);
+  useEffect(() => { cloudSessionRef.current = cloudSession; }, [cloudSession]);
+
   const persist = useCallback((updater: (prev: PersistedState) => PersistedState) => {
     setState((prev) => {
       const next = updater(prev);
       NativeStorage.setItem(STORE_KEY, JSON.stringify(next));
+      if (cloudSessionRef.current) {
+        if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = setTimeout(async () => {
+          const ses = cloudSessionRef.current;
+          if (!ses) return;
+          const res = await pushLibraryToCloud(ses, next);
+          if (res) setCloudSession(res.session);
+        }, 2500);
+      }
       return next;
     });
   }, []);
@@ -247,6 +275,27 @@ export default function App() {
       setOtaInfo(info);
       const upd = await NativeOTA.checkForUpdate('');
       if (upd?.available) setOtaUpdate(upd);
+      const ses = await loadCloudSession();
+      if (ses) {
+        setCloudSession(ses);
+        const pulled = await pullLibraryFromCloud(ses);
+        if (pulled?.session) setCloudSession(pulled.session);
+        if (pulled?.state) {
+          const remote = pulled.state;
+          setState((prev) => {
+            const merged: PersistedState = {
+              ...prev,
+              favorites: remote.favorites && remote.favorites.length > 0 ? remote.favorites : prev.favorites,
+              playlists: remote.playlists && remote.playlists.length > 0 ? remote.playlists : prev.playlists,
+              recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
+              recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
+              customLyrics: { ...(remote.customLyrics || {}), ...prev.customLyrics },
+            };
+            NativeStorage.setItem(STORE_KEY, JSON.stringify(merged));
+            return merged;
+          });
+        }
+      }
     })();
   }, []);
 
@@ -1018,6 +1067,114 @@ export default function App() {
           </View>
 
           <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 60 }}>
+            {/* Google Account & Cloud History Sync */}
+            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'حساب Google والمزامنة السحابية' : 'Google Account & Cloud Sync'}
+              </Text>
+              {cloudSession ? (
+                <>
+                  <Text style={{ color: '#FFF', fontSize: 16, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
+                    {cloudSession.displayName}
+                  </Text>
+                  <Text style={{ color: '#AAA', fontSize: 13, textAlign: isRTL ? 'right' : 'left' }}>
+                    {cloudSession.email}
+                  </Text>
+                  {cloudSession.lastSyncedAt && (
+                    <Text style={{ color: '#4ADE80', fontSize: 11.5, marginTop: 2, textAlign: isRTL ? 'right' : 'left' }}>
+                      {isRTL ? 'آخر مزامنة: ' : 'Last synced: '}{cloudSession.lastSyncedAt.slice(0, 19).replace('T', ' ')}
+                    </Text>
+                  )}
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                    <TouchableOpacity
+                      disabled={cloudBusy}
+                      onPress={async () => {
+                        setCloudBusy(true);
+                        setCloudMsg(null);
+                        const res = await pushLibraryToCloud(cloudSession, stateRef.current);
+                        setCloudBusy(false);
+                        if (res) {
+                          setCloudSession(res.session);
+                          setCloudMsg(isRTL ? 'تمت المزامنة السحابية بنجاح ✓' : 'Synced to cloud ✓');
+                        } else {
+                          setCloudMsg(isRTL ? 'فشلت المزامنة — أعد المحاولة.' : 'Sync failed — retry.');
+                        }
+                      }}
+                      style={[styles.playAllBtn, { backgroundColor: theme.accent, flex: 1 }]}>
+                      <Text style={{ color: '#FFF', fontWeight: '700' }}>{cloudBusy ? '...' : (isRTL ? 'مزامنة الآن' : 'Sync Now')}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={async () => {
+                        await saveCloudSession(null);
+                        setCloudSession(null);
+                        setCloudMsg(null);
+                      }}
+                      style={[styles.playAllBtn, { backgroundColor: '#2A2A34' }]}>
+                      <Text style={{ color: '#FF453A', fontWeight: '700' }}>{isRTL ? 'خروج' : 'Sign Out'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <Text style={{ color: '#AAA', fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
+                    {isRTL
+                      ? 'سجّل دخولك بحساب Google لحفظ سجل الاستماع والمفضلة والقوائم ومزامنتها بين الآيفون والآيباد.'
+                      : 'Sign in with Google to save and sync your listening history, favorites, and playlists across iPhone & iPad.'}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => NativeStorage.openExternalURL(`${SYNC_BASE_URL}/auth`)}
+                    style={[styles.playAllBtn, { backgroundColor: '#FFFFFF', width: '100%', marginTop: 8 }]}>
+                    <Text style={{ color: '#111111', fontWeight: '800', fontSize: 15 }}>
+                      {isRTL ? 'تسجيل الدخول بحساب Google' : 'Sign in with Google'}
+                    </Text>
+                  </TouchableOpacity>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginTop: 8 }}>
+                    <TextInput
+                      value={pairingCode}
+                      onChangeText={setPairingCode}
+                      placeholder={isRTL ? 'رمز الربط (6 أرقام)' : '6-digit pairing code'}
+                      placeholderTextColor="#666"
+                      keyboardType="number-pad"
+                      maxLength={6}
+                      style={[styles.input, { flex: 1, backgroundColor: '#24242C', color: '#FFF', textAlign: 'center', letterSpacing: 4, fontWeight: '700' }]}
+                    />
+                    <TouchableOpacity
+                      disabled={cloudBusy || pairingCode.replace(/\D/g, '').length !== 6}
+                      onPress={async () => {
+                        setCloudBusy(true);
+                        setCloudMsg(null);
+                        try {
+                          const ses = await exchangePairingCode(pairingCode);
+                          setCloudSession(ses);
+                          setPairingCode('');
+                          const pulled = await pullLibraryFromCloud(ses);
+                          if (pulled?.state) {
+                            const remote = pulled.state;
+                            persist((prev) => ({
+                              ...prev,
+                              favorites: remote.favorites && remote.favorites.length > 0 ? remote.favorites : prev.favorites,
+                              playlists: remote.playlists && remote.playlists.length > 0 ? remote.playlists : prev.playlists,
+                              recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
+                              recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
+                            }));
+                          } else {
+                            await pushLibraryToCloud(ses, stateRef.current);
+                          }
+                          setCloudMsg(isRTL ? 'تم ربط حساب Google ومزامنة مكتبتك ✓' : 'Google account linked & synced ✓');
+                        } catch (e: any) {
+                          setCloudMsg(e?.message || 'Error');
+                        }
+                        setCloudBusy(false);
+                      }}
+                      style={[styles.addBtn, { backgroundColor: theme.accent }]}>
+                      <Text style={{ color: '#FFF', fontWeight: '700' }}>{cloudBusy ? '...' : (isRTL ? 'ربط' : 'Link')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              )}
+              {cloudMsg && <Text style={{ color: '#4ADE80', fontSize: 12.5, marginTop: 6, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
+            </View>
+
             {/* Theme */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.appearance}</Text>
