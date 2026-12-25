@@ -2,9 +2,15 @@ import { cleanTrackTitle, type Track } from '../types';
 import { cleanFilenameForLookup, extractArtistAndTitle, fetchCanonicalTrackMeta } from './metadata';
 import { NativeStorage } from './native';
 
+export interface LyricWord {
+  timeSec: number;
+  text: string;
+}
+
 export interface LyricLine {
   timeSec: number;
   text: string;
+  words?: LyricWord[];
 }
 
 export interface LyricsResult {
@@ -88,25 +94,51 @@ async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: s
   } catch {}
 }
 
-/** Parses standard [mm:ss.xx] / [mm:ss.xxx] LRC timestamps into sorted lyric lines. */
+function parseTimeParts(minStr?: string, secStr?: string, fracStr?: string): number {
+  const min = Number(minStr || 0);
+  const sec = Number(secStr || 0);
+  const f = fracStr || '0';
+  const frac = f.length === 1 ? Number(f) / 10 : f.length === 2 ? Number(f) / 100 : Number(f) / 1000;
+  return min * 60 + sec + frac;
+}
+
+/** Parses standard [mm:ss.xx] LRC AND Enhanced LRC <mm:ss.xx>word-by-word timestamps. */
 export function parseLRC(raw: string): LyricLine[] {
   if (!raw || !raw.trim()) return [];
   const lines: LyricLine[] = [];
   const tagRe = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  const wordTagRe = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>/g;
 
   for (const rawLine of raw.split(/\r?\n/)) {
     const matches = [...rawLine.matchAll(tagRe)];
     if (!matches.length) continue;
-    const text = rawLine.replace(tagRe, '').trim();
+    const body = rawLine.replace(tagRe, '').trim();
+    if (!body) continue;
+
+    // Parse optional Enhanced LRC word timestamps (<mm:ss.xx>word)
+    let words: LyricWord[] | undefined;
+    const wMatches = [...body.matchAll(wordTagRe)];
+    if (wMatches.length >= 2) {
+      const parsedWords: LyricWord[] = [];
+      for (let k = 0; k < wMatches.length; k++) {
+        const wm = wMatches[k];
+        const start = (wm.index ?? 0) + wm[0].length;
+        const end = k + 1 < wMatches.length ? (wMatches[k + 1].index ?? body.length) : body.length;
+        const wText = body.slice(start, end).trim();
+        const wTime = parseTimeParts(wm[1], wm[2], wm[3]);
+        if (wText && Number.isFinite(wTime) && wTime >= 0) {
+          parsedWords.push({ timeSec: wTime, text: wText });
+        }
+      }
+      if (parsedWords.length >= 2) words = parsedWords;
+    }
+
+    const text = body.replace(wordTagRe, '').replace(/\s+/g, ' ').trim();
     if (!text) continue;
     for (const m of matches) {
-      const min = Number(m[1] || 0);
-      const sec = Number(m[2] || 0);
-      const fracStr = m[3] || '0';
-      const frac = fracStr.length === 1 ? Number(fracStr) / 10 : fracStr.length === 2 ? Number(fracStr) / 100 : Number(fracStr) / 1000;
-      const timeSec = min * 60 + sec + frac;
+      const timeSec = parseTimeParts(m[1], m[2], m[3]);
       if (Number.isFinite(timeSec) && timeSec >= 0) {
-        lines.push({ timeSec, text });
+        lines.push(words && matches.length === 1 ? { timeSec, text, words } : { timeSec, text });
       }
     }
   }

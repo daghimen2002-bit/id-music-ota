@@ -110,6 +110,7 @@ export default function App() {
   const [sleepSecLeft, setSleepSecLeft] = useState(0);
   const [supportsHaptics, setSupportsHaptics] = useState(false);
   const [hapticsState, setHapticsState] = useState<'idle' | 'analyzing' | 'synced' | 'apple'>('idle');
+  const [outputLatency, setOutputLatency] = useState(0);
 
   // Remote catalog data
   const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
@@ -185,6 +186,7 @@ export default function App() {
   const isBufferingRef = useRef(isBuffering);
   const durationRef = useRef(duration);
   const hapticsStateRef = useRef(hapticsState);
+  const outputLatencyRef = useRef(0);
   const nowPlayingOpenRef = useRef(showNowPlaying);
   const lastTimeEmitRef = useRef(0);
   const lastTimeValRef = useRef(0);
@@ -208,6 +210,7 @@ export default function App() {
   useEffect(() => { isBufferingRef.current = isBuffering; }, [isBuffering]);
   useEffect(() => { durationRef.current = duration; }, [duration]);
   useEffect(() => { hapticsStateRef.current = hapticsState; }, [hapticsState]);
+  useEffect(() => { outputLatencyRef.current = outputLatency; }, [outputLatency]);
   useEffect(() => { nowPlayingOpenRef.current = showNowPlaying; }, [showNowPlaying]);
   useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
   useEffect(() => { stateRef.current = state; }, [state]);
@@ -627,6 +630,13 @@ export default function App() {
             hapticsStateRef.current = ev.hapticsState;
             setHapticsState(ev.hapticsState);
           }
+          if (typeof ev.outputLatency === 'number' && Number.isFinite(ev.outputLatency)) {
+            const lat = Math.max(0, Math.min(0.45, ev.outputLatency));
+            if (Math.abs(lat - outputLatencyRef.current) >= 0.015) {
+              outputLatencyRef.current = lat;
+              setOutputLatency(lat);
+            }
+          }
           if (typeof ev.currentTime === 'number') {
             const now = Date.now();
             if (now < seekGuardUntilRef.current) {
@@ -637,7 +647,7 @@ export default function App() {
               }
             }
             const jumped = Math.abs(ev.currentTime - lastTimeValRef.current) >= 0.7;
-            const minGap = nowPlayingOpenRef.current ? 250 : 1200;
+            const minGap = nowPlayingOpenRef.current ? 120 : 1200;
             if (jumped || now - lastTimeEmitRef.current >= minGap) {
               lastTimeEmitRef.current = now;
               lastTimeValRef.current = ev.currentTime;
@@ -1717,6 +1727,7 @@ export default function App() {
         hapticsEnabled={state.hapticsEnabled}
         supportsHaptics={supportsHaptics}
         hapticsState={hapticsState}
+        outputLatency={outputLatency}
         lyrics={currentTrack ? state.customLyrics[currentTrack.id] || '' : ''}
         accent={theme.accent}
         isRTL={isRTL}

@@ -79,8 +79,8 @@ jobs:
             end
             target.build_configurations.each do |bc|
               bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music"
-              bc.build_settings["MARKETING_VERSION"] = "2.5.0"
-              bc.build_settings["CURRENT_PROJECT_VERSION"] = "9"
+              bc.build_settings["MARKETING_VERSION"] = "2.5.1"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "10"
               bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
               bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
               bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
@@ -137,46 +137,44 @@ jobs:
           print('PLIST:', p.get('CFBundleDisplayName'), p.get('CFBundleIdentifier'), p.get('CFBundleShortVersionString'), p.get('CFBundleVersion'))
           assert p.get('CFBundleDisplayName') == 'iD Music'
           assert p.get('CFBundleIdentifier') == 'com.idaghamin.music'
-          assert p.get('CFBundleShortVersionString') == '2.5.0'
+          assert p.get('CFBundleShortVersionString') == '2.5.1'
           assert 'audio' in (p.get('UIBackgroundModes') or [])
           "
           ls -lh "$APP_PATH/main.jsbundle" "$APP_PATH/Assets.car"
           file "$APP_PATH/IDMusic"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
-          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.0-unsigned.ipa" Payload)
-          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.0-unsigned.ipa" | tail -n 5
-          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.0-unsigned.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.1-unsigned.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.1-unsigned.ipa" | tail -n 5
+          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.1-unsigned.ipa"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iD-Music-OTA-v2.5.0-unsigned-ipa
-          path: iD-Music-OTA-v2.5.0-unsigned.ipa
+          name: iD-Music-OTA-v2.5.1-unsigned-ipa
+          path: iD-Music-OTA-v2.5.1-unsigned.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release v2.5.0
+      - name: Publish GitHub Release v2.5.1
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.5.0
-          name: "iD Music v2.5.0 — Smart Apple Music Haptics, Zero-Lag Engine & Red iD Icon"
+          tag_name: v2.5.1
+          name: "iD Music v2.5.1 — Precision Sync, Local Seek Fix & Apple Music Haptics"
           body: |
-            **iD Music v2.5.0 (Build 9)** (`com.idaghamin.music`).
+            **iD Music v2.5.1 (Build 10)** (`com.idaghamin.music`).
 
-            ### What's New in v2.5.0 (All-in-One Release)
-            - **Official iOS Music Haptics + Automatic Smart Switching (`Settings → Accessibility → Music Haptics → Available Apps`):**
-              - Declared `MusicHapticsSupported = true` in `Info.plist` so **iD Music** appears officially next to Apple Music.
-              - Automatically resolves & publishes real track **ISRCs** (`MPNowPlayingInfoPropertyInternationalStandardRecordingCode`) via Deezer API.
-              - Checks Apple's **`MAMusicHapticsManager`** dynamically at runtime: when Music Haptics is ON and Apple has a haptic track for the song's ISRC, our in-app engine automatically steps aside so **Apple's official engine runs cleanly both inside AND outside the app + Lock Screen** (zero double vibration!). When unavailable or OFF, our Dual-Band `CHHapticEngine` automatically takes over inside the app.
-            - **AirPods & Bluetooth Tight Sync (`outputLatency` Compensation):** Dynamically measures `AVAudioSession.outputLatency` (updating automatically on route changes) and delays in-app Taptic Engine pulses to match exact Bluetooth audio arrival at your ears.
-            - **Zero-Lag Native Architecture:**
-              - Moved 25 Hz `AVPlayer` time observer and all `CHHapticEngine` XPC calls off the iOS main UI thread onto a dedicated serial `_hapticsQueue`.
-              - Throttled `onDownloadProgress` natively inside `IDStorageModule.m` (`>= 0.30s` or `>= 3%` jump) to prevent bridge flooding.
-            - **New Red `iD` Music Icon** (frosted crimson `iD` + bold crisp white music note emblem).
-            - **All OTAs Baked In Through `OTA #30` (`v2.4.5` + Apple Haptics badge):**
-              - Kugou Synced LRC + LRCLIB + `api.lyrics.ovh` multi-source lyrics + automatic `600×600` cover artwork for imported Files tracks.
-              - Flex non-overlapping mini-player above tab bar, `React.memo`, throttled playback/download events, removed heavy translucent shadows & `textShadowRadius` blur.
-              - Embedded OTA version bumped to `30`.
-          files: iD-Music-OTA-v2.5.0-unsigned.ipa
+            ### What's New in v2.5.1 (All-in-One Release)
+            - **Precision Lyric Sync & AirPods Ear-Sync (`outputLatency`):**
+              - `IDAudioModule.m` now emits `AVAudioSession.outputLatency` and tightens playback telemetry to **`~15 Hz` (`0.065s`)** off the main thread.
+              - `NowPlayingModal` subtracts active AirPods/Bluetooth `outputLatency` so lyrics land right when the voice hits your ears, driven by a **`50ms` (`20 Hz`) bounded clock** (`<= 0.45s` drift cap).
+              - **Enhanced LRC (`<mm:ss.xx>word`)** word-by-word timestamp support + smooth Apple Music Sing–style luminous word ramp.
+            - **Local File Seek & Stall Fix (`IDAudioModule.m`):**
+              - Replaced `kCMTimeZero` tolerance in `seekInternal:` with `0.5s` tolerance so fragmented M4A / VBR MP3 local files never stall after tapping a lyric line or dragging the scrub bar.
+              - Resumes `playImmediatelyAtRate:` cleanly in the seek completion handler and emits updated `CMTime` immediately.
+              - Reports **real `AVPlayer.timeControlStatus`** instead of manual `_isPlaying` and observes `AVPlayerItemFailedToPlayToEndTimeNotification`.
+            - **Includes Everything from `v2.5.0` & `OTA #30–#36`:**
+              - Official iOS 18+ **Music Haptics** (`MusicHapticsSupported = true`, Deezer ISRC, smart `MAMusicHapticsManager` handoff), AirPods haptics latency compensation, zero-lag `_hapticsQueue`, native download throttling, red frosted-glass `iD` icon, bilingual + Arabic→English cross-script lyrics matcher (cache `v5`), ironclad end-of-track guard, YouTube `50ms` smooth sync with buffering freeze & `−/+ 0.5s` adjuster.
+              - Embedded OTA version bumped to `36`.
+          files: iD-Music-OTA-v2.5.1-unsigned.ipa
           draft: false
           prerelease: false

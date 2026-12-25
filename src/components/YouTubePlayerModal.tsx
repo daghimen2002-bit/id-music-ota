@@ -151,13 +151,13 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     };
   }, [track?.id, track?.youtubeVideoId, customLyrics]);
 
-  // Smooth 100ms interpolation ONLY when YouTube is actively playing (never while buffering/paused/stalled!).
+  // Smooth 50ms (20 Hz) interpolation ONLY when YouTube is actively playing (never while buffering/paused/stalled!).
   useEffect(() => {
     if (!expanded || !isYTAdvancing || syncedLines.length === 0) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
-      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.6)));
-    }, 100);
+      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.45)));
+    }, 50);
     return () => clearInterval(iv);
   }, [expanded, isYTAdvancing, syncedLines.length]);
 
@@ -402,6 +402,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                           isRTL={rtlLine}
                           fontSize={23}
                           lineHeight={35}
+                          words={line.words}
                         />
                       ) : (
                         <Text

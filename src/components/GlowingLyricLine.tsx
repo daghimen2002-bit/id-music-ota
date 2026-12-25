@@ -1,5 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text } from 'react-native';
+import type { LyricWord } from '../services/lyrics';
 
 interface Props {
   text: string;
@@ -9,11 +10,13 @@ interface Props {
   isRTL: boolean;
   fontSize?: number;
   lineHeight?: number;
+  words?: LyricWord[];
 }
 
 /**
- * Word-by-word glowing white lyric line (Apple Music Sing style).
- * Zero underline progress bar — each word smoothly lights up bright white as it is sung!
+ * Apple Music Sing–style word-by-word glowing lyric line.
+ * Uses exact Enhanced LRC (<mm:ss.xx>) word timestamps when provided;
+ * otherwise computes smooth character-weighted progression across the line span.
  * Splits strictly on whitespace so Arabic cursive shaping inside every word stays 100% intact.
  */
 export const GlowingLyricLine: React.FC<Props> = React.memo(({
@@ -24,19 +27,24 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
   isRTL,
   fontSize = 26,
   lineHeight = 39,
+  words: timedWords,
 }) => {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return null;
+  const hasExact = Array.isArray(timedWords) && timedWords.length >= 2;
+  const wordTexts = hasExact
+    ? timedWords!.map((w) => w.text)
+    : text.trim().split(/\s+/).filter(Boolean);
+  if (wordTexts.length === 0) return null;
 
-  // Weight each word slightly by length so longer Arabic/English words stay lit naturally
-  const weights = words.map((w) => Math.max(2, Math.min(12, w.length + 1)));
+  // Weight each word smoothly by visible length + slight pause factor for punctuation/long vowels
+  const weights = wordTexts.map((w) => {
+    const base = Math.max(2, Math.min(13, w.length + 1));
+    const punctPause = /[،,.!?؛؟]$/.test(w) ? 1.8 : 0;
+    return base + punctPause;
+  });
   const totalWeight = weights.reduce((a, b) => a + b, 0);
-  // Cap line singing span so long instrumental pauses never stretch a short line slowly!
   const rawSpan = Math.max(0.45, (endSec - startSec) * 0.90);
-  const naturalMaxSpan = Math.max(1.5, words.length * 0.90);
+  const naturalMaxSpan = Math.max(1.5, wordTexts.length * 0.95);
   const span = Math.min(rawSpan, naturalMaxSpan);
-  const elapsed = Math.max(0, currentTime - startSec);
-  const lineFinished = elapsed >= span + 0.25;
 
   let acc = 0;
   return (
@@ -50,25 +58,41 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
           writingDirection: isRTL ? 'rtl' : 'ltr',
         },
       ]}>
-      {words.map((word, idx) => {
-        const wStart = (acc / totalWeight) * span;
-        acc += weights[idx];
-        const wEnd = (acc / totalWeight) * span;
-        const isCurrentWord = !lineFinished && elapsed >= wStart && elapsed < wEnd;
-        const isSung = lineFinished || elapsed >= wEnd;
+      {wordTexts.map((word, idx) => {
+        let wStart: number;
+        let wEnd: number;
+        if (hasExact) {
+          wStart = timedWords![idx].timeSec;
+          wEnd = idx + 1 < timedWords!.length
+            ? Math.max(wStart + 0.08, timedWords![idx + 1].timeSec)
+            : Math.max(wStart + 0.35, endSec);
+        } else {
+          wStart = startSec + (acc / totalWeight) * span;
+          acc += weights[idx];
+          wEnd = startSec + (acc / totalWeight) * span;
+        }
+
+        const wordDur = Math.max(0.08, wEnd - wStart);
+        let styleObj: any;
+        if (currentTime >= wEnd) {
+          // Smoothly settled after spoken (slightly brighter than upcoming, like Apple Music Sing)
+          styleObj = styles.wordSung;
+        } else if (currentTime >= wStart) {
+          const p = Math.min(1, Math.max(0, (currentTime - wStart) / wordDur));
+          // Crisp luminous white ramp on the active spoken word without heavy blur cost
+          const alpha = 0.72 + 0.28 * Math.sin(p * Math.PI * 0.5);
+          styleObj = [
+            styles.wordCurrent,
+            { color: `rgba(255,255,255,${alpha.toFixed(3)})` },
+          ];
+        } else {
+          styleObj = styles.wordUpcoming;
+        }
 
         return (
-          <Text
-            key={`${idx}-${word}`}
-            style={
-              isCurrentWord
-                ? styles.wordCurrent
-                : isSung
-                ? styles.wordSung
-                : styles.wordUpcoming
-            }>
+          <Text key={`${idx}-${word}`} style={styleObj}>
             {word}
-            {idx < words.length - 1 ? ' ' : ''}
+            {idx < wordTexts.length - 1 ? ' ' : ''}
           </Text>
         );
       })}
@@ -84,16 +108,16 @@ const styles = StyleSheet.create({
   wordCurrent: {
     color: '#FFFFFF',
     fontWeight: '900',
-    textShadowColor: 'rgba(255, 255, 255, 0.85)',
+    textShadowColor: 'rgba(255, 255, 255, 0.88)',
     textShadowOffset: { width: 0, height: 0 },
     textShadowRadius: 8,
   },
   wordSung: {
-    color: 'rgba(255, 255, 255, 0.50)',
+    color: 'rgba(255, 255, 255, 0.54)',
     fontWeight: '700',
   },
   wordUpcoming: {
-    color: 'rgba(255, 255, 255, 0.26)',
+    color: 'rgba(255, 255, 255, 0.25)',
     fontWeight: '700',
   },
 });

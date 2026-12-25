@@ -35,6 +35,7 @@ interface Props {
   hapticsEnabled: boolean;
   supportsHaptics: boolean;
   hapticsState?: 'idle' | 'analyzing' | 'synced' | 'apple';
+  outputLatency?: number;
   lyrics: string;
   accent: string;
   isRTL: boolean;
@@ -76,6 +77,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   hapticsEnabled,
   supportsHaptics,
   hapticsState = 'idle',
+  outputLatency = 0,
   lyrics,
   accent,
   isRTL,
@@ -165,13 +167,13 @@ export const NowPlayingModal: React.FC<Props> = ({
     if (!visible || !isPlaying || isBuffering || panel !== 'lyrics' || syncedLines.length === 0) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
-      // Never extrapolate more than 0.7s past the last real native playback tick!
-      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.7)) * playbackSpeed);
-    }, 120);
+      // Never extrapolate more than 0.45s past the last real native playback tick!
+      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.45)) * playbackSpeed);
+    }, 50);
     return () => clearInterval(iv);
   }, [visible, isPlaying, isBuffering, panel, playbackSpeed, syncedLines.length]);
 
-  const effectiveLyricTime = Math.max(0, smoothTime + lyricOffsetSec);
+  const effectiveLyricTime = Math.max(0, smoothTime - outputLatency + lyricOffsetSec);
   const activeIdx = useMemo(
     () => findActiveLyricIndex(syncedLines, effectiveLyricTime),
     [syncedLines, effectiveLyricTime],
@@ -408,7 +410,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                           };
                         }}
                         onPress={() => {
-                          const targetSec = Math.max(0, line.timeSec - lyricOffsetSec);
+                          const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
                           userScrolling.current = false;
                           lastScrolledIdx.current = -1;
                           anchorRef.current = { base: targetSec, at: Date.now() };
@@ -425,6 +427,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                             isRTL={rtlLine}
                             fontSize={26}
                             lineHeight={39}
+                            words={line.words}
                           />
                         ) : (
                           <Text
