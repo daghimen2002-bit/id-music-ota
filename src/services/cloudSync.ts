@@ -76,13 +76,53 @@ async function refreshSession(session: CloudSession): Promise<CloudSession | nul
   }
 }
 
+const SYNC_OFFLINE_ID = '__idmusic_sync_offline_v1__';
+const SYNC_FOLDERS_ID = '__idmusic_sync_folders_v1__';
+
+export function isInternalSyncPlaylist(id?: string): boolean {
+  return id === SYNC_OFFLINE_ID || id === SYNC_FOLDERS_ID;
+}
+
 export async function pushLibraryToCloud(
   session: CloudSession,
   state: PersistedState,
 ): Promise<{ session: CloudSession; updatedAt: string } | null> {
+  const cloudOffline = (state.offlineTracks || [])
+    .filter((t) => {
+      const u = (t.downloadURL || t.streamURL || '').trim();
+      return /^https?:\/\//i.test(u);
+    })
+    .slice(0, 120)
+    .map((t) => {
+      const { localPath: _lp, localFileName: _lf, ...rest } = t;
+      return rest;
+    });
+
+  const userPlaylists = (state.playlists || [])
+    .filter((p) => !isInternalSyncPlaylist(p.id))
+    .slice(0, 48);
+
+  const playlistsWithSync = [
+    ...userPlaylists,
+    {
+      id: SYNC_OFFLINE_ID,
+      name: '__sync_offline__',
+      description: '',
+      tracks: cloudOffline,
+    },
+    {
+      id: SYNC_FOLDERS_ID,
+      name: '__sync_folders__',
+      description: JSON.stringify((state.fileFolders || []).slice(0, 40)),
+      tracks: [],
+    },
+  ];
+
   const payload = {
     favorites: state.favorites.slice(0, 300),
-    playlists: state.playlists.slice(0, 50),
+    playlists: playlistsWithSync,
+    fileFolders: (state.fileFolders || []).slice(0, 40),
+    offlineTracks: cloudOffline,
     recentlyPlayed: state.recentlyPlayed.slice(0, 100),
     recentSearches: state.recentSearches.slice(0, 30),
     customLyrics: state.customLyrics,
@@ -140,5 +180,35 @@ export async function pullLibraryFromCloud(
   }
   if (!res.ok) return null;
   const json = await res.json();
-  return { session: cur, state: json.state || null };
+  const raw = json.state || null;
+  if (!raw) return { session: cur, state: null };
+
+  const rawPlaylists: any[] = Array.isArray(raw.playlists) ? raw.playlists : [];
+  const offEntry = rawPlaylists.find((p) => p?.id === SYNC_OFFLINE_ID);
+  const fldEntry = rawPlaylists.find((p) => p?.id === SYNC_FOLDERS_ID);
+  const cleanPlaylists = rawPlaylists.filter((p) => !isInternalSyncPlaylist(p?.id));
+
+  let syncedFolders = Array.isArray(raw.fileFolders) ? raw.fileFolders : [];
+  if (syncedFolders.length === 0 && typeof fldEntry?.description === 'string' && fldEntry.description) {
+    try {
+      const parsed = JSON.parse(fldEntry.description);
+      if (Array.isArray(parsed)) syncedFolders = parsed;
+    } catch {}
+  }
+
+  const syncedOffline = Array.isArray(raw.offlineTracks) && raw.offlineTracks.length > 0
+    ? raw.offlineTracks
+    : Array.isArray(offEntry?.tracks)
+    ? offEntry.tracks
+    : [];
+
+  return {
+    session: cur,
+    state: {
+      ...raw,
+      playlists: cleanPlaylists,
+      fileFolders: syncedFolders,
+      offlineTracks: syncedOffline,
+    },
+  };
 }

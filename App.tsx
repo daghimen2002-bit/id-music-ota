@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Clipboard,
   Modal,
   Platform,
@@ -190,6 +191,9 @@ export default function App() {
 
   const cloudSessionRef = useRef<CloudSession | null>(null);
   useEffect(() => { cloudSessionRef.current = cloudSession; }, [cloudSession]);
+  const silentDlIdsRef = useRef<Set<string>>(new Set());
+  const attemptedAutoDlRef = useRef<Set<string>>(new Set());
+  const lastCloudPullRef = useRef<number>(0);
 
   const persist = useCallback((updater: (prev: PersistedState) => PersistedState) => {
     setState((prev) => {
@@ -206,6 +210,132 @@ export default function App() {
       }
       return next;
     });
+  }, []);
+
+  const guessExtFromURL = (u: string): string => {
+    const clean = (u || '').split('?')[0].split('#')[0];
+    const m = /\.(mp3|m4a|aac|wav|flac|ogg|opus|mp4|mov|webm)$/i.exec(clean);
+    return m ? m[1].toLowerCase() : 'mp3';
+  };
+
+  const reconcileAndSyncCloud = useCallback(async (ses: CloudSession, pushAfter = true): Promise<{ session: CloudSession; queuedCount: number } | null> => {
+    lastCloudPullRef.current = Date.now();
+    const pulled = await pullLibraryFromCloud(ses);
+    if (!pulled) return null;
+    let activeSes = pulled.session || ses;
+    setCloudSession(activeSes);
+
+    let queuedTracks: Track[] = [];
+    let mergedSnapshot: PersistedState | null = null;
+
+    if (pulled.state) {
+      const remote = pulled.state;
+      const dupKey = (t: Track) => `${cleanTrackTitle(t.title).toLowerCase()}::${(t.artist || '').toLowerCase()}`;
+
+      setState((prev) => {
+        // Merge file folders by id
+        const fMap = new Map<string, { id: string; name: string }>();
+        for (const f of [...(prev.fileFolders || []), ...(remote.fileFolders || [])]) {
+          if (f?.id && f?.name && !fMap.has(f.id)) fMap.set(f.id, f);
+        }
+        const mergedFolders = Array.from(fMap.values());
+
+        // Merge playlists by id
+        const pMap = new Map<string, Playlist>();
+        for (const p of [...(prev.playlists || []), ...(remote.playlists || [])]) {
+          if (p?.id && !pMap.has(p.id)) pMap.set(p.id, p);
+        }
+        const mergedPlaylists = Array.from(pMap.values());
+
+        // Merge favorites by id
+        const favMap = new Map<string, Track>();
+        for (const t of [...(prev.favorites || []), ...(remote.favorites || [])]) {
+          if (t?.id && !favMap.has(t.id)) favMap.set(t.id, t);
+        }
+        const mergedFavs = Array.from(favMap.values());
+
+        // Merge offlineTracks: keep local copies intact; queue missing remote tracks with valid http(s) URL
+        const localTracks = prev.offlineTracks || [];
+        const localIds = new Set(localTracks.map((x) => x.id));
+        const localKeys = new Set(localTracks.filter((x) => Boolean(x.localPath)).map(dupKey));
+        const remoteToAdd: Track[] = [];
+        for (const rt of remote.offlineTracks || []) {
+          const dlUrl = (rt.downloadURL || rt.streamURL || '').trim();
+          if (!/^https?:\/\//i.test(dlUrl)) continue;
+          if (localIds.has(rt.id)) {
+            const existing = localTracks.find((x) => x.id === rt.id);
+            if (existing && !existing.localPath && !attemptedAutoDlRef.current.has(rt.id)) {
+              queuedTracks.push(existing);
+            }
+            continue;
+          }
+          if (localKeys.has(dupKey(rt))) continue;
+          const entry: Track = {
+            ...rt,
+            localPath: undefined,
+            localFileName: undefined,
+            addedAt: rt.addedAt || Date.now(),
+          };
+          remoteToAdd.push(entry);
+          if (!attemptedAutoDlRef.current.has(entry.id)) {
+            queuedTracks.push(entry);
+          }
+        }
+
+        const mergedOffline = [...remoteToAdd, ...localTracks];
+        const merged: PersistedState = {
+          ...prev,
+          favorites: mergedFavs,
+          playlists: mergedPlaylists,
+          fileFolders: mergedFolders,
+          offlineTracks: mergedOffline,
+          recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
+          recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
+          customLyrics: { ...(remote.customLyrics || {}), ...prev.customLyrics },
+        };
+        mergedSnapshot = merged;
+        NativeStorage.setItem(STORE_KEY, JSON.stringify(merged));
+        return merged;
+      });
+    }
+
+    // Automatically download synced tracks missing locally (silent errors for expired 3rd-party links)
+    let queuedCount = 0;
+    for (const tr of queuedTracks.slice(0, 15)) {
+      const rawUrl = (tr.downloadURL || tr.streamURL || '').trim();
+      if (!/^https?:\/\//i.test(rawUrl)) continue;
+      if (attemptedAutoDlRef.current.has(tr.id)) continue;
+      attemptedAutoDlRef.current.add(tr.id);
+      silentDlIdsRef.current.add(tr.id);
+      queuedCount += 1;
+      const safeUrl = rawUrl.includes(' ') ? encodeURI(rawUrl) : rawUrl;
+      const ext = guessExtFromURL(safeUrl);
+      pendingDlMetaRef.current[tr.id] = tr;
+      dlSpeedRef.current[tr.id] = { startAt: Date.now(), totalBytes: 0, lastAt: Date.now(), lastPct: 0.02, emaBps: 0 };
+      setDlProgress((prev) => ({ ...prev, [tr.id]: 0.02 }));
+      setActiveDownloadsMeta((prev) => ({
+        ...prev,
+        [tr.id]: {
+          id: tr.id,
+          title: cleanTrackTitle(tr.title),
+          ext,
+          quality: stateRef.current.language === 'ar' ? 'مزامنة تلقائية' : 'Cloud Sync',
+          thumbnail: tr.artworkURL,
+        },
+      }));
+      NativeStorage.downloadTrack(tr.id, safeUrl, ext);
+    }
+
+    if (pushAfter) {
+      const toPush = mergedSnapshot || stateRef.current;
+      const pushed = await pushLibraryToCloud(activeSes, toPush);
+      if (pushed) {
+        activeSes = pushed.session;
+        setCloudSession(activeSes);
+      }
+    }
+
+    return { session: activeSes, queuedCount };
   }, []);
 
   const resolveTrack = useCallback((t: Track): Track => {
@@ -340,26 +470,22 @@ export default function App() {
       const ses = await loadCloudSession();
       if (ses) {
         setCloudSession(ses);
-        const pulled = await pullLibraryFromCloud(ses);
-        if (pulled?.session) setCloudSession(pulled.session);
-        if (pulled?.state) {
-          const remote = pulled.state;
-          setState((prev) => {
-            const merged: PersistedState = {
-              ...prev,
-              favorites: remote.favorites && remote.favorites.length > 0 ? remote.favorites : prev.favorites,
-              playlists: remote.playlists && remote.playlists.length > 0 ? remote.playlists : prev.playlists,
-              recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
-              recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
-              customLyrics: { ...(remote.customLyrics || {}), ...prev.customLyrics },
-            };
-            NativeStorage.setItem(STORE_KEY, JSON.stringify(merged));
-            return merged;
-          });
-        }
+        await reconcileAndSyncCloud(ses, true);
       }
     })();
-  }, []);
+  }, [reconcileAndSyncCloud]);
+
+  // Auto-pull & download newly added tracks from other devices when app comes to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') return;
+      const ses = cloudSessionRef.current;
+      if (!ses) return;
+      if (Date.now() - lastCloudPullRef.current < 20000) return;
+      reconcileAndSyncCloud(ses, false);
+    });
+    return () => sub.remove();
+  }, [reconcileAndSyncCloud]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -439,6 +565,7 @@ export default function App() {
           }
         }),
         DownloadEvents.addListener('onDownloadComplete', async (ev: any) => {
+          silentDlIdsRef.current.delete(ev?.id);
           delete dlSpeedRef.current[ev.id];
           setDlProgress((prev) => {
             const copy = { ...prev };
@@ -467,6 +594,8 @@ export default function App() {
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
         DownloadEvents.addListener('onDownloadError', (ev: any) => {
+          const isSilent = silentDlIdsRef.current.has(ev?.id);
+          silentDlIdsRef.current.delete(ev?.id);
           delete dlSpeedRef.current[ev.id];
           setDlProgress((prev) => {
             const copy = { ...prev };
@@ -479,7 +608,7 @@ export default function App() {
             return copy;
           });
           delete pendingDlMetaRef.current[ev.id];
-          if (ev?.error) {
+          if (ev?.error && !isSilent) {
             const ar = stateRef.current.language === 'ar';
             Alert.alert('iD Music', ar ? `تعذّر التنزيل: ${ev.error}` : `Download failed: ${ev.error}`);
           }
@@ -1533,11 +1662,19 @@ export default function App() {
                       onPress={async () => {
                         setCloudBusy(true);
                         setCloudMsg(null);
-                        const res = await pushLibraryToCloud(cloudSession, stateRef.current);
+                        const res = await reconcileAndSyncCloud(cloudSession, true);
                         setCloudBusy(false);
                         if (res) {
                           setCloudSession(res.session);
-                          setCloudMsg(isRTL ? 'تمت المزامنة السحابية بنجاح ✓' : 'Synced to cloud ✓');
+                          setCloudMsg(
+                            res.queuedCount > 0
+                              ? isRTL
+                                ? `تمت المزامنة — جاري تنزيل ${res.queuedCount} أغنية محلياً تلقائياً ✓`
+                                : `Synced — auto-downloading ${res.queuedCount} track(s) locally ✓`
+                              : isRTL
+                              ? 'تمت المزامنة السحابية بنجاح ✓'
+                              : 'Synced with cloud ✓',
+                          );
                         } else {
                           setCloudMsg(isRTL ? 'فشلت المزامنة — أعد المحاولة.' : 'Sync failed — retry.');
                         }
@@ -1551,17 +1688,17 @@ export default function App() {
                         setCloudSession(null);
                         setCloudMsg(null);
                       }}
-                      style={[styles.playAllBtn, { backgroundColor: '#2A2A34' }]}>
-                      <Text style={{ color: '#FF453A', fontWeight: '700' }}>{isRTL ? 'خروج' : 'Sign Out'}</Text>
+                      style={[styles.playAllBtn, { backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                      <Text style={{ color: '#FF5C67', fontWeight: '700' }}>{isRTL ? 'خروج' : 'Sign Out'}</Text>
                     </TouchableOpacity>
                   </View>
                 </>
               ) : (
                 <>
-                  <Text style={{ color: '#AAA', fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
+                  <Text style={{ color: 'rgba(255,255,255,0.68)', fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
                     {isRTL
-                      ? 'سجّل دخولك بحساب Google لحفظ سجل الاستماع والمفضلة والقوائم ومزامنتها بين الآيفون والآيباد.'
-                      : 'Sign in with Google to save and sync your listening history, favorites, and playlists across iPhone & iPad.'}
+                      ? 'سجّل دخولك بحساب Google لمزامنة التنزيلات والمجلدات والمفضلة والقوائم تلقائياً بين الآيفون والآيباد.'
+                      : 'Sign in with Google to automatically sync downloads, folders, favorites, and playlists across iPhone & iPad.'}
                   </Text>
                   <TouchableOpacity
                     onPress={() => NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`)}
@@ -1578,7 +1715,7 @@ export default function App() {
                       placeholderTextColor="#666"
                       keyboardType="number-pad"
                       maxLength={6}
-                      style={[styles.input, { flex: 1, backgroundColor: '#24242C', color: '#FFF', textAlign: 'center', letterSpacing: 4, fontWeight: '700' }]}
+                      style={[styles.input, { flex: 1, backgroundColor: 'rgba(255,255,255,0.09)', color: '#FFF', textAlign: 'center', letterSpacing: 4, fontWeight: '700' }]}
                     />
                     <TouchableOpacity
                       disabled={cloudBusy || pairingCode.replace(/\D/g, '').length !== 6}
@@ -1589,20 +1726,16 @@ export default function App() {
                           const ses = await exchangePairingCode(pairingCode);
                           setCloudSession(ses);
                           setPairingCode('');
-                          const pulled = await pullLibraryFromCloud(ses);
-                          if (pulled?.state) {
-                            const remote = pulled.state;
-                            persist((prev) => ({
-                              ...prev,
-                              favorites: remote.favorites && remote.favorites.length > 0 ? remote.favorites : prev.favorites,
-                              playlists: remote.playlists && remote.playlists.length > 0 ? remote.playlists : prev.playlists,
-                              recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
-                              recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
-                            }));
-                          } else {
-                            await pushLibraryToCloud(ses, stateRef.current);
-                          }
-                          setCloudMsg(isRTL ? 'تم ربط حساب Google ومزامنة مكتبتك ✓' : 'Google account linked & synced ✓');
+                          const synced = await reconcileAndSyncCloud(ses, true);
+                          setCloudMsg(
+                            synced && synced.queuedCount > 0
+                              ? isRTL
+                                ? `تم الربط — جاري تنزيل ${synced.queuedCount} أغنية محلياً تلقائياً ✓`
+                                : `Linked — auto-downloading ${synced.queuedCount} track(s) locally ✓`
+                              : isRTL
+                              ? 'تم ربط حساب Google ومزامنة مكتبتك ✓'
+                              : 'Google account linked & synced ✓',
+                          );
                         } catch (e: any) {
                           setCloudMsg(e?.message || 'Error');
                         }
