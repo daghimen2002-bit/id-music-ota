@@ -76,16 +76,38 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [ytError, setYtError] = useState<number | null>(null);
   const [command, setCommand] = useState('');
 
-  // Synced LRCLIB lyrics underneath the official YouTube IFrame Player!
+  // Synced LRCLIB / Kugou lyrics underneath the official YouTube IFrame Player!
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
+  const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
 
   const cmdSeqRef = useRef(0);
   const scrollRef = useRef<ScrollView>(null);
   const lineLayouts = useRef<Record<number, { y: number; h: number }>>({});
   const scrollViewH = useRef(260);
   const lastScrolledIdx = useRef(-1);
+  const seekGuardRef = useRef<{ target: number; until: number }>({ target: 0, until: 0 });
+  const userScrolling = useRef(false);
+  const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleUserScrollStart = () => {
+    userScrolling.current = true;
+    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+  };
+
+  const handleUserScrollEnd = () => {
+    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+    resumeScrollTimer.current = setTimeout(() => {
+      userScrolling.current = false;
+    }, 3500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+    };
+  }, []);
 
   const sendCmd = (cmd: string) => {
     cmdSeqRef.current += 1;
@@ -98,6 +120,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     setDuration(track.duration || 0);
     setIsYTPlaying(true);
     setYtError(null);
+    setLyricOffsetSec(0);
     lineLayouts.current = {};
     lastScrolledIdx.current = -1;
 
@@ -119,13 +142,14 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     };
   }, [track?.id, track?.youtubeVideoId, customLyrics]);
 
+  const effectiveLyricTime = Math.max(0, currentTime + lyricOffsetSec);
   const activeIdx = useMemo(
-    () => findActiveLyricIndex(syncedLines, currentTime),
-    [syncedLines, currentTime],
+    () => findActiveLyricIndex(syncedLines, effectiveLyricTime),
+    [syncedLines, effectiveLyricTime],
   );
 
   useEffect(() => {
-    if (!expanded || activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
+    if (!expanded || userScrolling.current || activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
     const layout = lineLayouts.current[activeIdx];
     if (!layout || !scrollRef.current) return;
     lastScrolledIdx.current = activeIdx;
@@ -187,7 +211,17 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               const ev = e?.nativeEvent;
               if (!ev) return;
               if (ev.type === 'progress') {
-                if (typeof ev.currentTime === 'number') setCurrentTime(ev.currentTime);
+                if (typeof ev.currentTime === 'number') {
+                  const guard = seekGuardRef.current;
+                  if (Date.now() < guard.until) {
+                    if (Math.abs(ev.currentTime - guard.target) <= 2.5) {
+                      guard.until = 0;
+                      setCurrentTime(ev.currentTime);
+                    }
+                  } else {
+                    setCurrentTime(ev.currentTime);
+                  }
+                }
                 if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
               } else if (ev.type === 'state') {
                 if (ev.state === 'playing' || ev.state === 'buffering') setIsYTPlaying(true);
@@ -251,19 +285,48 @@ export const YouTubePlayerModal: React.FC<Props> = ({
 
           {/* Synced Glowing White Lyrics Underneath! */}
           <View style={styles.lyricsWrap}>
-            <Text style={[styles.lyricsHead, { textAlign: isRTL ? 'right' : 'left' }]}>
-              {syncedLines.length > 0
-                ? isRTL ? '● كلمات متزامنة' : '● Synced Lyrics'
-                : loadingLyrics
-                ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
-                : isRTL ? 'الكلمات' : 'Lyrics'}
-            </Text>
+            <View style={[styles.lyricsHeadRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <Text style={[styles.lyricsHead, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {syncedLines.length > 0
+                  ? isRTL ? '● كلمات متزامنة' : '● Synced Lyrics'
+                  : loadingLyrics
+                  ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
+                  : isRTL ? 'الكلمات' : 'Lyrics'}
+              </Text>
+              {syncedLines.length > 0 && (
+                <View style={styles.syncCtrlRow}>
+                  <TouchableOpacity
+                    onPress={() => setLyricOffsetSec((v) => Math.max(-10, Number((v - 0.5).toFixed(1))))}
+                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                    style={styles.syncStepBtn}>
+                    <Text style={styles.syncStepTxt}>−</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setLyricOffsetSec(0)}
+                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+                    <Text style={styles.syncValTxt}>
+                      {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setLyricOffsetSec((v) => Math.min(10, Number((v + 0.5).toFixed(1))))}
+                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                    style={styles.syncStepBtn}>
+                    <Text style={styles.syncStepTxt}>+</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
             {loadingLyrics && syncedLines.length === 0 && !plainLyrics ? (
               <ActivityIndicator color="#FFF" style={{ marginTop: 24 }} />
             ) : syncedLines.length > 0 ? (
               <ScrollView
                 ref={scrollRef}
+                keyboardShouldPersistTaps="handled"
                 onLayout={(e) => { scrollViewH.current = e.nativeEvent.layout.height; }}
+                onScrollBeginDrag={handleUserScrollStart}
+                onScrollEndDrag={handleUserScrollEnd}
+                onMomentumScrollEnd={handleUserScrollEnd}
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={{ paddingVertical: 14, paddingBottom: 100, gap: 14 }}>
                 {syncedLines.map((line, i) => {
@@ -273,16 +336,24 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                   return (
                     <TouchableOpacity
                       key={`${i}-${line.timeSec}`}
+                      hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
                       onLayout={(e) => {
                         lineLayouts.current[i] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height };
                       }}
-                      onPress={() => sendCmd(`seek:${line.timeSec.toFixed(1)}`)}>
+                      onPress={() => {
+                        const targetSec = Math.max(0, line.timeSec - lyricOffsetSec);
+                        userScrolling.current = false;
+                        lastScrolledIdx.current = -1;
+                        seekGuardRef.current = { target: targetSec, until: Date.now() + 1200 };
+                        setCurrentTime(targetSec);
+                        sendCmd(`seek:${targetSec.toFixed(1)}`);
+                      }}>
                       {isActive ? (
                         <GlowingLyricLine
                           text={line.text}
                           startSec={line.timeSec}
                           endSec={syncedLines[i + 1]?.timeSec ?? (duration || track.duration || line.timeSec + 4)}
-                          currentTime={currentTime}
+                          currentTime={effectiveLyricTime}
                           isRTL={rtlLine}
                           fontSize={23}
                           lineHeight={35}
@@ -309,7 +380,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               </ScrollView>
             ) : (
               <Text style={styles.noLyrics}>
-                {isRTL ? 'لا تتوفر كلمات تلقائية لهذا المقطع.' : 'No auto lyrics found for this video.'}
+                {isRTL ? 'لا تتوفر كلمات مطابقة لهذه الأغنية.' : 'No matching lyrics found for this track.'}
               </Text>
             )}
           </View>
@@ -403,7 +474,27 @@ const styles = StyleSheet.create({
   errCard: { marginHorizontal: 18, marginBottom: 8, padding: 12, backgroundColor: '#261416', borderRadius: 12, alignItems: 'center', gap: 8 },
   errTxt: { color: '#FF99A2', fontSize: 12.5, textAlign: 'center' },
   lyricsWrap: { flex: 1, paddingHorizontal: 18, paddingTop: 6 },
-  lyricsHead: { color: 'rgba(255,255,255,0.72)', fontSize: 12.5, fontWeight: '700', marginBottom: 6 },
+  lyricsHeadRow: { alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 8 },
+  lyricsHead: { color: 'rgba(255,255,255,0.72)', fontSize: 12.5, fontWeight: '700' },
+  syncCtrlRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 16,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    gap: 2,
+  },
+  syncStepBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+  },
+  syncStepTxt: { color: '#FFF', fontSize: 15, fontWeight: '800', lineHeight: 17 },
+  syncValTxt: { color: '#FFFFFFEE', fontSize: 11, fontWeight: '700', minWidth: 34, textAlign: 'center', fontVariant: ['tabular-nums'] },
   lyricLine: { fontWeight: '800', lineHeight: 33 },
   lyricNear: { color: 'rgba(255,255,255,0.45)', fontSize: 19 },
   lyricDim: { color: 'rgba(255,255,255,0.24)', fontSize: 18 },

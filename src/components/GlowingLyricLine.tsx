@@ -35,7 +35,7 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
   const rawSpan = Math.max(0.45, (endSec - startSec) * 0.90);
   const naturalMaxSpan = Math.max(1.2, words.length * 0.72);
   const span = Math.min(rawSpan, naturalMaxSpan);
-  const elapsed = Math.max(0, currentTime + 0.06 - startSec);
+  const elapsed = Math.max(0, currentTime - startSec);
   const lineFinished = elapsed >= span + 0.25;
 
   let acc = 0;

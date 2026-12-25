@@ -107,6 +107,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
   const [lyricsSource, setLyricsSource] = useState<'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'none'>('none');
+  const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
 
   const scrollRef = useRef<ScrollView>(null);
   const lineLayouts = useRef<Record<number, { y: number; h: number }>>({});
@@ -120,6 +121,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     if (!track) return;
     setPanel('lyrics');
     setEditingLyrics(false);
+    setLyricOffsetSec(0);
     lineLayouts.current = {};
     lastScrolledIdx.current = -1;
   }, [track?.id]);
@@ -168,9 +170,10 @@ export const NowPlayingModal: React.FC<Props> = ({
     return () => clearInterval(iv);
   }, [visible, isPlaying, isBuffering, panel, playbackSpeed, syncedLines.length]);
 
+  const effectiveLyricTime = Math.max(0, smoothTime + lyricOffsetSec);
   const activeIdx = useMemo(
-    () => findActiveLyricIndex(syncedLines, smoothTime),
-    [syncedLines, smoothTime],
+    () => findActiveLyricIndex(syncedLines, effectiveLyricTime),
+    [syncedLines, effectiveLyricTime],
   );
 
   // Smoothly auto-scroll to keep the active line centered!
@@ -292,12 +295,12 @@ export const NowPlayingModal: React.FC<Props> = ({
           {panel === 'lyrics' && (
             <View style={styles.midPanel}>
               <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
-                  <Text style={styles.syncBadge}>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+                  <Text numberOfLines={1} style={styles.syncBadge}>
                     {syncedLines.length > 0
                       ? isRTL
                         ? `كلمات متزامنة ● ${lyricsSource === 'kugou' ? '(Kugou)' : lyricsSource === 'lrclib' ? '(LRCLIB)' : ''}`.trim()
-                        : `● Synced Lyrics ${lyricsSource === 'kugou' ? '(Kugou)' : lyricsSource === 'lrclib' ? '(LRCLIB)' : ''}`.trim()
+                        : `● Synced ${lyricsSource === 'kugou' ? '(Kugou)' : lyricsSource === 'lrclib' ? '(LRCLIB)' : ''}`.trim()
                       : lyricsSource === 'custom'
                       ? isRTL ? 'كلمات محفوظة' : 'Saved Lyrics'
                       : lyricsSource === 'lyricsovh' && plainLyrics
@@ -309,14 +312,39 @@ export const NowPlayingModal: React.FC<Props> = ({
                       : s.lyrics}
                   </Text>
                 </View>
-                <TouchableOpacity
-                  onPress={() => {
-                    setDraft(lyrics || plainLyrics || '');
-                    setEditingLyrics(!editingLyrics);
-                  }}
-                  style={styles.pillBtn}>
-                  <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : s.editLyrics}</Text>
-                </TouchableOpacity>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+                  {syncedLines.length > 0 && !editingLyrics && (
+                    <View style={styles.syncCtrlRow}>
+                      <TouchableOpacity
+                        onPress={() => setLyricOffsetSec((v) => Math.max(-10, Number((v - 0.5).toFixed(1))))}
+                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                        style={styles.syncStepBtn}>
+                        <Text style={styles.syncStepTxt}>−</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setLyricOffsetSec(0)}
+                        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+                        <Text style={styles.syncValTxt}>
+                          {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setLyricOffsetSec((v) => Math.min(10, Number((v + 0.5).toFixed(1))))}
+                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                        style={styles.syncStepBtn}>
+                        <Text style={styles.syncStepTxt}>+</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                  <TouchableOpacity
+                    onPress={() => {
+                      setDraft(lyrics || plainLyrics || '');
+                      setEditingLyrics(!editingLyrics);
+                    }}
+                    style={styles.pillBtn}>
+                    <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : s.editLyrics}</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
 
               {editingLyrics ? (
@@ -353,6 +381,7 @@ export const NowPlayingModal: React.FC<Props> = ({
               ) : syncedLines.length > 0 ? (
                 <ScrollView
                   ref={scrollRef}
+                  keyboardShouldPersistTaps="handled"
                   onLayout={(e) => {
                     scrollViewH.current = e.nativeEvent.layout.height;
                   }}
@@ -370,6 +399,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                       <TouchableOpacity
                         key={`${i}-${line.timeSec}`}
                         activeOpacity={0.75}
+                        hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
                         onLayout={(e) => {
                           lineLayouts.current[i] = {
                             y: e.nativeEvent.layout.y,
@@ -377,8 +407,12 @@ export const NowPlayingModal: React.FC<Props> = ({
                           };
                         }}
                         onPress={() => {
+                          const targetSec = Math.max(0, line.timeSec - lyricOffsetSec);
                           userScrolling.current = false;
-                          onSeek(line.timeSec);
+                          lastScrolledIdx.current = -1;
+                          anchorRef.current = { base: targetSec, at: Date.now() };
+                          setSmoothTime(targetSec);
+                          onSeek(targetSec);
                         }}
                         style={styles.lyricRow}>
                         {isActive ? (
@@ -386,7 +420,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                             text={line.text}
                             startSec={line.timeSec}
                             endSec={syncedLines[i + 1]?.timeSec ?? total}
-                            currentTime={smoothTime}
+                            currentTime={effectiveLyricTime}
                             isRTL={rtlLine}
                             fontSize={26}
                             lineHeight={39}
@@ -619,6 +653,25 @@ const styles = StyleSheet.create({
   syncBadge: { color: 'rgba(255,255,255,0.78)', fontSize: 12.5, fontWeight: '700' },
   pillBtn: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
   pillTxt: { color: '#FFF', fontSize: 12, fontWeight: '600' },
+  syncCtrlRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 16,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    gap: 2,
+  },
+  syncStepBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+  },
+  syncStepTxt: { color: '#FFF', fontSize: 15, fontWeight: '800', lineHeight: 17 },
+  syncValTxt: { color: '#FFFFFFEE', fontSize: 11, fontWeight: '700', minWidth: 34, textAlign: 'center', fontVariant: ['tabular-nums'] },
   lyricRow: { paddingVertical: 3 },
   syncedLine: { fontWeight: '800', lineHeight: 35, letterSpacing: -0.2 },
   syncedLineActive: {

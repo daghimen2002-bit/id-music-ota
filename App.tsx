@@ -196,6 +196,8 @@ export default function App() {
   const playPrevRef = useRef<(() => void) | null>(null);
   const persistRef = useRef<((u: (prev: PersistedState) => PersistedState) => void) | null>(null);
   const toggleGuardUntilRef = useRef(0);
+  const seekGuardUntilRef = useRef(0);
+  const lastSeekTargetRef = useRef(0);
   const stateRef = useRef(state);
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { idxRef.current = currentIndex; }, [currentIndex]);
@@ -417,16 +419,26 @@ export default function App() {
 
     if (list && list.length > 0) {
       const mapped = list.map(resolveTrack);
-      setQueue(mapped);
       const i = mapped.findIndex((x) => x.id === fresh.id);
-      setCurrentIndex(i >= 0 ? i : 0);
+      const resolvedIdx = i >= 0 ? i : 0;
+      queueRef.current = mapped;
+      idxRef.current = resolvedIdx;
+      setQueue(mapped);
+      setCurrentIndex(resolvedIdx);
     } else if (!queueRef.current.some((x) => x.id === fresh.id)) {
+      queueRef.current = [fresh];
+      idxRef.current = 0;
       setQueue([fresh]);
       setCurrentIndex(0);
     }
 
     trackStartedAtRef.current = Date.now();
     lastTimeValRef.current = 0;
+    lastTimeEmitRef.current = Date.now();
+    seekGuardUntilRef.current = 0;
+    durationRef.current = fresh.duration || 0;
+    currentTrackRef.current = fresh;
+    isPlayingRef.current = true;
     setCurrentTrack(fresh);
     setCurrentTime(0);
     setDuration(fresh.duration || 0);
@@ -611,8 +623,15 @@ export default function App() {
           }
           if (typeof ev.currentTime === 'number') {
             const now = Date.now();
+            if (now < seekGuardUntilRef.current) {
+              if (Math.abs(ev.currentTime - lastSeekTargetRef.current) <= 2.5) {
+                seekGuardUntilRef.current = 0;
+              } else {
+                return;
+              }
+            }
             const jumped = Math.abs(ev.currentTime - lastTimeValRef.current) >= 0.7;
-            const minGap = nowPlayingOpenRef.current ? 450 : 1200;
+            const minGap = nowPlayingOpenRef.current ? 250 : 1200;
             if (jumped || now - lastTimeEmitRef.current >= minGap) {
               lastTimeEmitRef.current = now;
               lastTimeValRef.current = ev.currentTime;
@@ -624,10 +643,13 @@ export default function App() {
           const now = Date.now();
           // Ignore duplicate/phantom end events fired right after track start or back-to-back!
           if (!isPlayingRef.current) return;
-          if (now - trackStartedAtRef.current < 2000) return;
-          if (now - lastTrackEndRef.current < 2000) return;
-          // If track has a real known duration > 15s and barely started (< 5s), don't seizure-skip!
-          if (durationRef.current > 15 && lastTimeValRef.current < 5) return;
+          if (now - trackStartedAtRef.current < 2500) return;
+          if (now - lastTrackEndRef.current < 2500) return;
+          // IRONCLAD: Never auto-skip mid-song on early EOF / network glitch! Only advance near the real end.
+          const dur = durationRef.current;
+          const cur = lastTimeValRef.current;
+          if (dur <= 0 && now - trackStartedAtRef.current < 15000) return;
+          if (dur > 15 && cur < Math.max(0, dur - 8)) return;
           lastTrackEndRef.current = now;
           const ct = currentTrackRef.current;
           if (repeatRef.current === 'one' && ct) {
@@ -637,6 +659,10 @@ export default function App() {
           }
         }),
         AudioEvents.addListener('onRemoteCommand', (ev: any) => {
+          if (ev.command !== 'next' && ev.command !== 'prev') return;
+          const now = Date.now();
+          if (now - lastTrackEndRef.current < 1000) return;
+          lastTrackEndRef.current = now;
           if (ev.command === 'next') playNextRef.current?.();
           if (ev.command === 'prev') playPrevRef.current?.();
         }),
@@ -1692,7 +1718,15 @@ export default function App() {
         onTogglePlay={togglePlay}
         onNext={playNext}
         onPrev={playPrev}
-        onSeek={(sec) => NativeAudio.seek(sec)}
+        onSeek={(sec) => {
+          const target = Math.max(0, sec);
+          lastSeekTargetRef.current = target;
+          seekGuardUntilRef.current = Date.now() + 1000;
+          lastTimeValRef.current = target;
+          lastTimeEmitRef.current = Date.now();
+          setCurrentTime(target);
+          NativeAudio.seek(target);
+        }}
         onToggleShuffle={() => setIsShuffle((v) => !v)}
         onCycleRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
         onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
