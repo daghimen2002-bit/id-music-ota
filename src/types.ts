@@ -23,7 +23,14 @@ export interface Track {
   source: TrackSource;
   localFileName?: string;
   localPath?: string;
+  folderId?: string;
+  addedAt?: number;
   notes?: string;
+}
+
+export interface FileFolder {
+  id: string;
+  name: string;
 }
 
 export interface Playlist {
@@ -38,6 +45,7 @@ export interface Playlist {
 export interface PersistedState {
   favorites: Track[];
   playlists: Playlist[];
+  fileFolders?: FileFolder[];
   recentlyPlayed: Track[];
   recentSearches: string[];
   offlineTracks: Track[];
@@ -92,9 +100,30 @@ export const GENRES: GenreItem[] = [
 ];
 
 export const THEMES: Record<ThemeStyle, { name: string; accent: string; bg: string; card: string; border: string; tabBar: string }> = {
-  appleMusic: { name: 'Apple Music Red', accent: '#FA2D48', bg: '#0D0D10', card: '#1C1C20', border: '#2E2E36', tabBar: 'rgba(18,18,22,0.92)' },
-  youtubeMusic: { name: 'YouTube Music OLED', accent: '#FF0033', bg: '#000000', card: '#141414', border: '#262626', tabBar: 'rgba(8,8,8,0.95)' },
-  idBlue: { name: 'iD Blue', accent: '#0A84FF', bg: '#090F1A', card: '#121D30', border: '#20304D', tabBar: 'rgba(9,15,26,0.94)' },
+  appleMusic: {
+    name: 'Apple Music Liquid Glass',
+    accent: '#FA2D48',
+    bg: '#08080D',
+    card: 'rgba(255,255,255,0.085)',
+    border: 'rgba(255,255,255,0.20)',
+    tabBar: 'rgba(24,24,34,0.68)',
+  },
+  youtubeMusic: {
+    name: 'YouTube Glass OLED',
+    accent: '#FF0033',
+    bg: '#050507',
+    card: 'rgba(255,255,255,0.075)',
+    border: 'rgba(255,255,255,0.17)',
+    tabBar: 'rgba(18,18,22,0.72)',
+  },
+  idBlue: {
+    name: 'iD Blue Acrylic',
+    accent: '#0A84FF',
+    bg: '#050B16',
+    card: 'rgba(110,168,255,0.10)',
+    border: 'rgba(155,205,255,0.24)',
+    tabBar: 'rgba(14,24,42,0.70)',
+  },
 };
 
 export function cleanTrackTitle(raw: string): string {

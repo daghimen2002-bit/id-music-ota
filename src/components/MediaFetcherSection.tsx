@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { API_BASE_URL } from '../config/fetcherConfig';
-import { cleanTrackTitle, fmtTime, type Track } from '../types';
+import { cleanTrackTitle, fmtTime, type FileFolder, type Track } from '../types';
 import { Artwork } from './Artwork';
 
 export interface ExtractFormat {
@@ -36,10 +36,13 @@ export interface ActiveDownloadMeta {
   ext: string;
   quality: string;
   thumbnail?: string;
+  speedText?: string;
 }
 
 interface Props {
   offlineTracks: Track[];
+  folders: FileFolder[];
+  storageBytes: number;
   dlProgress: Record<string, number>;
   activeDownloadsMeta: Record<string, ActiveDownloadMeta>;
   accent: string;
@@ -51,7 +54,14 @@ interface Props {
   onPlayTrack: (track: Track, list: Track[]) => void;
   onRenameTrack: (id: string, newTitle: string) => void;
   onDeleteTrack: (track: Track) => void;
+  onImportFiles: () => void;
+  onCreateFolder: (name: string) => void;
+  onDeleteFolder: (folderId: string) => void;
+  onMoveTrackToFolder: (trackId: string, folderId: string | undefined) => void;
+  onRemoveDuplicates: (ids: string[]) => void;
 }
+
+type SortKey = 'newest' | 'name' | 'duration';
 
 const AUDIO_EXTS = new Set(['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus', 'weba']);
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'm4v']);
@@ -70,8 +80,26 @@ function formatSize(bytes?: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function directFileExt(url: string): string | null {
+  try {
+    const clean = url.split('?')[0].split('#')[0];
+    const m = /\.([a-zA-Z0-9]{2,5})$/.exec(clean);
+    if (!m) return null;
+    const ext = m[1].toLowerCase();
+    return AUDIO_EXTS.has(ext) || VIDEO_EXTS.has(ext) ? ext : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeDupKey(t: Track): string {
+  return cleanTrackTitle(t.title).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 export const MediaFetcherSection: React.FC<Props> = ({
   offlineTracks,
+  folders,
+  storageBytes,
   dlProgress,
   activeDownloadsMeta,
   accent,
@@ -83,6 +111,11 @@ export const MediaFetcherSection: React.FC<Props> = ({
   onPlayTrack,
   onRenameTrack,
   onDeleteTrack,
+  onImportFiles,
+  onCreateFolder,
+  onDeleteFolder,
+  onMoveTrackToFolder,
+  onRemoveDuplicates,
 }) => {
   const [urlInput, setUrlInput] = useState('');
   const [fetching, setFetching] = useState(false);
@@ -90,9 +123,17 @@ export const MediaFetcherSection: React.FC<Props> = ({
   const [extracted, setExtracted] = useState<ExtractResponse | null>(null);
   const [showQualitySheet, setShowQualitySheet] = useState(false);
 
-  // Rename modal state
+  // File manager controls
+  const [selectedFolder, setSelectedFolder] = useState<string>('__all__');
+  const [fileQuery, setFileQuery] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('newest');
+
+  // Modals
   const [renameTarget, setRenameTarget] = useState<Track | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [moveTarget, setMoveTarget] = useState<Track | null>(null);
+  const [showNewFolder, setShowNewFolder] = useState(false);
+  const [newFolderDraft, setNewFolderDraft] = useState('');
 
   const handleFetch = async () => {
     const target = urlInput.trim();
@@ -100,6 +141,35 @@ export const MediaFetcherSection: React.FC<Props> = ({
       setFetchError(isRTL ? 'أدخل رابطاً صالحاً يبدأ بـ https://' : 'Enter a valid URL starting with https://');
       return;
     }
+
+    // Fast path for direct public audio/video URLs (.mp3, .m4a, .wav, .mp4, ...)
+    const directExt = directFileExt(target);
+    if (directExt) {
+      const nameGuess = decodeURIComponent(target.split('?')[0].split('/').pop() || `Media.${directExt}`);
+      const dlId = `direct-${Date.now()}`;
+      const track: Track = {
+        id: dlId,
+        title: cleanTrackTitle(nameGuess),
+        artist: isRTL ? `رابط مباشر (${directExt.toUpperCase()})` : `Direct (${directExt.toUpperCase()})`,
+        album: isRTL ? 'ملفاتي' : 'My Files',
+        duration: 0,
+        genre: VIDEO_EXTS.has(directExt) ? 'Video' : 'Audio',
+        downloadURL: target,
+        isDownloadable: true,
+        source: 'local',
+        addedAt: Date.now(),
+      };
+      setFetchError(null);
+      setUrlInput('');
+      onStartDownload(track, target, directExt, {
+        id: dlId,
+        title: track.title,
+        ext: directExt,
+        quality: isRTL ? 'تنزيل مباشر' : 'Direct',
+      });
+      return;
+    }
+
     const base = normalizeBase(API_BASE_URL);
     if (isPlaceholderBase(base)) {
       setFetchError(
@@ -209,6 +279,8 @@ export const MediaFetcherSection: React.FC<Props> = ({
       downloadURL: fmt.download_url,
       isDownloadable: true,
       source: 'local',
+      folderId: selectedFolder !== '__all__' && selectedFolder !== '__none__' ? selectedFolder : undefined,
+      addedAt: Date.now(),
       notes: `${fmt.quality} • ${ext.toUpperCase()}`,
     };
     setShowQualitySheet(false);
@@ -221,6 +293,51 @@ export const MediaFetcherSection: React.FC<Props> = ({
     });
   };
 
+  // Duplicate detection
+  const duplicateIds = useMemo(() => {
+    const seen = new Set<string>();
+    const dups: string[] = [];
+    for (const t of offlineTracks) {
+      const k = normalizeDupKey(t);
+      if (!k) continue;
+      if (seen.has(k)) dups.push(t.id);
+      else seen.add(k);
+    }
+    return dups;
+  }, [offlineTracks]);
+
+  const totalDurationSec = useMemo(
+    () => offlineTracks.reduce((sum, t) => sum + (Number.isFinite(t.duration) ? t.duration : 0), 0),
+    [offlineTracks],
+  );
+
+  const folderNameMap = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const f of folders) m[f.id] = f.name;
+    return m;
+  }, [folders]);
+
+  const filteredTracks = useMemo(() => {
+    const q = fileQuery.trim().toLowerCase();
+    let list = offlineTracks.filter((t) => {
+      if (selectedFolder === '__none__' && t.folderId) return false;
+      if (selectedFolder !== '__all__' && selectedFolder !== '__none__' && t.folderId !== selectedFolder) return false;
+      if (q) {
+        const hay = `${t.title} ${t.artist} ${t.album}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (sortKey === 'name') {
+      list = [...list].sort((a, b) => cleanTrackTitle(a.title).localeCompare(cleanTrackTitle(b.title)));
+    } else if (sortKey === 'duration') {
+      list = [...list].sort((a, b) => (b.duration || 0) - (a.duration || 0));
+    } else {
+      list = [...list].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    }
+    return list;
+  }, [fileQuery, offlineTracks, selectedFolder, sortKey]);
+
   const activeIds = Object.keys(dlProgress);
 
   const confirmDelete = (track: Track) => {
@@ -231,19 +348,100 @@ export const MediaFetcherSection: React.FC<Props> = ({
         : `Delete "${cleanTrackTitle(track.title)}" from local storage?`,
       [
         { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
+        { text: isRTL ? 'حذف' : 'Delete', style: 'destructive', onPress: () => onDeleteTrack(track) },
+      ],
+    );
+  };
+
+  const confirmCleanDuplicates = () => {
+    if (duplicateIds.length === 0) {
+      Alert.alert('iD Music', isRTL ? 'لا توجد ملفات مكررة حالياً.' : 'No duplicate files found.');
+      return;
+    }
+    Alert.alert(
+      isRTL ? 'تنظيف الملفات المكررة' : 'Clean Duplicates',
+      isRTL
+        ? `تم العثور على ${duplicateIds.length} ملف مكرر. سيتم حذف النسخ الزائدة مع الاحتفاظ بنسخة واحدة من كل ملف.`
+        : `Found ${duplicateIds.length} duplicate file(s). Extra copies will be removed while keeping one copy of each.`,
+      [
+        { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
         {
-          text: isRTL ? 'حذف' : 'Delete',
+          text: isRTL ? 'حذف المكررات' : 'Remove Duplicates',
           style: 'destructive',
-          onPress: () => onDeleteTrack(track),
+          onPress: () => onRemoveDuplicates(duplicateIds),
         },
       ],
     );
   };
 
+  const confirmDeleteFolder = (folder: FileFolder) => {
+    Alert.alert(
+      isRTL ? 'حذف المجلد' : 'Delete Folder',
+      isRTL
+        ? `حذف مجلد «${folder.name}»؟ ستبقى جميع الملفات محفوظة في قسم «الكل».`
+        : `Delete folder "${folder.name}"? All files remain safe under "All".`,
+      [
+        { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
+        {
+          text: isRTL ? 'حذف المجلد' : 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            if (selectedFolder === folder.id) setSelectedFolder('__all__');
+            onDeleteFolder(folder.id);
+          },
+        },
+      ],
+    );
+  };
+
+  const glassCard = [styles.card, { backgroundColor: cardBg, borderColor, borderTopColor: 'rgba(255,255,255,0.30)' }];
+
   return (
     <View style={styles.wrap}>
-      {/* 1. URL Input & Format Fetcher */}
-      <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
+      {/* 1. Liquid Glass Overview & Quick File Manager Toolbar */}
+      <View style={glassCard}>
+        <View style={[styles.statsRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          <View style={styles.statBox}>
+            <Text style={styles.statVal}>{offlineTracks.length}</Text>
+            <Text style={styles.statLbl}>{isRTL ? 'ملف محفوظ' : 'Files'}</Text>
+          </View>
+          <View style={styles.statDivider} />
+          <View style={styles.statBox}>
+            <Text style={styles.statVal}>{formatSize(storageBytes) || '0 KB'}</Text>
+            <Text style={styles.statLbl}>{isRTL ? 'المساحة' : 'Storage'}</Text>
+          </View>
+          <View style={styles.statDivider} />
+          <View style={styles.statBox}>
+            <Text style={styles.statVal}>{fmtTime(totalDurationSec)}</Text>
+            <Text style={styles.statLbl}>{isRTL ? 'المدة الكلية' : 'Total Time'}</Text>
+          </View>
+        </View>
+
+        <View style={[styles.toolRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          <TouchableOpacity onPress={onImportFiles} style={[styles.toolPill, { borderColor }]}>
+            <Text style={styles.toolTxt}>{isRTL ? '↓ استيراد' : '↓ Import'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => { setNewFolderDraft(''); setShowNewFolder(true); }} style={[styles.toolPill, { borderColor }]}>
+            <Text style={styles.toolTxt}>{isRTL ? '＋ مجلد' : '＋ Folder'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={confirmCleanDuplicates}
+            style={[
+              styles.toolPill,
+              { borderColor: duplicateIds.length > 0 ? '#FF9F0A88' : borderColor },
+              duplicateIds.length > 0 && { backgroundColor: 'rgba(255,159,10,0.16)' },
+            ]}>
+            <Text style={[styles.toolTxt, duplicateIds.length > 0 && { color: '#FFB340' }]}>
+              {isRTL
+                ? `المكررات${duplicateIds.length > 0 ? ` (${duplicateIds.length})` : ''}`
+                : `Dupes${duplicateIds.length > 0 ? ` (${duplicateIds.length})` : ''}`}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* 2. URL Input & Format Fetcher */}
+      <View style={glassCard}>
         <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
           {isRTL ? 'جلب الصيغ والتنزيل من رابط' : 'URL Format Fetcher'}
         </Text>
@@ -261,8 +459,8 @@ export const MediaFetcherSection: React.FC<Props> = ({
             keyboardType="url"
             returnKeyType="go"
             placeholder={isRTL ? 'الصق الرابط هنا (https://...)' : 'Paste media URL (https://...)'}
-            placeholderTextColor="#71717A"
-            style={[styles.input, { flex: 1, textAlign: 'left' }]}
+            placeholderTextColor="rgba(255,255,255,0.42)"
+            style={[styles.input, { flex: 1, textAlign: 'left', borderColor }]}
           />
           <TouchableOpacity
             disabled={fetching}
@@ -291,9 +489,9 @@ export const MediaFetcherSection: React.FC<Props> = ({
         )}
       </View>
 
-      {/* 3. Active Download Manager (Live Progress Bars) */}
+      {/* 3. Active Download Manager (Live Progress Bars + Speed) */}
       {activeIds.length > 0 && (
-        <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
+        <View style={glassCard}>
           <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
             {isRTL ? `التنزيلات الجارية (${activeIds.length})` : `Active Downloads (${activeIds.length})`}
           </Text>
@@ -307,13 +505,13 @@ export const MediaFetcherSection: React.FC<Props> = ({
                     <Text numberOfLines={1} style={styles.dlTitle}>
                       {meta?.title || id}
                     </Text>
-                    <Text style={styles.dlMeta}>
-                      {meta ? `${meta.ext.toUpperCase()} · ${meta.quality}` : ''}
+                    <Text numberOfLines={1} style={styles.dlMeta}>
+                      {meta ? `${meta.ext.toUpperCase()} · ${meta.quality}${meta.speedText ? ` · ${meta.speedText}` : ''}` : ''}
                     </Text>
                   </View>
                   <Text style={[styles.dlPct, { color: accent }]}>{Math.round(p * 100)}%</Text>
-                  <TouchableOpacity onPress={() => onCancelDownload(id)} style={styles.smallAction}>
-                    <Text style={{ color: '#FF453A', fontSize: 13, fontWeight: '800' }}>✕</Text>
+                  <TouchableOpacity onPress={() => onCancelDownload(id)} style={[styles.smallAction, { borderColor }]}>
+                    <Text style={{ color: '#FF5C67', fontSize: 13, fontWeight: '800' }}>✕</Text>
                   </TouchableOpacity>
                 </View>
                 <View style={styles.progressTrack}>
@@ -325,25 +523,109 @@ export const MediaFetcherSection: React.FC<Props> = ({
         </View>
       )}
 
-      {/* 4. Offline 'My Files' List */}
-      <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
-        <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
-          {isRTL ? `ملفاتي بدون إنترنت (${offlineTracks.length})` : `My Files (${offlineTracks.length})`}
-        </Text>
-        {offlineTracks.length === 0 ? (
+      {/* 4. Offline 'My Files' Manager (Folders + Search + Sort + Move/Rename/Delete) */}
+      <View style={glassCard}>
+        <View style={[styles.listHead, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          <Text style={styles.cardTitle}>
+            {isRTL ? `ملفاتي بدون إنترنت (${filteredTracks.length})` : `My Files (${filteredTracks.length})`}
+          </Text>
+        </View>
+
+        {/* Folder Chips */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 7, paddingVertical: 2, flexDirection: isRTL ? 'row-reverse' : 'row' }}>
+          <TouchableOpacity
+            onPress={() => setSelectedFolder('__all__')}
+            style={[
+              styles.chip,
+              { borderColor },
+              selectedFolder === '__all__' && { backgroundColor: accent, borderColor: accent },
+            ]}>
+            <Text style={styles.chipTxt}>{isRTL ? `الكل (${offlineTracks.length})` : `All (${offlineTracks.length})`}</Text>
+          </TouchableOpacity>
+          {folders.map((f) => {
+            const count = offlineTracks.filter((x) => x.folderId === f.id).length;
+            const active = selectedFolder === f.id;
+            return (
+              <TouchableOpacity
+                key={f.id}
+                onPress={() => setSelectedFolder(f.id)}
+                onLongPress={() => confirmDeleteFolder(f)}
+                style={[
+                  styles.chip,
+                  { borderColor },
+                  active && { backgroundColor: accent, borderColor: accent },
+                ]}>
+                <Text style={styles.chipTxt}>{`${f.name} (${count})`}</Text>
+              </TouchableOpacity>
+            );
+          })}
+          {folders.length > 0 && (
+            <TouchableOpacity
+              onPress={() => setSelectedFolder('__none__')}
+              style={[
+                styles.chip,
+                { borderColor },
+                selectedFolder === '__none__' && { backgroundColor: accent, borderColor: accent },
+              ]}>
+              <Text style={styles.chipTxt}>
+                {isRTL ? 'غير مصنّف' : 'Unfiled'}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </ScrollView>
+
+        {/* Internal Search + Sort */}
+        {offlineTracks.length > 0 && (
+          <View style={{ gap: 8 }}>
+            <TextInput
+              value={fileQuery}
+              onChangeText={setFileQuery}
+              placeholder={isRTL ? 'ابحث داخل ملفاتك...' : 'Search inside your files...'}
+              placeholderTextColor="rgba(255,255,255,0.40)"
+              style={[styles.miniSearch, { textAlign: isRTL ? 'right' : 'left', borderColor }]}
+            />
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 6, flexWrap: 'wrap' }}>
+              {([
+                ['newest', isRTL ? 'الأحدث' : 'Newest'],
+                ['name', isRTL ? 'الاسم' : 'Name'],
+                ['duration', isRTL ? 'المدة' : 'Duration'],
+              ] as [SortKey, string][]).map(([k, lbl]) => (
+                <TouchableOpacity
+                  key={k}
+                  onPress={() => setSortKey(k)}
+                  style={[
+                    styles.sortPill,
+                    { borderColor },
+                    sortKey === k && { backgroundColor: 'rgba(255,255,255,0.18)', borderColor: 'rgba(255,255,255,0.38)' },
+                  ]}>
+                  <Text style={[styles.sortTxt, sortKey === k && { color: '#FFF', fontWeight: '800' }]}>{lbl}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        )}
+
+        {filteredTracks.length === 0 ? (
           <Text style={[styles.emptyTxt, { textAlign: isRTL ? 'right' : 'left' }]}>
-            {isRTL
-              ? 'لا توجد ملفات منزّلة بعد. استخدم شريط الجلب أعلاه أو زر التنزيل لحفظ المقاطع وتشغيلها بدون إنترنت.'
-              : 'No downloaded files yet. Use the fetcher above or download tracks to play them offline.'}
+            {offlineTracks.length === 0
+              ? isRTL
+                ? 'لا توجد ملفات منزّلة بعد. استخدم شريط الجلب أعلاه أو زر «استيراد» لحفظ المقاطع وتشغيلها بدون إنترنت.'
+                : 'No downloaded files yet. Use the fetcher above or tap Import to save tracks offline.'
+              : isRTL
+              ? 'لا توجد ملفات مطابقة لهذا المجلد أو البحث.'
+              : 'No files match this folder or filter.'}
           </Text>
         ) : (
-          offlineTracks.map((t) => (
+          filteredTracks.map((t) => (
             <View key={t.id} style={[styles.fileRow, { borderTopColor: borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
               <TouchableOpacity
                 activeOpacity={0.75}
-                onPress={() => onPlayTrack(t, offlineTracks)}
+                onPress={() => onPlayTrack(t, filteredTracks)}
                 style={[styles.fileMain, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <Artwork uri={t.artworkURL} size={46} radius={8} accent={accent} iconSize={18} />
+                <Artwork uri={t.artworkURL} size={46} radius={10} accent={accent} iconSize={18} />
                 <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                   <Text numberOfLines={1} style={[styles.fileTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
                     {cleanTrackTitle(t.title)}
@@ -351,26 +633,32 @@ export const MediaFetcherSection: React.FC<Props> = ({
                   <Text numberOfLines={1} style={styles.fileSub}>
                     {t.artist}
                     {t.duration > 0 ? ` · ${fmtTime(t.duration)}` : ''}
+                    {t.folderId && folderNameMap[t.folderId] ? ` · ${folderNameMap[t.folderId]}` : ''}
                   </Text>
                 </View>
               </TouchableOpacity>
+              {folders.length > 0 && (
+                <TouchableOpacity onPress={() => setMoveTarget(t)} style={[styles.smallAction, { borderColor }]}>
+                  <Text style={{ color: '#E5E5EA', fontSize: 12.5, fontWeight: '700' }}>▤</Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 onPress={() => {
                   setRenameTarget(t);
                   setRenameDraft(cleanTrackTitle(t.title));
                 }}
-                style={styles.smallAction}>
-                <Text style={{ color: '#DDD', fontSize: 15 }}>✎</Text>
+                style={[styles.smallAction, { borderColor }]}>
+                <Text style={{ color: '#E5E5EA', fontSize: 14 }}>✎</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => confirmDelete(t)} style={styles.smallAction}>
-                <Text style={{ color: '#FF453A', fontSize: 15 }}>🗑</Text>
+              <TouchableOpacity onPress={() => confirmDelete(t)} style={[styles.smallAction, { borderColor }]}>
+                <Text style={{ color: '#FF5C67', fontSize: 15, fontWeight: '700' }}>×</Text>
               </TouchableOpacity>
             </View>
           ))
         )}
       </View>
 
-      {/* 2. Quality Picker Sheet (Modal grouped by Audio & Video) */}
+      {/* Quality Picker Sheet */}
       <Modal
         visible={showQualitySheet}
         animationType="slide"
@@ -390,7 +678,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
                 {extracted.thumbnail ? (
                   <Image source={{ uri: extracted.thumbnail }} style={styles.previewThumb} resizeMode="cover" />
                 ) : (
-                  <Artwork uri={undefined} size={68} radius={10} accent={accent} iconSize={26} />
+                  <Artwork uri={undefined} size={68} radius={12} accent={accent} iconSize={26} />
                 )}
                 <Text numberOfLines={2} style={[styles.previewTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
                   {extracted.title}
@@ -406,7 +694,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
                     <TouchableOpacity
                       key={`aud-${f.id}`}
                       onPress={() => handleSelectFormat(f)}
-                      style={[styles.fmtRow, { backgroundColor: cardBg, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      style={[styles.fmtRow, { backgroundColor: 'rgba(255,255,255,0.09)', borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                       <View style={[styles.fmtBadge, { backgroundColor: accent + '33' }]}>
                         <Text style={[styles.fmtBadgeTxt, { color: accent }]}>{f.ext.toUpperCase()}</Text>
                       </View>
@@ -427,9 +715,9 @@ export const MediaFetcherSection: React.FC<Props> = ({
                     <TouchableOpacity
                       key={`vid-${f.id}`}
                       onPress={() => handleSelectFormat(f)}
-                      style={[styles.fmtRow, { backgroundColor: cardBg, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      style={[styles.fmtRow, { backgroundColor: 'rgba(255,255,255,0.09)', borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                       <View style={[styles.fmtBadge, { backgroundColor: '#0A84FF33' }]}>
-                        <Text style={[styles.fmtBadgeTxt, { color: '#0A84FF' }]}>{f.ext.toUpperCase()}</Text>
+                        <Text style={[styles.fmtBadgeTxt, { color: '#5AC8FA' }]}>{f.ext.toUpperCase()}</Text>
                       </View>
                       <Text style={[styles.fmtQuality, { textAlign: isRTL ? 'right' : 'left' }]}>{f.quality}</Text>
                       {f.filesize ? <Text style={styles.fmtSize}>{formatSize(f.filesize)}</Text> : null}
@@ -443,6 +731,90 @@ export const MediaFetcherSection: React.FC<Props> = ({
         </View>
       </Modal>
 
+      {/* New Folder Modal */}
+      <Modal
+        visible={showNewFolder}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowNewFolder(false)}>
+        <View style={styles.overlayBg}>
+          <View style={[styles.renameBox, { borderColor }]}>
+            <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+              {isRTL ? 'إنشاء مجلد جديد' : 'New Folder'}
+            </Text>
+            <TextInput
+              value={newFolderDraft}
+              onChangeText={setNewFolderDraft}
+              autoFocus
+              style={[styles.input, { textAlign: isRTL ? 'right' : 'left', borderColor }]}
+              placeholder={isRTL ? 'مثال: موسيقى السيارة، دراسة...' : 'e.g. Workout, Study...'}
+              placeholderTextColor="rgba(255,255,255,0.40)"
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => setShowNewFolder(false)}
+                style={[styles.btn, { flex: 1, backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                <Text style={styles.btnTxt}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  const n = newFolderDraft.trim();
+                  if (n) onCreateFolder(n);
+                  setShowNewFolder(false);
+                }}
+                style={[styles.btn, { flex: 1, backgroundColor: accent }]}>
+                <Text style={styles.btnTxt}>{isRTL ? 'إنشاء' : 'Create'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Move to Folder Picker Modal */}
+      <Modal
+        visible={Boolean(moveTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMoveTarget(null)}>
+        <View style={styles.overlayBg}>
+          <View style={[styles.renameBox, { borderColor }]}>
+            <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+              {isRTL ? 'نقل الملف إلى مجلد' : 'Move File to Folder'}
+            </Text>
+            <TouchableOpacity
+              onPress={() => {
+                if (moveTarget) onMoveTrackToFolder(moveTarget.id, undefined);
+                setMoveTarget(null);
+              }}
+              style={[styles.moveRow, { borderColor }]}>
+              <Text style={[styles.moveTxt, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'بدون مجلد (الكل)' : 'Unfiled (All)'}
+              </Text>
+            </TouchableOpacity>
+            {folders.map((f) => (
+              <TouchableOpacity
+                key={f.id}
+                onPress={() => {
+                  if (moveTarget) onMoveTrackToFolder(moveTarget.id, f.id);
+                  setMoveTarget(null);
+                }}
+                style={[
+                  styles.moveRow,
+                  { borderColor },
+                  moveTarget?.folderId === f.id && { backgroundColor: accent + '33', borderColor: accent },
+                ]}>
+                <Text style={[styles.moveTxt, { textAlign: isRTL ? 'right' : 'left' }]}>{f.name}</Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity
+              onPress={() => setMoveTarget(null)}
+              style={[styles.btn, { backgroundColor: 'rgba(255,255,255,0.12)', marginTop: 4 }]}>
+              <Text style={styles.btnTxt}>{isRTL ? 'إغلاق' : 'Close'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       {/* Rename Modal */}
       <Modal
         visible={Boolean(renameTarget)}
@@ -450,7 +822,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
         animationType="fade"
         onRequestClose={() => setRenameTarget(null)}>
         <View style={styles.overlayBg}>
-          <View style={[styles.renameBox, { backgroundColor: cardBg }]}>
+          <View style={[styles.renameBox, { borderColor }]}>
             <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
               {isRTL ? 'إعادة تسمية الملف' : 'Rename File'}
             </Text>
@@ -458,22 +830,20 @@ export const MediaFetcherSection: React.FC<Props> = ({
               value={renameDraft}
               onChangeText={setRenameDraft}
               autoFocus
-              style={[styles.input, { textAlign: isRTL ? 'right' : 'left' }]}
+              style={[styles.input, { textAlign: isRTL ? 'right' : 'left', borderColor }]}
               placeholder={isRTL ? 'الاسم الجديد' : 'New title'}
-              placeholderTextColor="#777"
+              placeholderTextColor="rgba(255,255,255,0.40)"
             />
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <TouchableOpacity
                 onPress={() => setRenameTarget(null)}
-                style={[styles.btn, { flex: 1, backgroundColor: '#2C2C34' }]}>
+                style={[styles.btn, { flex: 1, backgroundColor: 'rgba(255,255,255,0.12)' }]}>
                 <Text style={styles.btnTxt}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
                   const n = renameDraft.trim();
-                  if (renameTarget && n) {
-                    onRenameTrack(renameTarget.id, n);
-                  }
+                  if (renameTarget && n) onRenameTrack(renameTarget.id, n);
                   setRenameTarget(null);
                 }}
                 style={[styles.btn, { flex: 1, backgroundColor: accent }]}>
@@ -489,41 +859,123 @@ export const MediaFetcherSection: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   wrap: { paddingHorizontal: 16, gap: 14, paddingTop: 4 },
-  card: { borderRadius: 16, padding: 14, gap: 10, borderWidth: 1 },
+  card: {
+    borderRadius: 22,
+    padding: 15,
+    gap: 11,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+  },
   cardTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  listHead: { alignItems: 'center', justifyContent: 'space-between' },
+  statsRow: { alignItems: 'center', justifyContent: 'space-between', paddingVertical: 2 },
+  statBox: { flex: 1, alignItems: 'center', gap: 2 },
+  statVal: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  statLbl: { color: 'rgba(255,255,255,0.58)', fontSize: 11.5, fontWeight: '600' },
+  statDivider: { width: 0.7, height: 26, backgroundColor: 'rgba(255,255,255,0.18)' },
+  toolRow: { gap: 8 },
+  toolPill: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 14,
+    borderWidth: 0.9,
+    backgroundColor: 'rgba(255,255,255,0.09)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolTxt: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' },
   inputRow: { gap: 8, alignItems: 'center' },
-  input: { backgroundColor: '#25252D', color: '#FFFFFF', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11, fontSize: 14 },
-  btn: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 12, alignItems: 'center', justifyContent: 'center', minWidth: 72 },
+  input: {
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 0.8,
+    color: '#FFFFFF',
+    borderRadius: 14,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    fontSize: 14,
+  },
+  miniSearch: {
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    borderWidth: 0.8,
+    color: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13.5,
+  },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6.5,
+    borderRadius: 16,
+    borderWidth: 0.8,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  chipTxt: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' },
+  sortPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4.5,
+    borderRadius: 12,
+    borderWidth: 0.7,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+  },
+  sortTxt: { color: 'rgba(255,255,255,0.68)', fontSize: 11.5, fontWeight: '600' },
+  btn: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 14, alignItems: 'center', justifyContent: 'center', minWidth: 72 },
   btnTxt: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
-  errorTxt: { color: '#FF6B81', fontSize: 12.5, lineHeight: 18 },
-  lastResult: { padding: 10, borderRadius: 10, borderWidth: 1, backgroundColor: 'rgba(255,255,255,0.05)' },
-  lastResultTxt: { color: '#FFFFFFDD', fontSize: 13, fontWeight: '600' },
+  errorTxt: { color: '#FF7D8E', fontSize: 12.5, lineHeight: 18 },
+  lastResult: { padding: 10, borderRadius: 12, borderWidth: 0.9, backgroundColor: 'rgba(255,255,255,0.07)' },
+  lastResultTxt: { color: '#FFFFFFEE', fontSize: 13, fontWeight: '600' },
   dlItem: { gap: 6, paddingVertical: 4 },
   dlTop: { alignItems: 'center', gap: 8 },
   dlTitle: { color: '#FFF', fontSize: 13.5, fontWeight: '700' },
-  dlMeta: { color: '#999', fontSize: 11.5 },
+  dlMeta: { color: 'rgba(255,255,255,0.62)', fontSize: 11.5 },
   dlPct: { fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  progressTrack: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.12)', overflow: 'hidden' },
+  progressTrack: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.14)', overflow: 'hidden' },
   progressFill: { height: 6, borderRadius: 3 },
-  emptyTxt: { color: '#8E8E98', fontSize: 13, lineHeight: 19 },
-  fileRow: { alignItems: 'center', gap: 8, paddingTop: 10, borderTopWidth: 1 },
+  emptyTxt: { color: 'rgba(255,255,255,0.58)', fontSize: 13, lineHeight: 19 },
+  fileRow: { alignItems: 'center', gap: 8, paddingTop: 10, borderTopWidth: 0.6 },
   fileMain: { flex: 1, alignItems: 'center', gap: 10 },
   fileTitle: { color: '#FFF', fontSize: 14.5, fontWeight: '700' },
-  fileSub: { color: '#9A9AA6', fontSize: 12, marginTop: 1 },
-  smallAction: { width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center' },
-  sheetRoot: { flex: 1, backgroundColor: '#0E0E13' },
-  sheetHeader: { alignItems: 'center', justifyContent: 'space-between', padding: 16, borderBottomWidth: 1, borderBottomColor: '#22222A' },
+  fileSub: { color: 'rgba(255,255,255,0.62)', fontSize: 12, marginTop: 1 },
+  smallAction: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 0.8,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetRoot: { flex: 1, backgroundColor: 'rgba(10,10,18,0.96)' },
+  sheetHeader: { alignItems: 'center', justifyContent: 'space-between', padding: 16, borderBottomWidth: 0.8, borderBottomColor: 'rgba(255,255,255,0.16)' },
   sheetTitle: { color: '#FFF', fontSize: 18, fontWeight: '800' },
   previewRow: { alignItems: 'center', gap: 12 },
-  previewThumb: { width: 68, height: 68, borderRadius: 10, backgroundColor: '#1C1C22' },
+  previewThumb: { width: 68, height: 68, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.08)' },
   previewTitle: { flex: 1, color: '#FFF', fontSize: 15.5, fontWeight: '700', lineHeight: 22 },
   group: { gap: 8 },
-  groupTitle: { color: '#BBBBCC', fontSize: 13.5, fontWeight: '700', marginBottom: 2 },
-  fmtRow: { alignItems: 'center', gap: 10, padding: 13, borderRadius: 12 },
+  groupTitle: { color: 'rgba(255,255,255,0.75)', fontSize: 13.5, fontWeight: '700', marginBottom: 2 },
+  fmtRow: { alignItems: 'center', gap: 10, padding: 13, borderRadius: 14, borderWidth: 0.8 },
   fmtBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
   fmtBadgeTxt: { fontSize: 11.5, fontWeight: '800' },
   fmtQuality: { flex: 1, color: '#FFF', fontSize: 14.5, fontWeight: '700' },
-  fmtSize: { color: '#999', fontSize: 12 },
-  overlayBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'center', padding: 24 },
-  renameBox: { borderRadius: 18, padding: 18, gap: 12 },
+  fmtSize: { color: 'rgba(255,255,255,0.62)', fontSize: 12 },
+  overlayBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', justifyContent: 'center', padding: 24 },
+  renameBox: {
+    backgroundColor: 'rgba(24,24,36,0.90)',
+    borderWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.32)',
+    borderRadius: 22,
+    padding: 18,
+    gap: 12,
+  },
+  moveRow: {
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 0.8,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+  },
+  moveTxt: { color: '#FFFFFF', fontSize: 14.5, fontWeight: '700' },
 });

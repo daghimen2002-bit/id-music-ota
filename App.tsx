@@ -20,6 +20,7 @@ import { NextIcon, PauseIcon, PlayIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
+import { AcrylicBackdrop } from './src/components/AcrylicBackdrop';
 import { MediaFetcherSection, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
 import { getStrings } from './src/i18n';
 import {
@@ -140,6 +141,7 @@ export default function App() {
   const [activeDownloadsMeta, setActiveDownloadsMeta] = useState<Record<string, ActiveDownloadMeta>>({});
   const [storageBytes, setStorageBytes] = useState(0);
   const pendingDlMetaRef = useRef<Record<string, Track>>({});
+  const dlSpeedRef = useRef<Record<string, { startAt: number; totalBytes: number; lastAt: number; lastPct: number; emaBps: number }>>({});
 
   // Modals
   const [showNowPlaying, setShowNowPlaying] = useState(false);
@@ -416,9 +418,28 @@ export default function App() {
     if (DownloadEvents) {
       subs.push(
         DownloadEvents.addListener('onDownloadProgress', (ev: any) => {
-          setDlProgress((prev) => ({ ...prev, [ev.id]: ev.progress }));
+          const pct = Number(ev.progress || 0);
+          setDlProgress((prev) => ({ ...prev, [ev.id]: pct }));
+          const st = dlSpeedRef.current[ev.id];
+          const now = Date.now();
+          if (st && st.totalBytes > 0 && now - st.lastAt >= 450 && pct > st.lastPct) {
+            const dtSec = Math.max(0.1, (now - st.lastAt) / 1000);
+            const dBytes = (pct - st.lastPct) * st.totalBytes;
+            const instBps = dBytes / dtSec;
+            st.emaBps = st.emaBps > 0 ? st.emaBps * 0.65 + instBps * 0.35 : instBps;
+            st.lastAt = now;
+            st.lastPct = pct;
+            const speedText =
+              st.emaBps >= 1024 * 1024
+                ? `${(st.emaBps / (1024 * 1024)).toFixed(2)} MB/s`
+                : `${Math.max(1, Math.round(st.emaBps / 1024))} KB/s`;
+            setActiveDownloadsMeta((prev) =>
+              prev[ev.id] ? { ...prev, [ev.id]: { ...prev[ev.id], speedText } } : prev,
+            );
+          }
         }),
         DownloadEvents.addListener('onDownloadComplete', async (ev: any) => {
+          delete dlSpeedRef.current[ev.id];
           setDlProgress((prev) => {
             const copy = { ...prev };
             delete copy[ev.id];
@@ -436,6 +457,7 @@ export default function App() {
               ...meta,
               localFileName: ev.localFileName,
               localPath: ev.localPath,
+              addedAt: meta.addedAt || Date.now(),
             };
             persist((prev) => ({
               ...prev,
@@ -445,6 +467,7 @@ export default function App() {
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
         DownloadEvents.addListener('onDownloadError', (ev: any) => {
+          delete dlSpeedRef.current[ev.id];
           setDlProgress((prev) => {
             const copy = { ...prev };
             delete copy[ev.id];
@@ -607,6 +630,7 @@ export default function App() {
         source: 'local',
         localFileName: x.localFileName,
         localPath: x.localPath,
+        addedAt: Date.now(),
       }));
       persist((prev) => ({ ...prev, offlineTracks: [...tracks, ...prev.offlineTracks] }));
       setStorageBytes(await NativeStorage.getStorageUsage());
@@ -711,8 +735,10 @@ export default function App() {
   const mb = (storageBytes / (1024 * 1024)).toFixed(1) + ' MB';
 
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
-      <StatusBar barStyle="light-content" />
+    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+      <AcrylicBackdrop themeStyle={state.themeStyle} accent={theme.accent} />
+      <SafeAreaView style={styles.root}>
+        <StatusBar barStyle="light-content" />
 
       {/* Live OTA Update Banner */}
       {otaUpdate && (
@@ -912,15 +938,48 @@ export default function App() {
             {librarySection === 'fetcher' && (
               <MediaFetcherSection
                 offlineTracks={state.offlineTracks}
+                folders={state.fileFolders || []}
+                storageBytes={storageBytes}
                 dlProgress={dlProgress}
                 activeDownloadsMeta={activeDownloadsMeta}
                 accent={theme.accent}
                 cardBg={theme.card}
                 borderColor={theme.border}
                 isRTL={isRTL}
+                onImportFiles={handleImportFiles}
+                onCreateFolder={(name) => {
+                  const f = { id: `fld-${Date.now()}`, name };
+                  persist((prev) => ({ ...prev, fileFolders: [...(prev.fileFolders || []), f] }));
+                }}
+                onDeleteFolder={(folderId) => {
+                  persist((prev) => ({
+                    ...prev,
+                    fileFolders: (prev.fileFolders || []).filter((x) => x.id !== folderId),
+                    offlineTracks: prev.offlineTracks.map((x) => (x.folderId === folderId ? { ...x, folderId: undefined } : x)),
+                  }));
+                }}
+                onMoveTrackToFolder={(trackId, folderId) => {
+                  persist((prev) => ({
+                    ...prev,
+                    offlineTracks: prev.offlineTracks.map((x) => (x.id === trackId ? { ...x, folderId } : x)),
+                  }));
+                }}
+                onRemoveDuplicates={async (ids) => {
+                  const idSet = new Set(ids);
+                  const toDelete = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+                  for (const tr of toDelete) {
+                    if (tr.localFileName) await NativeStorage.deleteFile(tr.localFileName);
+                  }
+                  persist((prev) => ({
+                    ...prev,
+                    offlineTracks: prev.offlineTracks.filter((x) => !idSet.has(x.id)),
+                  }));
+                  setStorageBytes(await NativeStorage.getStorageUsage());
+                }}
                 onStartDownload={(track, dlUrl, ext, meta) => {
                   const safeUrl = dlUrl.includes(' ') ? encodeURI(dlUrl) : dlUrl;
                   pendingDlMetaRef.current[track.id] = track;
+                  dlSpeedRef.current[track.id] = { startAt: Date.now(), totalBytes: 0, lastAt: Date.now(), lastPct: 0.02, emaBps: 0 };
                   setDlProgress((prev) => ({ ...prev, [track.id]: 0.02 }));
                   setActiveDownloadsMeta((prev) => ({
                     ...prev,
@@ -928,7 +987,7 @@ export default function App() {
                   }));
                   NativeStorage.downloadTrack(track.id, safeUrl, ext);
 
-                  // Transparent 1-byte diagnostic probe so stuck 2% bars report exact HTTP status or missing Content-Length
+                  // Transparent 1-byte diagnostic probe so stuck 2% bars report exact HTTP status or file size
                   const ctrl = new AbortController();
                   const timer = setTimeout(() => ctrl.abort(), 10000);
                   fetch(safeUrl, {
@@ -941,6 +1000,7 @@ export default function App() {
                       if (!pendingDlMetaRef.current[track.id]) return;
                       if (res.status >= 400) {
                         NativeStorage.cancelDownload(track.id);
+                        delete dlSpeedRef.current[track.id];
                         delete pendingDlMetaRef.current[track.id];
                         setDlProgress((prev) => {
                           const copy = { ...prev };
@@ -964,6 +1024,9 @@ export default function App() {
                       const cl = res.headers.get('content-length') || '';
                       const totalMatch = /\/(\d+)$/.exec(cr);
                       const totalBytes = totalMatch ? Number(totalMatch[1]) : Number(cl || 0);
+                      if (dlSpeedRef.current[track.id] && totalBytes > 0) {
+                        dlSpeedRef.current[track.id].totalBytes = totalBytes;
+                      }
                       const sizeLabel =
                         totalBytes > 1024 * 1024
                           ? `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`
@@ -989,6 +1052,7 @@ export default function App() {
                 }}
                 onCancelDownload={(id) => {
                   NativeStorage.cancelDownload(id);
+                  delete dlSpeedRef.current[id];
                   delete pendingDlMetaRef.current[id];
                   setDlProgress((prev) => {
                     const copy = { ...prev };
@@ -1221,10 +1285,11 @@ export default function App() {
           style={[
             styles.mini,
             {
-              backgroundColor: theme.card + 'EE',
-              borderColor: theme.border,
+              backgroundColor: 'rgba(26,26,38,0.76)',
+              borderColor: 'rgba(255,255,255,0.22)',
+              borderTopColor: 'rgba(255,255,255,0.36)',
               flexDirection: isRTL ? 'row-reverse' : 'row',
-              bottom: Platform.OS === 'ios' ? 76 : 64,
+              bottom: Platform.OS === 'ios' ? 84 : 74,
             },
           ]}>
           <Artwork uri={currentTrack.artworkURL} size={42} radius={8} accent={theme.accent} iconSize={18} />
@@ -1258,8 +1323,17 @@ export default function App() {
         onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
       />
 
-      {/* Bottom Tab Bar */}
-      <View style={[styles.tabBar, { backgroundColor: theme.tabBar, borderTopColor: theme.border, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+      {/* Floating Liquid Glass Tab Bar Pill */}
+      <View
+        style={[
+          styles.tabBar,
+          {
+            backgroundColor: theme.tabBar,
+            borderColor: theme.border,
+            borderTopColor: 'rgba(255,255,255,0.34)',
+            flexDirection: isRTL ? 'row-reverse' : 'row',
+          },
+        ]}>
         {([
           ['home', '⌂', s.tabHome],
           ['browse', '⊞', s.tabBrowse],
@@ -1268,9 +1342,20 @@ export default function App() {
         ] as ['home' | 'browse' | 'library' | 'search', string, string][]).map(([id, icon, lbl]) => {
           const active = tab === id;
           return (
-            <TouchableOpacity key={id} onPress={() => setTab(id)} style={styles.tabItem}>
-              <Text style={{ fontSize: 20, color: active ? theme.accent : '#8E8E93' }}>{icon}</Text>
-              <Text style={{ fontSize: 10.5, fontWeight: '600', color: active ? theme.accent : '#8E8E93' }}>{lbl}</Text>
+            <TouchableOpacity
+              key={id}
+              onPress={() => setTab(id)}
+              activeOpacity={0.78}
+              style={[
+                styles.tabItem,
+                active && {
+                  backgroundColor: 'rgba(255,255,255,0.14)',
+                  borderWidth: 0.7,
+                  borderColor: 'rgba(255,255,255,0.24)',
+                },
+              ]}>
+              <Text style={{ fontSize: 19, color: active ? theme.accent : 'rgba(255,255,255,0.68)' }}>{icon}</Text>
+              <Text style={{ fontSize: 10.5, fontWeight: active ? '800' : '600', color: active ? '#FFFFFF' : 'rgba(255,255,255,0.62)' }}>{lbl}</Text>
             </TouchableOpacity>
           );
         })}
@@ -1636,52 +1721,164 @@ export default function App() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  otaBanner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, gap: 10 },
+  otaBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 12,
+    marginTop: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 18,
+    borderWidth: 0.9,
+    borderColor: 'rgba(255,255,255,0.32)',
+    gap: 10,
+  },
   otaTitle: { color: '#FFF', fontWeight: '800', fontSize: 13.5 },
   otaSub: { color: '#FFFFFFDD', fontSize: 12 },
   otaBtn: { backgroundColor: '#FFF', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 14 },
   otaBtnTxt: { fontWeight: '800', fontSize: 12.5 },
   header: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 },
   headerTitle: { fontSize: 32, fontWeight: '800', color: '#FFF' },
-  gearBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  gearBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 0.9,
+    borderColor: 'rgba(255,255,255,0.24)',
+    borderTopColor: 'rgba(255,255,255,0.36)',
+  },
   section: { marginBottom: 24 },
   secTitle: { fontSize: 21, fontWeight: '800', color: '#FFF', paddingHorizontal: 16, marginBottom: 12 },
   cardTitle: { color: '#FFF', fontWeight: '600', fontSize: 13.5, marginTop: 6 },
-  cardSub: { color: '#999', fontSize: 12, marginTop: 2 },
-  heroCard: { width: 220, height: 240, borderRadius: 16, overflow: 'hidden' },
-  heroOverlay: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: 'rgba(0,0,0,0.48)' },
-  heroGenre: { color: '#FFFFFFBB', fontSize: 10, fontWeight: '800' },
+  cardSub: { color: 'rgba(255,255,255,0.62)', fontSize: 12, marginTop: 2 },
+  heroCard: {
+    width: 220,
+    height: 240,
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 0.9,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  heroOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    padding: 12,
+    backgroundColor: 'rgba(12,12,20,0.58)',
+    borderTopWidth: 0.6,
+    borderTopColor: 'rgba(255,255,255,0.24)',
+  },
+  heroGenre: { color: '#FFFFFFCC', fontSize: 10, fontWeight: '800' },
   heroTitle: { color: '#FFF', fontSize: 16, fontWeight: '800', marginTop: 2 },
-  heroArtist: { color: '#DDD', fontSize: 12.5 },
+  heroArtist: { color: 'rgba(255,255,255,0.82)', fontSize: 12.5 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 10 },
-  genreTile: { width: '48%', height: 84, borderRadius: 14, justifyContent: 'flex-end', padding: 12 },
+  genreTile: {
+    width: '48%',
+    height: 84,
+    borderRadius: 18,
+    justifyContent: 'flex-end',
+    padding: 12,
+    borderWidth: 0.9,
+    borderColor: 'rgba(255,255,255,0.22)',
+    borderTopColor: 'rgba(255,255,255,0.34)',
+  },
   genreTxt: { color: '#FFF', fontSize: 16, fontWeight: '800' },
   libRow: { alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 0.5 },
   libIcon: { fontSize: 20, width: 26, textAlign: 'center', fontWeight: '700' },
   libLabel: { flex: 1, color: '#FFF', fontSize: 17, fontWeight: '500' },
-  actionBtn: { paddingVertical: 14, borderRadius: 12, alignItems: 'center' },
-  input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, fontSize: 15 },
-  addBtn: { paddingHorizontal: 16, borderRadius: 12, justifyContent: 'center' },
-  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18 },
-  mini: { position: 'absolute', left: 10, right: 10, borderRadius: 16, borderWidth: 0.7, paddingHorizontal: 10, paddingVertical: 8, alignItems: 'center', gap: 10, overflow: 'hidden' },
+  actionBtn: {
+    paddingVertical: 14,
+    borderRadius: 16,
+    alignItems: 'center',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.20)',
+  },
+  input: {
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 15,
+    borderWidth: 0.9,
+    borderColor: 'rgba(255,255,255,0.20)',
+  },
+  addBtn: { paddingHorizontal: 16, borderRadius: 14, justifyContent: 'center' },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 18,
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.20)',
+  },
+  mini: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    borderRadius: 22,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+    gap: 10,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.44,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+  },
   miniTitle: { color: '#FFF', fontWeight: '700', fontSize: 14 },
-  miniSub: { color: '#BBB', fontSize: 12 },
+  miniSub: { color: 'rgba(255,255,255,0.68)', fontSize: 12 },
   miniIcon: { color: '#FFF', fontSize: 20, paddingHorizontal: 4 },
-  miniProgressTrack: { position: 'absolute', left: 10, right: 10, bottom: 0, height: 2, backgroundColor: 'rgba(255,255,255,0.12)' },
-  tabBar: { flexDirection: 'row', borderTopWidth: 0.5, paddingBottom: Platform.OS === 'ios' ? 14 : 6, paddingTop: 8 },
-  tabItem: { flex: 1, alignItems: 'center', gap: 2 },
+  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: 'rgba(255,255,255,0.16)' },
+  tabBar: {
+    flexDirection: 'row',
+    marginHorizontal: 14,
+    marginBottom: Platform.OS === 'ios' ? 8 : 6,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderRadius: 28,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOpacity: 0.46,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    paddingVertical: 6,
+    borderRadius: 22,
+  },
   modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 0.5 },
-  playAllBtn: { paddingVertical: 12, paddingHorizontal: 28, borderRadius: 12, alignItems: 'center' },
-  overlayBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 24 },
-  dialog: { borderRadius: 16, padding: 18 },
+  playAllBtn: { paddingVertical: 12, paddingHorizontal: 28, borderRadius: 16, alignItems: 'center' },
+  overlayBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.64)', justifyContent: 'center', padding: 24 },
+  dialog: {
+    borderRadius: 22,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.24)',
+    borderTopColor: 'rgba(255,255,255,0.36)',
+  },
   dialogTitle: { color: '#FFF', fontSize: 18, fontWeight: '800', marginBottom: 10, textAlign: 'center' },
-  setCard: { borderRadius: 14, padding: 14, gap: 6 },
-  setHead: { color: '#AAA', fontSize: 12, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase' },
+  setCard: {
+    borderRadius: 20,
+    padding: 15,
+    gap: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.20)',
+    borderTopColor: 'rgba(255,255,255,0.32)',
+  },
+  setHead: { color: 'rgba(255,255,255,0.68)', fontSize: 12, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase' },
   setRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
 });
