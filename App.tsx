@@ -19,6 +19,7 @@ import { NextIcon, PauseIcon, PlayIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
+import { MediaFetcherSection, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
 import { getStrings } from './src/i18n';
 import {
   fetchArchiveAlbums,
@@ -134,6 +135,7 @@ export default function App() {
 
   // Downloads & Storage
   const [dlProgress, setDlProgress] = useState<Record<string, number>>({});
+  const [activeDownloadsMeta, setActiveDownloadsMeta] = useState<Record<string, ActiveDownloadMeta>>({});
   const [storageBytes, setStorageBytes] = useState(0);
   const pendingDlMetaRef = useRef<Record<string, Track>>({});
 
@@ -143,7 +145,7 @@ export default function App() {
   const [activePlaylist, setActivePlaylist] = useState<Playlist | null>(null);
   const [activePlaylistTracks, setActivePlaylistTracks] = useState<Track[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
-  const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs'>('menu');
+  const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('menu');
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showURLModal, setShowURLModal] = useState(false);
@@ -417,6 +419,11 @@ export default function App() {
             delete copy[ev.id];
             return copy;
           });
+          setActiveDownloadsMeta((prev) => {
+            const copy = { ...prev };
+            delete copy[ev.id];
+            return copy;
+          });
           const meta = pendingDlMetaRef.current[ev.id];
           delete pendingDlMetaRef.current[ev.id];
           if (meta) {
@@ -434,6 +441,11 @@ export default function App() {
         }),
         DownloadEvents.addListener('onDownloadError', (ev: any) => {
           setDlProgress((prev) => {
+            const copy = { ...prev };
+            delete copy[ev.id];
+            return copy;
+          });
+          setActiveDownloadsMeta((prev) => {
             const copy = { ...prev };
             delete copy[ev.id];
             return copy;
@@ -833,6 +845,7 @@ export default function App() {
             {librarySection === 'menu' && (
               <>
                 {[
+                  { key: 'fetcher' as const, label: isRTL ? 'جلب من رابط وملفاتي' : 'URL Fetcher & My Files', count: state.offlineTracks.length, icon: '⇩' },
                   { key: 'playlists' as const, label: s.playlists, count: state.playlists.length, icon: '♫' },
                   { key: 'downloaded' as const, label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
                   { key: 'favorites' as const, label: s.favorites, count: state.favorites.length, icon: '♥' },
@@ -867,6 +880,60 @@ export default function App() {
                   </View>
                 )}
               </>
+            )}
+
+            {librarySection === 'fetcher' && (
+              <MediaFetcherSection
+                offlineTracks={state.offlineTracks}
+                dlProgress={dlProgress}
+                activeDownloadsMeta={activeDownloadsMeta}
+                accent={theme.accent}
+                cardBg={theme.card}
+                borderColor={theme.border}
+                isRTL={isRTL}
+                onStartDownload={(track, dlUrl, ext, meta) => {
+                  pendingDlMetaRef.current[track.id] = track;
+                  setDlProgress((prev) => ({ ...prev, [track.id]: 0.02 }));
+                  setActiveDownloadsMeta((prev) => ({ ...prev, [track.id]: meta }));
+                  NativeStorage.downloadTrack(track.id, dlUrl, ext);
+                }}
+                onCancelDownload={(id) => {
+                  NativeStorage.cancelDownload(id);
+                  delete pendingDlMetaRef.current[id];
+                  setDlProgress((prev) => {
+                    const copy = { ...prev };
+                    delete copy[id];
+                    return copy;
+                  });
+                  setActiveDownloadsMeta((prev) => {
+                    const copy = { ...prev };
+                    delete copy[id];
+                    return copy;
+                  });
+                }}
+                onPlayTrack={(t, list) => playTrack(t, list)}
+                onRenameTrack={(id, newTitle) => {
+                  persist((prev) => ({
+                    ...prev,
+                    offlineTracks: prev.offlineTracks.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
+                    recentlyPlayed: prev.recentlyPlayed.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
+                    favorites: prev.favorites.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
+                  }));
+                  if (currentTrack?.id === id) {
+                    setCurrentTrack((prev) => (prev ? { ...prev, title: newTitle } : prev));
+                  }
+                }}
+                onDeleteTrack={async (track) => {
+                  if (track.localFileName) {
+                    await NativeStorage.deleteFile(track.localFileName);
+                  }
+                  persist((prev) => ({
+                    ...prev,
+                    offlineTracks: prev.offlineTracks.filter((x) => x.id !== track.id),
+                  }));
+                  setStorageBytes(await NativeStorage.getStorageUsage());
+                }}
+              />
             )}
 
             {librarySection === 'playlists' && (
