@@ -30,6 +30,17 @@ target 'IDMusic' do
         bc.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
         bc.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'
         bc.build_settings['CODE_SIGN_IDENTITY'] = ''
+        if ['fmt', 'RCT-Folly'].include?(target.name)
+          bc.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++17'
+          defs = bc.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] || ['$(inherited)']
+          defs = [defs] if defs.is_a?(String)
+          defs << 'FMT_USE_CONSTEVAL=0' unless defs.include?('FMT_USE_CONSTEVAL=0')
+          bc.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = defs
+          cxx = bc.build_settings['OTHER_CPLUSPLUSFLAGS'] || ['$(inherited)']
+          cxx = [cxx] if cxx.is_a?(String)
+          cxx << '-DFMT_USE_CONSTEVAL=0' unless cxx.include?('-DFMT_USE_CONSTEVAL=0')
+          bc.build_settings['OTHER_CPLUSPLUSFLAGS'] = cxx
+        end
       end
     end
   end
