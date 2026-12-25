@@ -10,4 +10,4 @@
  *   ]
  * }
  */
-export const API_BASE_URL = 'https://YOUR_API_BASE_URL';
+export const API_BASE_URL = 'https://media-api-gamma.vercel.app';
