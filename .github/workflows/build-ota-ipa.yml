@@ -159,7 +159,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.3.0
-          name: "iD Music v2.3.0 — Fast Responsive Downloads + All OTA v2.2.8 Fixes"
+          name: "iD Music v2.3.0 — Fast Responsive Downloads + All OTA v2.2.9 Fixes"
           body: |
             **iD Music v2.3.0 (Build 6)** (`com.idaghamin.music`).
 
@@ -167,11 +167,12 @@ jobs:
             - **Fast Responsive Download Engine (`IDStorageModule`):**
               - Replaced throttled `backgroundSessionConfigurationWithIdentifier:` (`nsurlsessiond` daemon) with `defaultSessionConfiguration` (`NSURLNetworkServiceTypeResponsiveData`, 6 connections/host, proper `-invalidate` lifecycle cleanup so OTA reloads NEVER freeze downloads at `2%` again!).
               - Added `HTTP 2xx` status validation before saving downloaded files, error reporting on invalid URLs, and smooth progress estimation even when `Content-Length` is omitted (`chunked`).
-            - **All OTA Updates Baked In (`v2.2.1` → `v2.2.8`):**
+            - **All OTA Updates Baked In (`v2.2.1` → `v2.2.9`):**
+              - YouTube search tab connected directly to `/search` with built-in official YouTube IFrame Player playback + per-row copy-link button (`✓` confirmation).
               - Word-by-word glowing white `LRCLIB` synced lyrics with zero underline progress bar.
               - Strict artist matching (`idmusic_lrc_cache_v2`) so wrong-artist lyrics never appear.
               - Clean URL Fetcher & Offline **My Files** section inside **Library** (no manual server URL box, FastAPI `detail` error parsing, `format_id`/`url`/`duration` support, transparent `Range` HTTP diagnostics, cache-busted OTA checks).
-              - Embedded OTA version bumped to `16`.
+              - Embedded OTA version bumped to `17`.
           files: iD-Music-OTA-v2.3.0-unsigned.ipa
           draft: false
           prerelease: false

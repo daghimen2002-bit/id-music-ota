@@ -3,7 +3,7 @@
 #import <CommonCrypto/CommonDigest.h>
 
 static NSString * const kIDOTAManifestURL = @"https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json";
-static NSInteger const kIDEmbeddedOTAVersion = 16;
+static NSInteger const kIDEmbeddedOTAVersion = 17;
 
 @implementation IDOTAModule
 
