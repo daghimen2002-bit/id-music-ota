@@ -16,7 +16,6 @@ import { Artwork } from './Artwork';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
-import { NativeAudio } from '../services/native';
 import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
 
 interface Props {
@@ -161,13 +160,13 @@ export const NowPlayingModal: React.FC<Props> = ({
   }, [currentTime, track?.id]);
 
   useEffect(() => {
-    if (!visible || !isPlaying || isBuffering || panel !== 'lyrics') return;
+    if (!visible || !isPlaying || isBuffering || panel !== 'lyrics' || syncedLines.length === 0) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
       setSmoothTime(anchorRef.current.base + Math.max(0, dt) * playbackSpeed);
-    }, 60);
+    }, 90);
     return () => clearInterval(iv);
-  }, [visible, isPlaying, isBuffering, panel, playbackSpeed]);
+  }, [visible, isPlaying, isBuffering, panel, playbackSpeed, syncedLines.length]);
 
   const activeIdx = useMemo(
     () => findActiveLyricIndex(syncedLines, smoothTime),
@@ -551,34 +550,35 @@ export const NowPlayingModal: React.FC<Props> = ({
             ))}
           </View>
 
-          {/* Bottom Mode Bar */}
+          {/* Bottom Quick Mode Pills (duplicates removed; top switcher already handles Lyrics / Artwork / Queue) */}
           <View style={styles.bottomBar}>
-            <TouchableOpacity
-              onPress={() => setPanel(panel === 'lyrics' ? 'art' : 'lyrics')}
-              style={[styles.modeBtn, panel === 'lyrics' && styles.modeActive]}>
-              <Text style={styles.modeTxt}>❞</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => NativeAudio.openAirPlayPicker()} style={styles.modeBtn}>
-              <Text style={styles.modeTxt}>◉</Text>
-            </TouchableOpacity>
             {supportsHaptics && (
               <TouchableOpacity
                 onPress={onToggleHaptics}
-                style={[styles.modeBtn, hapticsEnabled && { backgroundColor: accent + '66' }]}>
-                <Text style={styles.modeTxt}>〰</Text>
+                activeOpacity={0.72}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={[
+                  styles.modePill,
+                  hapticsEnabled && { backgroundColor: accent + '55', borderColor: accent },
+                ]}>
+                <Text style={styles.modeTxt}>
+                  {isRTL ? '〰 الاهتزاز' : '〰 Haptics'}
+                </Text>
               </TouchableOpacity>
             )}
             <TouchableOpacity
               onPress={() => onSetSleep(sleepMinLeft > 0 ? 0 : 30)}
-              style={[styles.modeBtn, sleepMinLeft > 0 && { backgroundColor: accent + '66' }]}>
-              <Text style={[styles.modeTxt, { fontSize: 15 }]}>
-                {sleepMinLeft > 0 ? `${sleepMinLeft}m` : '☾'}
+              activeOpacity={0.72}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              style={[
+                styles.modePill,
+                sleepMinLeft > 0 && { backgroundColor: accent + '55', borderColor: accent },
+              ]}>
+              <Text style={styles.modeTxt}>
+                {sleepMinLeft > 0
+                  ? (isRTL ? `☾ ${sleepMinLeft} د` : `☾ ${sleepMinLeft}m`)
+                  : (isRTL ? '☾ مؤقت النوم' : '☾ Sleep Timer')}
               </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => setPanel(panel === 'queue' ? 'art' : 'queue')}
-              style={[styles.modeBtn, panel === 'queue' && styles.modeActive]}>
-              <Text style={styles.modeTxt}>☰</Text>
             </TouchableOpacity>
           </View>
         </SafeAreaView>
@@ -659,8 +659,18 @@ const styles = StyleSheet.create({
   utilRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginBottom: 10 },
   tinyPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
   tinyTxt: { color: '#FFF', fontSize: 11.5, fontWeight: '700' },
-  bottomBar: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 8 },
-  modeBtn: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
-  modeActive: { backgroundColor: 'rgba(255,255,255,0.24)' },
-  modeTxt: { color: '#FFFFFFCC', fontSize: 18, fontWeight: '700' },
+  bottomBar: { flexDirection: 'row', justifyContent: 'center', gap: 12, paddingTop: 2 },
+  modePill: {
+    flex: 1,
+    maxWidth: 180,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.11)',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeTxt: { color: '#FFFFFFEE', fontSize: 13, fontWeight: '700' },
 });
