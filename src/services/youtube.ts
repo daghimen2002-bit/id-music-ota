@@ -1,5 +1,6 @@
 import type { Track } from '../types';
 import { NativeStorage } from './native';
+import { SYNC_BASE_URL } from './cloudSync';
 
 const YT_KEY_STORAGE = 'idmusic_yt_api_key_v1';
 const JAMENDO_ID_STORAGE = 'idmusic_jamendo_client_id_v1';
@@ -42,18 +43,30 @@ export interface YouTubeSearchResponse {
 }
 
 /**
- * Official YouTube Data API v3 search (`videoCategoryId=10` Music + `videoEmbeddable=true`).
- * Results play strictly inside the visible official YouTube IFrame Player API view — zero local audio ripping.
+ * Official YouTube Data API v3 search (`videoEmbeddable=true`).
+ * By default routes securely through the user's `id-music-sync` Cloud Run proxy so ZERO API key is pasted into the app!
+ * Falls back to a local on-device key only if provided in Settings.
  */
-export async function searchYouTubeAPI(query: string, apiKey: string, maxResults = 16): Promise<YouTubeSearchResponse> {
+export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 16): Promise<YouTubeSearchResponse> {
   const q = query.trim();
   const key = apiKey.trim();
   if (!q) return { tracks: [] };
-  if (!key) return { tracks: [], error: 'missing_key' };
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
+  const timer = setTimeout(() => ctrl.abort(), 8500);
   try {
+    if (!key) {
+      const pRes = await fetch(
+        `${SYNC_BASE_URL}/api/yt-search?q=${encodeURIComponent(q)}&max=${maxResults}`,
+        { signal: ctrl.signal },
+      );
+      const pData = await pRes.json();
+      if (!pRes.ok) {
+        return { tracks: [], error: pData?.error || `HTTP ${pRes.status}` };
+      }
+      return { tracks: Array.isArray(pData?.tracks) ? pData.tracks : [] };
+    }
+
     const searchURL =
       `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video` +
       `&videoEmbeddable=true&maxResults=${maxResults}` +

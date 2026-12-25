@@ -520,7 +520,7 @@ export default function App() {
       return;
     }
 
-    const ytPromise = f === 'all' && ytApiKey ? searchYouTubeAPI(q, ytApiKey, 10) : Promise.resolve({ tracks: [] as Track[], error: undefined });
+    const ytPromise = f === 'all' ? searchYouTubeAPI(q, ytApiKey, 10) : Promise.resolve({ tracks: [] as Track[], error: undefined });
     const jamPromise = f === 'all' && jamendoClientId ? searchJamendoAPI(q, jamendoClientId, 8) : Promise.resolve({ tracks: [] as Track[], error: undefined });
 
     const [{ tracks: fast, expansionHints }, ytRes, jamRes] = await Promise.all([
@@ -529,7 +529,9 @@ export default function App() {
       jamPromise,
     ]);
     if (searchTokenRef.current !== tok) return;
-    if (ytRes.error && f === 'all' && ytApiKey) setYtSearchErr(ytRes.error);
+    if (ytRes.error && f === 'all' && ytRes.error !== 'youtube_proxy_not_configured') {
+      setYtSearchErr(ytRes.error);
+    }
 
     const combined = [...ytRes.tracks, ...jamRes.tracks, ...fast];
     const ranked = ytRes.tracks.length > 0
@@ -971,6 +973,8 @@ export default function App() {
                     ? (searchFilter === 'jamendo'
                         ? (isRTL ? 'أضف مفتاح Jamendo Client ID المجاني من الإعدادات لتفعيل بحث Jamendo.' : 'Add your free Jamendo Client ID in Settings to enable Jamendo search.')
                         : (isRTL ? 'أضف مفتاح YouTube Data API v3 من الإعدادات لتفعيل بحث YouTube المباشر داخل التطبيق.' : 'Add your YouTube Data API v3 key in Settings to enable in-app YouTube search.'))
+                    : ytSearchErr === 'youtube_proxy_not_configured'
+                    ? (isRTL ? 'جاري إكمال ربط خادم بحث YouTube الرسمي...' : 'YouTube search server proxy is not yet configured.')
                     : `API: ${ytSearchErr}`}
                 </Text>
                 {ytSearchErr === 'missing_key' && (
