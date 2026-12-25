@@ -11,7 +11,7 @@ interface Props {
  * Pure React Native luminous aurora mesh behind translucent acrylic glass surfaces.
  * Gives cards, sheets, and floating pills real Liquid Glass depth with zero native blur pods.
  */
-export const AcrylicBackdrop: React.FC<Props> = ({ themeStyle, accent }) => {
+export const AcrylicBackdrop: React.FC<Props> = React.memo(({ themeStyle, accent }) => {
   const c1 = themeStyle === 'idBlue' ? '#0A84FF' : themeStyle === 'youtubeMusic' ? '#FF0033' : '#FA2D48';
   const c2 = themeStyle === 'idBlue' ? '#5E5CE6' : themeStyle === 'youtubeMusic' ? '#9B1D55' : '#7C3AED';
   const c3 = themeStyle === 'idBlue' ? '#00C7BE' : themeStyle === 'youtubeMusic' ? '#2B1420' : '#0EA5E9';
@@ -83,7 +83,7 @@ export const AcrylicBackdrop: React.FC<Props> = ({ themeStyle, accent }) => {
       <View style={[StyleSheet.absoluteFillObject, styles.veil]} />
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   orb: {

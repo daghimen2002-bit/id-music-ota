@@ -102,11 +102,11 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [draft, setDraft] = useState('');
   const [barWidth, setBarWidth] = useState(300);
 
-  // Synced LRCLIB lyrics state
+  // Synced multi-source lyrics state (LRCLIB + Kugou LRC + lyrics.ovh)
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
-  const [lyricsSource, setLyricsSource] = useState<'lrclib' | 'custom' | 'none'>('none');
+  const [lyricsSource, setLyricsSource] = useState<'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'none'>('none');
 
   const scrollRef = useRef<ScrollView>(null);
   const lineLayouts = useRef<Record<number, { y: number; h: number }>>({});
@@ -124,7 +124,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     lastScrolledIdx.current = -1;
   }, [track?.id]);
 
-  // Auto-fetch time-synced LRC lyrics from LRCLIB (or use saved custom lyrics)
+  // Auto-fetch time-synced LRC lyrics from LRCLIB / Kugou / lyrics.ovh (or use saved custom lyrics)
   useEffect(() => {
     if (!track) return;
     let alive = true;
@@ -149,7 +149,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     return () => {
       alive = false;
     };
-  }, [track?.id, lyrics]);
+  }, [track?.id, track?.title, track?.artist, lyrics]);
 
   const [smoothTime, setSmoothTime] = useState(currentTime);
   const anchorRef = useRef({ base: currentTime, at: Date.now() });
@@ -214,6 +214,8 @@ export const NowPlayingModal: React.FC<Props> = ({
     }, 3500);
   };
 
+  if (!visible) return null;
+
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <View style={styles.root}>
@@ -222,7 +224,7 @@ export const NowPlayingModal: React.FC<Props> = ({
           <Image
             source={{ uri: track.artworkURL }}
             style={StyleSheet.absoluteFillObject}
-            blurRadius={55}
+            blurRadius={28}
             resizeMode="cover"
           />
         )}
@@ -293,9 +295,15 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
                   <Text style={styles.syncBadge}>
                     {syncedLines.length > 0
-                      ? isRTL ? 'كلمات متزامنة ●' : '● Synced Lyrics'
+                      ? isRTL
+                        ? `كلمات متزامنة ● ${lyricsSource === 'kugou' ? '(Kugou)' : lyricsSource === 'lrclib' ? '(LRCLIB)' : ''}`.trim()
+                        : `● Synced Lyrics ${lyricsSource === 'kugou' ? '(Kugou)' : lyricsSource === 'lrclib' ? '(LRCLIB)' : ''}`.trim()
                       : lyricsSource === 'custom'
                       ? isRTL ? 'كلمات محفوظة' : 'Saved Lyrics'
+                      : lyricsSource === 'lyricsovh' && plainLyrics
+                      ? isRTL ? 'كلمات · lyrics.ovh' : 'Lyrics · lyrics.ovh'
+                      : lyricsSource === 'kugou' && plainLyrics
+                      ? isRTL ? 'كلمات · Kugou' : 'Lyrics · Kugou'
                       : loadingLyrics
                       ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
                       : s.lyrics}

@@ -10,13 +10,55 @@ export interface LyricLine {
 export interface LyricsResult {
   synced: LyricLine[];
   plain: string;
-  source: 'lrclib' | 'custom' | 'none';
+  source: 'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'none';
 }
 
-const CACHE_KEY = 'idmusic_lrc_cache_v2';
-const MAX_CACHE = 80;
+const CACHE_KEY = 'idmusic_lrc_cache_v3';
+const MAX_CACHE = 100;
 
-let memCache: Record<string, { rawSynced?: string; plain?: string; ts: number }> | null = null;
+let memCache: Record<string, { rawSynced?: string; plain?: string; src?: LyricsResult['source']; ts: number }> | null = null;
+
+function decodeBase64UTF8(b64: string): string {
+  if (!b64) return '';
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const clean = b64.replace(/[^A-Za-z0-9+/=]/g, '');
+  const bytes: number[] = [];
+  let i = 0;
+  while (i < clean.length) {
+    const e1 = alphabet.indexOf(clean[i++]);
+    const e2 = alphabet.indexOf(clean[i++]);
+    const e3 = clean[i] === '=' ? -1 : alphabet.indexOf(clean[i]); i++;
+    const e4 = clean[i] === '=' ? -1 : alphabet.indexOf(clean[i]); i++;
+    if (e1 < 0 || e2 < 0) break;
+    bytes.push((e1 << 2) | (e2 >> 4));
+    if (e3 >= 0) bytes.push(((e2 & 15) << 4) | (e3 >> 2));
+    if (e4 >= 0) bytes.push(((e3 & 3) << 6) | e4);
+  }
+  // Decode UTF-8 byte sequence safely in Hermes without relying on atob/TextDecoder
+  let out = '';
+  let j = 0;
+  while (j < bytes.length) {
+    const b1 = bytes[j++];
+    if (b1 < 0x80) {
+      out += String.fromCharCode(b1);
+    } else if (b1 >= 0xc0 && b1 < 0xe0 && j < bytes.length) {
+      const b2 = bytes[j++];
+      out += String.fromCharCode(((b1 & 0x1f) << 6) | (b2 & 0x3f));
+    } else if (b1 >= 0xe0 && b1 < 0xf0 && j + 1 < bytes.length) {
+      const b2 = bytes[j++];
+      const b3 = bytes[j++];
+      out += String.fromCharCode(((b1 & 0x0f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f));
+    } else if (b1 >= 0xf0 && j + 2 < bytes.length) {
+      const b2 = bytes[j++];
+      const b3 = bytes[j++];
+      const b4 = bytes[j++];
+      let cp = ((b1 & 0x07) << 18) | ((b2 & 0x3f) << 12) | ((b3 & 0x3f) << 6) | (b4 & 0x3f);
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    }
+  }
+  return out.replace(/^\uFEFF/, '');
+}
 
 async function loadCache() {
   if (memCache) return memCache;
@@ -31,7 +73,7 @@ async function loadCache() {
   return memCache;
 }
 
-async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: string }) {
+async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: string; src?: LyricsResult['source'] }) {
   const cache = await loadCache();
   cache[id] = { ...entry, ts: Date.now() };
   const keys = Object.keys(cache);
@@ -215,9 +257,86 @@ function isJunkSavedLyrics(text?: string): boolean {
   return false;
 }
 
+function cleanKugouLRC(raw: string): { rawSynced: string; plain: string } {
+  const syncedLines: string[] = [];
+  const plainLines: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Skip LRC metadata headers like [ar:...], [ti:...], [id:...], [hash:...], [offset:...]
+    if (/^\[(?:id|ar|ti|al|by|hash|sign|qq|total|offset|language|kana):/i.test(trimmed)) continue;
+    const textOnly = trimmed.replace(/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/g, '').trim();
+    if (!textOnly) continue;
+    if (/^(?:written\s+by|composed\s+by|produced\s+by|lyricist|composer)\s*[:：]/i.test(textOnly)) continue;
+    if (/^\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/.test(trimmed)) {
+      syncedLines.push(trimmed);
+    }
+    plainLines.push(textOnly);
+  }
+  return {
+    rawSynced: syncedLines.join('\n').trim(),
+    plain: plainLines.join('\n').trim(),
+  };
+}
+
+async function fetchKugouSyncedLyrics(
+  title: string,
+  artist: string,
+  duration?: number
+): Promise<{ rawSynced: string; plain: string } | null> {
+  const query = `${title} ${artist}`.trim();
+  if (query.length < 3) return null;
+
+  const searchData = await fetchJSON(
+    `https://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=5&platform=WebFilter`,
+    5500
+  );
+  const songs: any[] = Array.isArray(searchData?.data?.lists) ? searchData.data.lists : [];
+  if (!songs.length) return null;
+
+  const hasArtist = normText(artist).length >= 3;
+  const matched = hasArtist
+    ? songs.filter((x) => artistMatches(String(x?.SingerName || ''), String(x?.SongName || ''), artist))
+    : songs;
+  if (hasArtist && matched.length === 0) return null;
+
+  if (duration && duration > 45 && duration < 900) {
+    matched.sort(
+      (a, b) => Math.abs((Number(a?.Duration) || 0) - duration) - Math.abs((Number(b?.Duration) || 0) - duration)
+    );
+  }
+
+  for (const song of matched.slice(0, 2)) {
+    const hash = typeof song?.FileHash === 'string' ? song.FileHash.trim() : '';
+    if (!hash) continue;
+    const candData = await fetchJSON(
+      `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(query)}&hash=${encodeURIComponent(hash)}`,
+      5000
+    );
+    const cands: any[] = Array.isArray(candData?.candidates) ? candData.candidates : [];
+    const best = cands[0];
+    if (!best?.id || !best?.accesskey) continue;
+    const dl = await fetchJSON(
+      `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(String(best.id))}&accesskey=${encodeURIComponent(String(best.accesskey))}&fmt=lrc&charset=utf8`,
+      5500
+    );
+    const content = typeof dl?.content === 'string' ? dl.content : '';
+    if (!content) continue;
+    const decoded = decodeBase64UTF8(content);
+    const cleaned = cleanKugouLRC(decoded);
+    if (cleaned.rawSynced.length > 30 || cleaned.plain.length > 30) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
 /**
- * Fetches time-synced LRC lyrics from LRCLIB (free & legal community database).
- * Supports both Arabic and English tracks, with strict artist matching so unrelated songs never appear!
+ * Fetches time-synced LRC lyrics from multiple free, legal sources:
+ * 1) LRCLIB (synced + plain)
+ * 2) Kugou Synced LRC (great coverage for English & transliterated Arabic songs)
+ * 3) api.lyrics.ovh (plain fallback)
+ * Strict artist matching prevents unrelated songs from ever appearing.
  */
 export async function fetchSyncedLyrics(track: Track, customText?: string): Promise<LyricsResult> {
   if (customText && !isJunkSavedLyrics(customText)) {
@@ -231,7 +350,7 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     return {
       synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
       plain: hit.plain || '',
-      source: 'lrclib',
+      source: hit.src || 'lrclib',
     };
   }
 
@@ -330,7 +449,7 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   if (found) {
     const rawSynced = typeof found.syncedLyrics === 'string' ? found.syncedLyrics.trim() : '';
     const plain = typeof found.plainLyrics === 'string' ? found.plainLyrics.trim() : '';
-    await saveCacheEntry(track.id, { rawSynced, plain });
+    await saveCacheEntry(track.id, { rawSynced, plain, src: 'lrclib' });
     return {
       synced: rawSynced ? parseLRC(rawSynced) : [],
       plain,
@@ -338,7 +457,26 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     };
   }
 
-  // Secondary free legal plain-lyrics fallback: api.lyrics.ovh (requires exact artist + title!)
+  // Source #2: Kugou HTTPS Synced LRC (covers English + many Arabic songs missed by LRCLIB!)
+  const kugouAttempts: Array<[string, string]> = [];
+  if (canonTitle && canonArtist) kugouAttempts.push([canonTitle, canonArtist]);
+  if (title && artist && (title !== canonTitle || artist !== canonArtist)) {
+    kugouAttempts.push([title, artist]);
+  }
+  if (!kugouAttempts.length && title) kugouAttempts.push([title, '']);
+  for (const [kt, ka] of kugouAttempts) {
+    const kg = await fetchKugouSyncedLyrics(kt, ka, dur);
+    if (kg) {
+      await saveCacheEntry(track.id, { rawSynced: kg.rawSynced, plain: kg.plain, src: 'kugou' });
+      return {
+        synced: kg.rawSynced ? parseLRC(kg.rawSynced) : [],
+        plain: kg.plain,
+        source: 'kugou',
+      };
+    }
+  }
+
+  // Source #3: free legal plain-lyrics fallback api.lyrics.ovh (requires exact artist + title!)
   if (canonArtist && canonTitle) {
     const ovh = await fetchJSON(
       `https://api.lyrics.ovh/v1/${encodeURIComponent(canonArtist)}/${encodeURIComponent(canonTitle)}`,
@@ -346,8 +484,8 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     );
     const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
     if (ovhText.length > 30) {
-      await saveCacheEntry(track.id, { rawSynced: '', plain: ovhText });
-      return { synced: [], plain: ovhText, source: 'lrclib' };
+      await saveCacheEntry(track.id, { rawSynced: '', plain: ovhText, src: 'lyricsovh' });
+      return { synced: [], plain: ovhText, source: 'lyricsovh' };
     }
   }
 

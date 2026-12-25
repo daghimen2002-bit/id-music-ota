@@ -21,7 +21,7 @@ interface Props {
   onDelete?: () => void;
 }
 
-export const TrackRow: React.FC<Props> = ({
+export const TrackRow: React.FC<Props> = React.memo(({
   track,
   isCurrent,
   isFavorite,
@@ -160,7 +160,24 @@ export const TrackRow: React.FC<Props> = ({
       </View>
     </TouchableOpacity>
   );
-};
+}, (prev, next) => (
+  prev.track.id === next.track.id &&
+  prev.track.title === next.track.title &&
+  prev.track.artist === next.track.artist &&
+  prev.track.artworkURL === next.track.artworkURL &&
+  prev.track.duration === next.track.duration &&
+  prev.isCurrent === next.isCurrent &&
+  prev.isFavorite === next.isFavorite &&
+  prev.isDownloaded === next.isDownloaded &&
+  prev.dlProgress === next.dlProgress &&
+  prev.accent === next.accent &&
+  prev.isRTL === next.isRTL &&
+  prev.indexNumber === next.indexNumber &&
+  prev.copied === next.copied &&
+  Boolean(prev.onDelete) === Boolean(next.onDelete) &&
+  Boolean(prev.onDownload) === Boolean(next.onDownload) &&
+  Boolean(prev.onCopyLink) === Boolean(next.onCopyLink)
+));
 
 const styles = StyleSheet.create({
   row: {

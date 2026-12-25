@@ -182,12 +182,22 @@ export default function App() {
   const idxRef = useRef(currentIndex);
   const repeatRef = useRef(repeatMode);
   const isPlayingRef = useRef(isPlaying);
+  const isBufferingRef = useRef(isBuffering);
+  const durationRef = useRef(duration);
+  const hapticsStateRef = useRef(hapticsState);
+  const nowPlayingOpenRef = useRef(showNowPlaying);
+  const lastTimeEmitRef = useRef(0);
+  const lastTimeValRef = useRef(0);
   const toggleGuardUntilRef = useRef(0);
   const stateRef = useRef(state);
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { idxRef.current = currentIndex; }, [currentIndex]);
   useEffect(() => { repeatRef.current = repeatMode; }, [repeatMode]);
   useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
+  useEffect(() => { isBufferingRef.current = isBuffering; }, [isBuffering]);
+  useEffect(() => { durationRef.current = duration; }, [duration]);
+  useEffect(() => { hapticsStateRef.current = hapticsState; }, [hapticsState]);
+  useEffect(() => { nowPlayingOpenRef.current = showNowPlaying; }, [showNowPlaying]);
   useEffect(() => { stateRef.current = state; }, [state]);
 
   const cloudSessionRef = useRef<CloudSession | null>(null);
@@ -555,14 +565,36 @@ export default function App() {
         AudioEvents.addListener('onPlaybackState', (ev: any) => {
           if (Date.now() > toggleGuardUntilRef.current) {
             const playing = Boolean(ev.isPlaying);
-            isPlayingRef.current = playing;
-            setIsPlaying(playing);
+            if (playing !== isPlayingRef.current) {
+              isPlayingRef.current = playing;
+              setIsPlaying(playing);
+            }
           }
-          setIsBuffering(Boolean(ev.isBuffering));
-          if (typeof ev.currentTime === 'number') setCurrentTime(ev.currentTime);
-          if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
-          if (ev.hapticsState === 'analyzing' || ev.hapticsState === 'synced' || ev.hapticsState === 'idle') {
+          const buff = Boolean(ev.isBuffering);
+          if (buff !== isBufferingRef.current) {
+            isBufferingRef.current = buff;
+            setIsBuffering(buff);
+          }
+          if (typeof ev.duration === 'number' && ev.duration > 0 && Math.abs(ev.duration - durationRef.current) >= 0.5) {
+            durationRef.current = ev.duration;
+            setDuration(ev.duration);
+          }
+          if (
+            (ev.hapticsState === 'analyzing' || ev.hapticsState === 'synced' || ev.hapticsState === 'idle') &&
+            ev.hapticsState !== hapticsStateRef.current
+          ) {
+            hapticsStateRef.current = ev.hapticsState;
             setHapticsState(ev.hapticsState);
+          }
+          if (typeof ev.currentTime === 'number') {
+            const now = Date.now();
+            const jumped = Math.abs(ev.currentTime - lastTimeValRef.current) >= 0.7;
+            const minGap = nowPlayingOpenRef.current ? 450 : 1200;
+            if (jumped || now - lastTimeEmitRef.current >= minGap) {
+              lastTimeEmitRef.current = now;
+              lastTimeValRef.current = ev.currentTime;
+              setCurrentTime(ev.currentTime);
+            }
           }
         }),
         AudioEvents.addListener('onTrackEnded', () => {
