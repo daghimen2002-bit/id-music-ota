@@ -68,7 +68,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
   NSError *err = nil;
   [session setCategory:AVAudioSessionCategoryPlayback
                   mode:AVAudioSessionModeDefault
-                policy:AVAudioSessionRouteSharingPolicyLongFormAudio
+    routeSharingPolicy:AVAudioSessionRouteSharingPolicyLongFormAudio
                options:0
                  error:&err];
   if (err) {
