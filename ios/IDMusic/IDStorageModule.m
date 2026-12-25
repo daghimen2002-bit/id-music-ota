@@ -3,6 +3,7 @@
 #import <SafariServices/SafariServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
+#include <math.h>
 
 @interface IDStorageModule () <NSURLSessionDownloadDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong) NSURLSession *dlSession;
@@ -33,12 +34,22 @@ RCT_EXPORT_MODULE(IDStorageModule);
   if (self) {
     _taskMap = [NSMutableDictionary dictionary];
     _activeTasks = [NSMutableDictionary dictionary];
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:@"com.idaghamin.music.ota.downloads"];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
     cfg.discretionary = NO;
-    cfg.sessionSendsLaunchEvents = YES;
+    cfg.waitsForConnectivity = YES;
+    cfg.timeoutIntervalForRequest = 30.0;
+    cfg.timeoutIntervalForResource = 600.0;
+    cfg.httpMaximumConnectionsPerHost = 6;
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    cfg.networkServiceType = NSURLNetworkServiceTypeResponsiveData;
     _dlSession = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
   }
   return self;
+}
+
+- (void)invalidate {
+  [_dlSession invalidateAndCancel];
+  _dlSession = nil;
 }
 
 + (NSURL *)docsDir {
@@ -109,7 +120,14 @@ RCT_EXPORT_METHOD(setItem:(NSString *)key value:(NSString *)value resolver:(RCTP
 RCT_EXPORT_METHOD(downloadTrack:(NSString *)trackID url:(NSString *)urlStr ext:(NSString *)ext) {
   if (_activeTasks[trackID]) return;
   NSURL *url = [NSURL URLWithString:urlStr ?: @""];
-  if (!url) return;
+  if (!url) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self->_hasListeners) {
+        [self sendEventWithName:@"onDownloadError" body:@{ @"id": trackID ?: @"", @"error": @"Invalid download URL" }];
+      }
+    });
+    return;
+  }
   NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
   [req setValue:@"iDMusic/2.0 iOS" forHTTPHeaderField:@"User-Agent"];
   NSURLSessionDownloadTask *task = [_dlSession downloadTaskWithRequest:req];
@@ -275,11 +293,17 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
 
 // MARK: - NSURLSessionDownloadDelegate
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didWriteData:(int64_t)bytesWritten totalBytesWritten:(int64_t)totalBytesWritten totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
-  if (totalBytesExpectedToWrite <= 0 || !_hasListeners) return;
-  double p = (double)totalBytesWritten / (double)totalBytesExpectedToWrite;
+  if (!_hasListeners) return;
+  double p;
+  if (totalBytesExpectedToWrite > 0) {
+    p = (double)totalBytesWritten / (double)totalBytesExpectedToWrite;
+  } else {
+    // Unknown Content-Length (chunked): show smooth progressive estimate up to 90%
+    p = 0.05 + 0.85 * (1.0 - exp(-(double)totalBytesWritten / (6.0 * 1024.0 * 1024.0)));
+  }
   NSString *tid = downloadTask.taskDescription ?: @"";
   dispatch_async(dispatch_get_main_queue(), ^{
-    [self sendEventWithName:@"onDownloadProgress" body:@{ @"id": tid, @"progress": @(MIN(MAX(p, 0.01), 0.99)) }];
+    [self sendEventWithName:@"onDownloadProgress" body:@{ @"id": tid, @"progress": @(MIN(MAX(p, 0.02), 0.99)) }];
   });
 }
 
@@ -289,6 +313,19 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
   if (!info) return;
   NSString *tid = info[@"id"];
   NSString *ext = info[@"ext"] ?: @"mp3";
+
+  NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)downloadTask.response : nil;
+  if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
+    NSString *msg = [NSString stringWithFormat:@"HTTP %ld", (long)http.statusCode];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self->_activeTasks removeObjectForKey:tid];
+      if (self->_hasListeners) {
+        [self sendEventWithName:@"onDownloadError" body:@{ @"id": tid, @"error": msg }];
+      }
+    });
+    return;
+  }
+
   NSString *fileName = [NSString stringWithFormat:@"%@.%@", [self safeFileKey:tid], ext];
   NSURL *dest = [[IDStorageModule downloadsDir] URLByAppendingPathComponent:fileName];
   NSFileManager *fm = [NSFileManager defaultManager];

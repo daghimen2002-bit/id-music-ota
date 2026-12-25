@@ -79,8 +79,8 @@ jobs:
             end
             target.build_configurations.each do |bc|
               bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music"
-              bc.build_settings["MARKETING_VERSION"] = "2.2.0"
-              bc.build_settings["CURRENT_PROJECT_VERSION"] = "5"
+              bc.build_settings["MARKETING_VERSION"] = "2.3.0"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "6"
               bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
               bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
               bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
@@ -137,42 +137,41 @@ jobs:
           print('PLIST:', p.get('CFBundleDisplayName'), p.get('CFBundleIdentifier'), p.get('CFBundleShortVersionString'), p.get('CFBundleVersion'))
           assert p.get('CFBundleDisplayName') == 'iD Music'
           assert p.get('CFBundleIdentifier') == 'com.idaghamin.music'
-          assert p.get('CFBundleShortVersionString') == '2.2.0'
+          assert p.get('CFBundleShortVersionString') == '2.3.0'
           assert 'audio' in (p.get('UIBackgroundModes') or [])
           "
           ls -lh "$APP_PATH/main.jsbundle" "$APP_PATH/Assets.car"
           file "$APP_PATH/IDMusic"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
-          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.2.0-unsigned.ipa" Payload)
-          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.2.0-unsigned.ipa" | tail -n 5
-          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.2.0-unsigned.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.3.0-unsigned.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.3.0-unsigned.ipa" | tail -n 5
+          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.3.0-unsigned.ipa"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iD-Music-OTA-v2.2.0-unsigned-ipa
-          path: iD-Music-OTA-v2.2.0-unsigned.ipa
+          name: iD-Music-OTA-v2.3.0-unsigned-ipa
+          path: iD-Music-OTA-v2.3.0-unsigned.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release v2.2.0
+      - name: Publish GitHub Release v2.3.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.2.0
-          name: "iD Music v2.2.0 — Official YouTube Data API v3 + Built-in IFrame Player + Audius/Jamendo"
+          tag_name: v2.3.0
+          name: "iD Music v2.3.0 — Fast Responsive Downloads + All OTA v2.2.8 Fixes"
           body: |
-            **iD Music v2.2.0 (Build 5)** (`com.idaghamin.music`).
+            **iD Music v2.3.0 (Build 6)** (`com.idaghamin.music`).
 
-            ### What's New in v2.2.0
-            - **Official Built-in YouTube IFrame Player API (`IDYouTubeViewManager`):**
-              - Visible `WKWebView` embedding `https://www.youtube.com/iframe_api` directly inside `iD Music` — no Safari bar, no leaving the app, zero local audio storage!
-              - Proper `origin: https://idaghamin.app` & `strict-origin-when-cross-origin` referrer to avoid YouTube Error 152/153.
-              - Live `progress` events drive **glowing white `LRCLIB` synced lyrics** right beneath the video — tap any line to jump!
-            - **Official YouTube Data API v3 + Jamendo API v3 Search:**
-              - Paste your own free **YouTube Data API v3 Key** (and optional **Jamendo Client ID**) securely on-device inside **Settings** (never hardcoded in GitHub!).
-              - **Instant Search-as-You-Type (`350ms` debounce)** across **YouTube**, **Audius** (zero key, full direct streaming), **Jamendo**, **Deezer**, **iTunes**, and **Internet Archive**!
-            - Includes all **OTA v2.1.1** fixes: instant optimistic Play/Pause toggle, clean `LRCLIB` synced lyrics, strict Arabic relevance ranking (zero Bengali/Quran spam), crisp monochrome Apple Music icons, and unclipped switcher pills.
-            - Embedded OTA version bumped to `7`.
-          files: iD-Music-OTA-v2.2.0-unsigned.ipa
+            ### What's Fixed in v2.3.0
+            - **Fast Responsive Download Engine (`IDStorageModule`):**
+              - Replaced throttled `backgroundSessionConfigurationWithIdentifier:` (`nsurlsessiond` daemon) with `defaultSessionConfiguration` (`NSURLNetworkServiceTypeResponsiveData`, 6 connections/host, proper `-invalidate` lifecycle cleanup so OTA reloads NEVER freeze downloads at `2%` again!).
+              - Added `HTTP 2xx` status validation before saving downloaded files, error reporting on invalid URLs, and smooth progress estimation even when `Content-Length` is omitted (`chunked`).
+            - **All OTA Updates Baked In (`v2.2.1` → `v2.2.8`):**
+              - Word-by-word glowing white `LRCLIB` synced lyrics with zero underline progress bar.
+              - Strict artist matching (`idmusic_lrc_cache_v2`) so wrong-artist lyrics never appear.
+              - Clean URL Fetcher & Offline **My Files** section inside **Library** (no manual server URL box, FastAPI `detail` error parsing, `format_id`/`url`/`duration` support, transparent `Range` HTTP diagnostics, cache-busted OTA checks).
+              - Embedded OTA version bumped to `16`.
+          files: iD-Music-OTA-v2.3.0-unsigned.ipa
           draft: false
           prerelease: false
