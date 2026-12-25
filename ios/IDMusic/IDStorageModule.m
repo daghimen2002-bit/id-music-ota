@@ -3,12 +3,15 @@
 #import <SafariServices/SafariServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #include <math.h>
 
 @interface IDStorageModule () <NSURLSessionDownloadDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong) NSURLSession *dlSession;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *taskMap;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSURLSessionDownloadTask *> *activeTasks;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastProgressTime;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastProgressPct;
 @property (nonatomic, copy) RCTPromiseResolveBlock pickerResolve;
 @property (nonatomic, assign) BOOL pickerIsBackup;
 @property (nonatomic, assign) BOOL hasListeners;
@@ -34,6 +37,8 @@ RCT_EXPORT_MODULE(IDStorageModule);
   if (self) {
     _taskMap = [NSMutableDictionary dictionary];
     _activeTasks = [NSMutableDictionary dictionary];
+    _lastProgressTime = [NSMutableDictionary dictionary];
+    _lastProgressPct = [NSMutableDictionary dictionary];
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
     cfg.discretionary = NO;
     cfg.waitsForConnectivity = YES;
@@ -301,9 +306,27 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
     // Unknown Content-Length (chunked): show smooth progressive estimate up to 90%
     p = 0.05 + 0.85 * (1.0 - exp(-(double)totalBytesWritten / (6.0 * 1024.0 * 1024.0)));
   }
+  double clamped = MIN(MAX(p, 0.02), 0.99);
+  NSInteger intPct = (NSInteger)llround(clamped * 100.0);
   NSString *tid = downloadTask.taskDescription ?: @"";
+  NSTimeInterval now = CACurrentMediaTime();
+
+  BOOL shouldEmit = NO;
+  @synchronized(_lastProgressTime) {
+    NSNumber *prevTime = _lastProgressTime[tid];
+    NSNumber *prevPct = _lastProgressPct[tid];
+    double dt = prevTime ? (now - prevTime.doubleValue) : 999.0;
+    NSInteger dp = prevPct ? llabs(intPct - prevPct.integerValue) : 100;
+    if (dt >= 0.30 || dp >= 3 || intPct >= 99) {
+      _lastProgressTime[tid] = @(now);
+      _lastProgressPct[tid] = @(intPct);
+      shouldEmit = YES;
+    }
+  }
+  if (!shouldEmit) return;
+
   dispatch_async(dispatch_get_main_queue(), ^{
-    [self sendEventWithName:@"onDownloadProgress" body:@{ @"id": tid, @"progress": @(MIN(MAX(p, 0.02), 0.99)) }];
+    [self sendEventWithName:@"onDownloadProgress" body:@{ @"id": tid, @"progress": @(clamped) }];
   });
 }
 
@@ -313,6 +336,10 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
   if (!info) return;
   NSString *tid = info[@"id"];
   NSString *ext = info[@"ext"] ?: @"mp3";
+  @synchronized(_lastProgressTime) {
+    [_lastProgressTime removeObjectForKey:tid];
+    [_lastProgressPct removeObjectForKey:tid];
+  }
 
   NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)downloadTask.response : nil;
   if (http && (http.statusCode < 200 || http.statusCode >= 300)) {

@@ -12,33 +12,34 @@
 @property (nonatomic, strong) AVPlayer *player;
 @property (nonatomic, strong) id timeObserver;
 @property (nonatomic, strong) id endObserver;
-@property (nonatomic, strong) NSDictionary *currentMeta;
+@property (atomic, strong) NSDictionary *currentMeta;
 @property (nonatomic, strong) UIImage *cachedArtwork;
 @property (nonatomic, copy) NSString *cachedArtworkURL;
-@property (nonatomic, assign) BOOL isPlaying;
-@property (nonatomic, assign) BOOL isBuffering;
-@property (nonatomic, assign) float playbackRate;
-@property (nonatomic, assign) BOOL hasListeners;
+@property (atomic, assign) BOOL isPlaying;
+@property (atomic, assign) BOOL isBuffering;
+@property (atomic, assign) float playbackRate;
+@property (atomic, assign) BOOL hasListeners;
 
-// Apple Music-style Dual-Band CoreHaptics Engine
+// Apple Music-style Dual-Band CoreHaptics Engine (strictly confined to hapticsQueue!)
+@property (nonatomic, strong) dispatch_queue_t hapticsQueue;
 @property (nonatomic, strong) CHHapticEngine *hapticEngine;
 @property (nonatomic, strong) id<CHHapticPatternPlayer> continuousPlayer;
 @property (nonatomic, strong) id<CHHapticPatternPlayer> activeTransientPlayer;
 @property (nonatomic, assign) BOOL hapticsEngineRunning;
-@property (nonatomic, assign) BOOL hapticsEnabled;
-@property (nonatomic, assign) float hapticsIntensity;
-@property (nonatomic, copy) NSString *hapticsState; // "idle" | "analyzing" | "synced"
-@property (nonatomic, copy) NSString *analyzedTrackKey;
+@property (atomic, assign) BOOL hapticsEnabled;
+@property (atomic, assign) float hapticsIntensity;
+@property (atomic, copy) NSString *hapticsState; // "idle" | "analyzing" | "synced"
+@property (atomic, copy) NSString *analyzedTrackKey;
 @property (nonatomic, strong) NSURLSessionDataTask *hapticsDownloadTask;
 
 // 25 Hz (40ms per frame) real audio waveform envelope arrays
-@property (nonatomic, strong) NSArray<NSNumber *> *bassEnv;     // 0..1 normalized low-frequency (<180Hz) energy
-@property (nonatomic, strong) NSArray<NSNumber *> *melodyEnv;   // 0..1 normalized mid/high melody/vocal energy
-@property (nonatomic, strong) NSArray<NSNumber *> *kickFlags;   // 1 = strong kick/drum onset, 0 = none
-@property (nonatomic, strong) NSArray<NSNumber *> *snareFlags;  // 1 = crisp snare/clap/vocal accent, 0 = none
-@property (nonatomic, assign) NSInteger lastFrameIdx;
-@property (nonatomic, assign) double lastKickTime;
-@property (nonatomic, assign) double lastSnareTime;
+@property (atomic, strong) NSArray<NSNumber *> *bassEnv;     // 0..1 normalized low-frequency (<180Hz) energy
+@property (atomic, strong) NSArray<NSNumber *> *melodyEnv;   // 0..1 normalized mid/high melody/vocal energy
+@property (atomic, strong) NSArray<NSNumber *> *kickFlags;   // 1 = strong kick/drum onset, 0 = none
+@property (atomic, strong) NSArray<NSNumber *> *snareFlags;  // 1 = crisp snare/clap/vocal accent, 0 = none
+@property (atomic, assign) NSInteger lastFrameIdx;
+@property (atomic, assign) double lastKickTime;
+@property (atomic, assign) double lastSnareTime;
 @property (nonatomic, assign) NSTimeInterval lastHapticStartAttempt;
 @property (nonatomic, assign) NSTimeInterval lastJSEmit;
 @end
@@ -64,6 +65,8 @@ RCT_EXPORT_MODULE(IDAudioModule);
 - (instancetype)init {
   self = [super init];
   if (self) {
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+    _hapticsQueue = dispatch_queue_create("com.idaghamin.music.haptics", attr);
     _player = [[AVPlayer alloc] init];
     _player.automaticallyWaitsToMinimizeStalling = YES;
     _playbackRate = 1.0f;
@@ -77,8 +80,8 @@ RCT_EXPORT_MODULE(IDAudioModule);
     [self setupAudioSession];
     [self setupRemoteCommands];
     [self observeSystemEvents];
-    [self setupTimeObserver];
     [self setupHaptics];
+    [self setupTimeObserver];
   }
   return self;
 }
@@ -107,19 +110,23 @@ RCT_EXPORT_MODULE(IDAudioModule);
   _hapticEngine.autoShutdownEnabled = NO;
   __weak typeof(self) weakSelf = self;
   _hapticEngine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      weakSelf.hapticsEngineRunning = NO;
-      weakSelf.continuousPlayer = nil;
-      weakSelf.activeTransientPlayer = nil;
+    __strong typeof(weakSelf) s = weakSelf;
+    if (!s) return;
+    dispatch_async(s.hapticsQueue, ^{
+      s.hapticsEngineRunning = NO;
+      s.continuousPlayer = nil;
+      s.activeTransientPlayer = nil;
     });
   };
   _hapticEngine.resetHandler = ^{
-    dispatch_async(dispatch_get_main_queue(), ^{
-      weakSelf.hapticsEngineRunning = NO;
-      weakSelf.continuousPlayer = nil;
-      weakSelf.activeTransientPlayer = nil;
-      if (weakSelf.isPlaying && weakSelf.hapticsEnabled) {
-        [weakSelf ensureHapticsRunning];
+    __strong typeof(weakSelf) s = weakSelf;
+    if (!s) return;
+    dispatch_async(s.hapticsQueue, ^{
+      s.hapticsEngineRunning = NO;
+      s.continuousPlayer = nil;
+      s.activeTransientPlayer = nil;
+      if (s.isPlaying && s.hapticsEnabled && s.bassEnv.count > 0) {
+        [s ensureHapticsRunning];
       }
     });
   };
@@ -204,17 +211,13 @@ RCT_EXPORT_MODULE(IDAudioModule);
 }
 
 - (void)handleAppBackground:(NSNotification *)note {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    // Keep CHHapticEngine alive when audio playback stays active via UIBackgroundModes:audio.
-    // Only stop it to save battery when music is paused or haptics are turned off.
-    if (!self.isPlaying || !self.hapticsEnabled) {
-      [self stopHapticsEngine];
-    }
+  dispatch_async(self.hapticsQueue, ^{
+    [self stopHapticsEngine];
   });
 }
 
 - (void)handleAppForeground:(NSNotification *)note {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  dispatch_async(self.hapticsQueue, ^{
     self.lastHapticStartAttempt = 0;
     if (self.isPlaying && self.hapticsEnabled && self.bassEnv.count > 0) {
       [self ensureHapticsRunning];
@@ -284,11 +287,11 @@ RCT_EXPORT_MODULE(IDAudioModule);
   }];
 }
 
-// High-precision 25 Hz (40ms) observer drives Dual-Band CoreHaptics in tight lockstep with the real song!
+// High-precision 25 Hz (40ms) observer runs on dedicated hapticsQueue so UI touches/buttons are NEVER blocked!
 - (void)setupTimeObserver {
   __weak typeof(self) weakSelf = self;
   CMTime interval = CMTimeMakeWithSeconds(kHapticsFrameSec, 600);
-  _timeObserver = [_player addPeriodicTimeObserverForInterval:interval queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
+  _timeObserver = [_player addPeriodicTimeObserverForInterval:interval queue:_hapticsQueue usingBlock:^(CMTime time) {
     __strong typeof(weakSelf) s = weakSelf;
     if (!s || !s.currentMeta) return;
     double cur = CMTimeGetSeconds(time);
@@ -305,15 +308,20 @@ RCT_EXPORT_MODULE(IDAudioModule);
     }
 
     NSTimeInterval now = CACurrentMediaTime();
-    if (s.hasListeners && (now - s.lastJSEmit >= 0.10)) {
+    if (s.hasListeners && (now - s.lastJSEmit >= 0.25)) {
       s.lastJSEmit = now;
-      [s sendEventWithName:@"onPlaybackState" body:@{
-        @"isPlaying": @(s.isPlaying),
-        @"isBuffering": @(buff),
-        @"currentTime": @(cur),
-        @"duration": @(dur),
-        @"hapticsState": s.hapticsState ?: @"idle"
-      }];
+      BOOL playingNow = s.isPlaying;
+      NSString *hState = s.hapticsState ?: @"idle";
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (!s.hasListeners) return;
+        [s sendEventWithName:@"onPlaybackState" body:@{
+          @"isPlaying": @(playingNow),
+          @"isBuffering": @(buff),
+          @"currentTime": @(cur),
+          @"duration": @(dur),
+          @"hapticsState": hState
+        }];
+      });
     }
   }];
 }
@@ -685,7 +693,9 @@ RCT_EXPORT_MODULE(IDAudioModule);
         weakSelf.lastFrameIdx = -1;
         weakSelf.hapticsState = @"synced";
         if (weakSelf.isPlaying && weakSelf.hapticsEnabled) {
-          [weakSelf ensureHapticsRunning];
+          dispatch_async(weakSelf.hapticsQueue, ^{
+            [weakSelf ensureHapticsRunning];
+          });
         }
         [weakSelf emitPlaybackStateNow];
       }
@@ -756,7 +766,9 @@ RCT_EXPORT_MODULE(IDAudioModule);
 - (void)pauseInternal {
   [_player pause];
   _isPlaying = NO;
-  [self silenceHaptics];
+  dispatch_async(self.hapticsQueue, ^{
+    [self silenceHaptics];
+  });
   [self updateNowPlaying];
 }
 
@@ -765,7 +777,9 @@ RCT_EXPORT_MODULE(IDAudioModule);
   [_player playImmediatelyAtRate:_playbackRate];
   _isPlaying = YES;
   if (_hapticsEnabled && _bassEnv.count > 0) {
-    [self ensureHapticsRunning];
+    dispatch_async(self.hapticsQueue, ^{
+      [self ensureHapticsRunning];
+    });
   }
   [self updateNowPlaying];
 }
@@ -839,11 +853,17 @@ RCT_EXPORT_METHOD(setHaptics:(BOOL)enabled intensity:(double)intensity) {
     self->_hapticsEnabled = enabled;
     self->_hapticsIntensity = (float)MAX(0.35, MIN(1.0, intensity));
     if (!enabled) {
-      [self silenceHaptics];
+      dispatch_async(self.hapticsQueue, ^{
+        [self silenceHaptics];
+      });
       self->_hapticsState = @"idle";
       [self emitPlaybackStateNow];
     } else if (self->_bassEnv.count > 0) {
-      if (self->_isPlaying) [self ensureHapticsRunning];
+      if (self->_isPlaying) {
+        dispatch_async(self.hapticsQueue, ^{
+          [self ensureHapticsRunning];
+        });
+      }
       self->_hapticsState = @"synced";
       [self emitPlaybackStateNow];
     } else if ([self->_player.currentItem.asset isKindOfClass:[AVURLAsset class]] && self->_currentMeta) {
