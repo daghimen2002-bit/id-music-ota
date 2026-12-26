@@ -52,6 +52,7 @@ interface Props {
   onStartDownload: (track: Track, url: string, ext: string, meta: ActiveDownloadMeta) => void;
   onCancelDownload: (id: string) => void;
   onPlayTrack: (track: Track, list: Track[]) => void;
+  onLongPressTrack?: (track: Track) => void;
   onRenameTrack: (id: string, newTitle: string) => void;
   onDeleteTrack: (track: Track) => void;
   onImportFiles: () => void;
@@ -109,6 +110,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
   onStartDownload,
   onCancelDownload,
   onPlayTrack,
+  onLongPressTrack,
   onRenameTrack,
   onDeleteTrack,
   onImportFiles,
@@ -664,6 +666,8 @@ export const MediaFetcherSection: React.FC<Props> = ({
               <TouchableOpacity
                 activeOpacity={0.75}
                 onPress={() => onPlayTrack(t, filteredTracks)}
+                onLongPress={() => onLongPressTrack?.(t)}
+                delayLongPress={320}
                 style={[styles.fileMain, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <Artwork uri={t.artworkURL} size={46} radius={10} accent={accent} iconSize={18} />
                 <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>

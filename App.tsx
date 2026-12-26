@@ -8,6 +8,7 @@ import {
   Platform,
   SafeAreaView,
   ScrollView,
+  Share,
   StatusBar,
   StyleSheet,
   Switch,
@@ -155,6 +156,7 @@ export default function App() {
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
   const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('menu');
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showURLModal, setShowURLModal] = useState(false);
   const [urlInput, setUrlInput] = useState('');
@@ -1101,6 +1103,231 @@ export default function App() {
     );
   }, [persist]);
 
+  const openTrackMenu = useCallback((tr: Track) => {
+    setContextMenuTrack(resolveTrack(tr));
+  }, [resolveTrack]);
+
+  const handlePlayNext = useCallback((tr: Track) => {
+    const resolved = resolveTrack(tr);
+    if (!currentTrackRef.current || queueRef.current.length === 0) {
+      playTrack(resolved, [resolved]);
+      return;
+    }
+    const nextQueue = [...queueRef.current];
+    let curIdx = idxRef.current;
+    if (nextQueue[curIdx]?.id === resolved.id) return;
+    const existingIdx = nextQueue.findIndex((x) => x.id === resolved.id);
+    if (existingIdx >= 0) {
+      nextQueue.splice(existingIdx, 1);
+      if (existingIdx < curIdx) curIdx -= 1;
+    }
+    const insertAt = Math.min(curIdx + 1, nextQueue.length);
+    nextQueue.splice(insertAt, 0, resolved);
+    queueRef.current = nextQueue;
+    idxRef.current = curIdx;
+    setQueue(nextQueue);
+    setCurrentIndex(curIdx);
+  }, [playTrack, resolveTrack]);
+
+  const handleShareTrack = useCallback(async (tr: Track) => {
+    const resolved = resolveTrack(tr);
+    const title = cleanTrackTitle(resolved.title);
+    const ar = stateRef.current.language === 'ar';
+
+    let rawLocalPath = resolved.localPath || '';
+    if (resolved.localFileName) {
+      let cleanDir = downloadsDirRef.current;
+      if (!cleanDir) {
+        const fetched = await NativeStorage.getDownloadsPath();
+        cleanDir = (fetched || '').replace(/\/+$/, '');
+        if (cleanDir) downloadsDirRef.current = cleanDir;
+      }
+      if (cleanDir) {
+        rawLocalPath = `${cleanDir}/${resolved.localFileName}`;
+      }
+    }
+
+    if (rawLocalPath) {
+      try {
+        const stripped = rawLocalPath.replace(/^file:\/\//i, '');
+        const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
+        const localFileUrl = `file://${encodeURI(normalized)}`;
+        await Share.share({ url: localFileUrl, title });
+      } catch {
+        Alert.alert(
+          'iD Music',
+          ar
+            ? 'تعذّرت مشاركة الملف الصوتي. تأكد من وجود الملف على الجهاز.'
+            : 'Could not share the audio file. Please make sure the file exists on this device.',
+        );
+      }
+      return;
+    }
+
+    const shareLink =
+      resolved.externalURL ||
+      (resolved.youtubeVideoId ? `https://www.youtube.com/watch?v=${resolved.youtubeVideoId}` : '') ||
+      resolved.streamURL ||
+      resolved.downloadURL ||
+      '';
+    if (shareLink) {
+      try {
+        await Share.share({
+          url: shareLink,
+          message: `${title} — ${resolved.artist}\n${shareLink}`,
+          title,
+        });
+      } catch {}
+      return;
+    }
+
+    Alert.alert(
+      'iD Music',
+      ar
+        ? 'هذا المقطع غير محفوظ محلياً بعد. يرجى تنزيله أولاً لمشاركة الملف.'
+        : 'This track is not downloaded yet. Please download it first to share the audio file.',
+    );
+  }, [resolveTrack]);
+
+  const renderContextMenuContent = (insideModal: boolean) => {
+    if (!contextMenuTrack) return null;
+    const resolved = resolveTrack(contextMenuTrack);
+    const fav = isFav(resolved.id);
+    const downloaded = isDl(resolved.id) || Boolean(resolved.localPath || resolved.localFileName);
+    const hasOnlineLink = Boolean(
+      resolved.externalURL || resolved.youtubeVideoId || resolved.streamURL || resolved.downloadURL,
+    );
+    const rowDir = isRTL ? ('row-reverse' as const) : ('row' as const);
+    const txtAlign = isRTL ? ('right' as const) : ('left' as const);
+
+    return (
+      <TouchableOpacity
+        activeOpacity={1}
+        onPress={() => setContextMenuTrack(null)}
+        style={insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay}>
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => {}}
+          style={[styles.sheetBox, { backgroundColor: theme.card }]}>
+          <View style={styles.sheetHandle} />
+
+          {/* Track Header */}
+          <View style={[styles.sheetTrackHead, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+            <Artwork uri={resolved.artworkURL} size={50} radius={10} accent={theme.accent} iconSize={20} />
+            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+              <Text numberOfLines={1} style={[styles.sheetTrackTitle, { textAlign: txtAlign }]}>
+                {cleanTrackTitle(resolved.title)}
+              </Text>
+              <Text numberOfLines={1} style={[styles.sheetTrackSub, { textAlign: txtAlign }]}>
+                {resolved.artist} · {downloaded ? (isRTL ? 'محفوظ محلياً' : 'OFFLINE') : resolved.source.toUpperCase()}
+              </Text>
+            </View>
+          </View>
+
+          {/* 1. Share Audio File / Link */}
+          <TouchableOpacity
+            onPress={() => {
+              setContextMenuTrack(null);
+              setTimeout(() => {
+                handleShareTrack(resolved);
+              }, 220);
+            }}
+            style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+            <Text style={[styles.sheetIcon, { color: theme.accent }]}>↗</Text>
+            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
+              {downloaded
+                ? isRTL
+                  ? 'مشاركة الملف الصوتي'
+                  : 'Share Audio File'
+                : hasOnlineLink
+                ? isRTL
+                  ? 'مشاركة الرابط'
+                  : 'Share Link'
+                : isRTL
+                ? 'مشاركة الملف'
+                : 'Share Audio File'}
+            </Text>
+          </TouchableOpacity>
+
+          {/* 2. Add / Remove Favorite */}
+          <TouchableOpacity
+            onPress={() => {
+              toggleFavorite(resolved);
+              setContextMenuTrack(null);
+            }}
+            style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+            <Text style={[styles.sheetIcon, { color: fav ? theme.accent : '#FFFFFF' }]}>
+              {fav ? '♥' : '♡'}
+            </Text>
+            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
+              {fav
+                ? isRTL
+                  ? 'إزالة من المفضلة'
+                  : 'Remove from Favorites'
+                : isRTL
+                ? 'إضافة إلى المفضلة'
+                : 'Add to Favorites'}
+            </Text>
+          </TouchableOpacity>
+
+          {/* 3. Add to Playlist */}
+          <TouchableOpacity
+            onPress={() => {
+              setContextMenuTrack(null);
+              if (insideModal) setActivePlaylist(null);
+              setTimeout(() => {
+                setPlaylistPickerTrack(resolved);
+              }, 240);
+            }}
+            style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>＋</Text>
+            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
+              {isRTL ? 'إضافة إلى قائمة تشغيل' : 'Add to Playlist'}
+            </Text>
+          </TouchableOpacity>
+
+          {/* 4. Play Next */}
+          <TouchableOpacity
+            onPress={() => {
+              handlePlayNext(resolved);
+              setContextMenuTrack(null);
+            }}
+            style={[
+              styles.sheetAction,
+              { flexDirection: rowDir, borderBottomColor: downloaded ? theme.border : 'transparent' },
+            ]}>
+            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>⏭</Text>
+            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
+              {isRTL ? 'تشغيل تالي' : 'Play Next'}
+            </Text>
+          </TouchableOpacity>
+
+          {/* 5. Delete Local File (only when downloaded/local on this device) */}
+          {downloaded && (
+            <TouchableOpacity
+              onPress={() => {
+                setContextMenuTrack(null);
+                setTimeout(() => {
+                  confirmDeleteOfflineTrack(resolved);
+                }, 220);
+              }}
+              style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: 'transparent' }]}>
+              <Text style={[styles.sheetIcon, { color: '#FF453A' }]}>✕</Text>
+              <Text style={[styles.sheetActionTxt, { color: '#FF453A', textAlign: txtAlign }]}>
+                {isRTL ? 'حذف من الجهاز' : 'Delete from Device'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {/* Cancel */}
+          <TouchableOpacity onPress={() => setContextMenuTrack(null)} style={styles.sheetCancelBtn}>
+            <Text style={styles.sheetCancelTxt}>{s.cancel}</Text>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </TouchableOpacity>
+    );
+  };
+
   const renderTrackList = (tracks: Track[], numbered = false, allowDelete = false) =>
     tracks.map((tr, i) => (
       <TrackRow
@@ -1114,6 +1341,7 @@ export default function App() {
         isRTL={isRTL}
         indexNumber={numbered ? i + 1 : undefined}
         onPress={() => playTrack(tr, tracks)}
+        onLongPress={() => openTrackMenu(tr)}
         onDownload={() => startDownload(tr)}
         onFavorite={() => toggleFavorite(tr)}
         onAddToPlaylist={() => setPlaylistPickerTrack(tr)}
@@ -1132,7 +1360,12 @@ export default function App() {
       <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{title}</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
         {tracks.map((t) => (
-          <TouchableOpacity key={t.id} onPress={() => playTrack(t, tracks)} style={{ width: 144 }}>
+          <TouchableOpacity
+            key={t.id}
+            onPress={() => playTrack(t, tracks)}
+            onLongPress={() => openTrackMenu(t)}
+            delayLongPress={320}
+            style={{ width: 144 }}>
             <Artwork uri={t.artworkURL} size={144} radius={12} accent={theme.accent} iconSize={30} />
             <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
             <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
@@ -1198,7 +1431,12 @@ export default function App() {
                 <>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
                     {state.recentlyPlayed.slice(0, 12).map((t) => (
-                      <TouchableOpacity key={`rec-${t.id}`} onPress={() => playTrack(t, state.recentlyPlayed)} style={{ width: 142 }}>
+                      <TouchableOpacity
+                        key={`rec-${t.id}`}
+                        onPress={() => playTrack(t, state.recentlyPlayed)}
+                        onLongPress={() => openTrackMenu(t)}
+                        delayLongPress={320}
+                        style={{ width: 142 }}>
                         <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
                         <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
                         <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
@@ -1223,7 +1461,12 @@ export default function App() {
                 <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.topPicks}</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 14 }}>
                   {trendingTracks.slice(0, 8).map((t) => (
-                    <TouchableOpacity key={t.id} onPress={() => playTrack(t, trendingTracks)} style={styles.heroCard}>
+                    <TouchableOpacity
+                      key={t.id}
+                      onPress={() => playTrack(t, trendingTracks)}
+                      onLongPress={() => openTrackMenu(t)}
+                      delayLongPress={320}
+                      style={styles.heroCard}>
                       <Artwork uri={t.artworkURL} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
                       <View style={styles.heroOverlay}>
                         <Text style={styles.heroGenre}>{t.genre.toUpperCase()}</Text>
@@ -1476,6 +1719,7 @@ export default function App() {
                   });
                 }}
                 onPlayTrack={(t, list) => playTrack(t, list)}
+                onLongPressTrack={openTrackMenu}
                 onRenameTrack={(id, newTitle) => {
                   persist((prev) => ({
                     ...prev,
@@ -1857,7 +2101,17 @@ export default function App() {
             </View>
             {loadingPlaylist ? <ActivityIndicator color={theme.accent} /> : renderTrackList(activePlaylistTracks, true)}
           </ScrollView>
+          {Boolean(contextMenuTrack) && renderContextMenuContent(true)}
         </SafeAreaView>
+      </Modal>
+
+      {/* Long-Press Track Context Menu (Bottom Sheet) */}
+      <Modal
+        visible={Boolean(contextMenuTrack) && !activePlaylist}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setContextMenuTrack(null)}>
+        {renderContextMenuContent(false)}
       </Modal>
 
       {/* Add To Playlist Modal */}
@@ -2313,4 +2567,59 @@ const styles = StyleSheet.create({
   },
   setHead: { color: 'rgba(255,255,255,0.68)', fontSize: 12, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase' },
   setRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
+  sheetOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    justifyContent: 'flex-end',
+  },
+  sheetOverlayAbs: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    justifyContent: 'flex-end',
+    zIndex: 100,
+  },
+  sheetBox: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
+    borderTopWidth: 1,
+    borderLeftWidth: 0.7,
+    borderRightWidth: 0.7,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  sheetHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.28)',
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  sheetTrackHead: {
+    alignItems: 'center',
+    gap: 12,
+    paddingBottom: 14,
+    marginBottom: 6,
+    borderBottomWidth: 0.6,
+  },
+  sheetTrackTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  sheetTrackSub: { color: 'rgba(255,255,255,0.66)', fontSize: 12.5, marginTop: 2 },
+  sheetAction: {
+    alignItems: 'center',
+    gap: 14,
+    paddingVertical: 14,
+    borderBottomWidth: 0.5,
+  },
+  sheetIcon: { width: 28, textAlign: 'center', fontSize: 19, fontWeight: '700' },
+  sheetActionTxt: { flex: 1, color: '#FFFFFF', fontSize: 15.5, fontWeight: '600' },
+  sheetCancelBtn: {
+    marginTop: 12,
+    paddingVertical: 13,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    alignItems: 'center',
+  },
+  sheetCancelTxt: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '700' },
 });

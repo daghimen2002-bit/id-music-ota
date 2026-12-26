@@ -13,6 +13,7 @@ interface Props {
   isRTL: boolean;
   indexNumber?: number;
   onPress: () => void;
+  onLongPress?: () => void;
   onDownload?: () => void;
   onFavorite?: () => void;
   onAddToPlaylist?: () => void;
@@ -31,6 +32,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   isRTL,
   indexNumber,
   onPress,
+  onLongPress,
   onDownload,
   onFavorite,
   onAddToPlaylist,
@@ -71,6 +73,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
     <TouchableOpacity
       activeOpacity={0.72}
       onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={320}
       style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
       {indexNumber !== undefined ? (
         <Text style={[styles.index, { color: isCurrent ? accent : '#8E8E93' }]}>
@@ -176,7 +180,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
   prev.copied === next.copied &&
   Boolean(prev.onDelete) === Boolean(next.onDelete) &&
   Boolean(prev.onDownload) === Boolean(next.onDownload) &&
-  Boolean(prev.onCopyLink) === Boolean(next.onCopyLink)
+  Boolean(prev.onCopyLink) === Boolean(next.onCopyLink) &&
+  Boolean(prev.onLongPress) === Boolean(next.onLongPress)
 ));
 
 const styles = StyleSheet.create({
