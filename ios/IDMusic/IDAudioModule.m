@@ -7,8 +7,6 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
-#import <dlfcn.h>
-#import <objc/message.h>
 #include <string.h>
 
 @interface IDAudioModule ()
@@ -22,12 +20,6 @@
 @property (atomic, strong) NSDictionary *currentMeta;
 @property (nonatomic, strong) UIImage *cachedArtwork;
 @property (nonatomic, copy) NSString *cachedArtworkURL;
-@property (atomic, copy) NSString *cachedISRC;
-@property (atomic, copy) NSString *isrcTrackKey;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *isrcCache;
-@property (atomic, assign) BOOL systemHapticsActive;
-@property (atomic, assign) BOOL systemHapticsAvailableForTrack;
-@property (atomic, assign) BOOL systemHapticsHandlesTrack;
 @property (atomic, assign) BOOL isPlaying;
 @property (atomic, assign) BOOL isBuffering;
 @property (atomic, assign) float playbackRate;
@@ -87,7 +79,6 @@ RCT_EXPORT_MODULE(IDAudioModule);
   if (self) {
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
     _hapticsQueue = dispatch_queue_create("com.idaghamin.music.haptics", attr);
-    _isrcCache = [NSMutableDictionary dictionary];
     _player = [[AVPlayer alloc] init];
     _player.automaticallyWaitsToMinimizeStalling = YES;
     _playbackRate = 1.0f;
@@ -103,7 +94,6 @@ RCT_EXPORT_MODULE(IDAudioModule);
     [self setupRemoteCommands];
     [self observeSystemEvents];
     [self setupHaptics];
-    [self setupSystemMusicHapticsObserver];
     [self setupTimeObserver];
   }
   return self;
@@ -202,7 +192,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
       s.hapticsEngineRunning = NO;
       s.continuousPlayer = nil;
       s.activeTransientPlayer = nil;
-      if (s.isPlaying && s.hapticsEnabled && s.bassEnv.count > 0) {
+      if (s.isPlaying && s.hapticsEnabled && !s.isInBackground && s.bassEnv.count > 0) {
         [s ensureHapticsRunning];
       }
     });
@@ -210,9 +200,8 @@ RCT_EXPORT_MODULE(IDAudioModule);
 }
 
 - (void)ensureHapticsRunning {
-  if (!_hapticEngine || !_hapticsEnabled || _systemHapticsHandlesTrack || _invalidated) return;
+  if (!_hapticEngine || !_hapticsEnabled || _invalidated || self.isInBackground) return;
   if (!_hapticsEngineRunning) {
-    if (self.isInBackground) return;
     NSTimeInterval now = CACurrentMediaTime();
     if (_lastHapticStartAttempt > 0 && (now - _lastHapticStartAttempt < 1.2)) {
       return;
@@ -297,15 +286,10 @@ RCT_EXPORT_MODULE(IDAudioModule);
 
 - (void)handleAppForeground:(NSNotification *)note {
   self.isInBackground = NO;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    if (self.invalidated) return;
-    [self refreshSystemMusicHapticsState];
-    [self reconcileActiveHapticsEngine];
-  });
   dispatch_async(self.hapticsQueue, ^{
     if (self.invalidated) return;
     self.lastHapticStartAttempt = 0;
-    if (self.isPlaying && self.hapticsEnabled && !self.systemHapticsHandlesTrack && self.bassEnv.count > 0) {
+    if (self.isPlaying && self.hapticsEnabled && self.bassEnv.count > 0) {
       [self ensureHapticsRunning];
     }
   });
@@ -466,7 +450,7 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
     BOOL intentPlaying = s.isPlaying;
     s.isBuffering = buff;
 
-    if (intentPlaying && !buff && s.hapticsEnabled && !s.systemHapticsHandlesTrack && s.bassEnv.count > 0) {
+    if (intentPlaying && !buff && s.hapticsEnabled && !s.isInBackground && s.bassEnv.count > 0) {
       dispatch_async(s.hapticsQueue, ^{
         [s tickDualBandHapticsAtTime:cur];
       });
@@ -521,7 +505,7 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
 
 // MARK: - Dual-Band Real-Time Music Haptics Rendering
 - (void)tickDualBandHapticsAtTime:(double)cur {
-  if (!_hapticEngine || !_hapticsEnabled || _systemHapticsHandlesTrack || _bassEnv.count == 0) return;
+  if (!_hapticEngine || !_hapticsEnabled || self.isInBackground || _bassEnv.count == 0) return;
 
   // Delay haptic frame lookup by active Bluetooth/AirPods outputLatency so taps arrive with the audio!
   double syncCur = fmax(0.0, cur - self.cachedOutputLatency);
@@ -737,13 +721,13 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
 // Dual-band IIR DSP extractor (Bass <180Hz + Melody >=180Hz + adaptive kick & snare onset detection)
 - (void)analyzeDualBandAudioFile:(NSURL *)fileURL trackKey:(NSString *)key {
   __weak typeof(self) weakSelf = self;
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     void (^resetIdle)(void) = ^{
       dispatch_async(dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || s.invalidated) return;
         if ([s.analyzedTrackKey isEqualToString:key]) {
-          s.hapticsState = s.systemHapticsHandlesTrack ? @"apple" : @"idle";
+          s.hapticsState = @"idle";
           [s emitPlaybackStateNow];
         }
       });
@@ -867,23 +851,21 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
-      if ([weakSelf.analyzedTrackKey isEqualToString:key]) {
-        weakSelf.bassEnv = normBass;
-        weakSelf.melodyEnv = normMel;
-        weakSelf.kickFlags = kicks;
-        weakSelf.snareFlags = snares;
-        weakSelf.lastFrameIdx = -1;
-        if (weakSelf.systemHapticsHandlesTrack) {
-          weakSelf.hapticsState = @"apple";
-        } else {
-          weakSelf.hapticsState = @"synced";
-          if (weakSelf.isPlaying && weakSelf.hapticsEnabled) {
-            dispatch_async(weakSelf.hapticsQueue, ^{
-              [weakSelf ensureHapticsRunning];
-            });
-          }
+      __strong typeof(weakSelf) s = weakSelf;
+      if (!s || s.invalidated) return;
+      if ([s.analyzedTrackKey isEqualToString:key]) {
+        s.bassEnv = normBass;
+        s.melodyEnv = normMel;
+        s.kickFlags = kicks;
+        s.snareFlags = snares;
+        s.lastFrameIdx = -1;
+        s.hapticsState = s.hapticsEnabled ? @"synced" : @"idle";
+        if (s.isPlaying && s.hapticsEnabled && !s.isInBackground) {
+          dispatch_async(s.hapticsQueue, ^{
+            [s ensureHapticsRunning];
+          });
         }
-        [weakSelf emitPlaybackStateNow];
+        [s emitPlaybackStateNow];
       }
     });
   });
@@ -918,330 +900,8 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
       return img;
     }];
   }
-  if (@available(iOS 18.0, *)) {
-    NSString *isrc = _cachedISRC;
-    if (isrc.length > 0) {
-      NSString *cleanISRC = [[[isrc stringByReplacingOccurrencesOfString:@"-" withString:@""]
-        stringByReplacingOccurrencesOfString:@" " withString:@""] uppercaseString];
-      if (cleanISRC.length >= 10) {
-        info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = cleanISRC;
-      }
-    }
-  }
   center.nowPlayingInfo = info;
   center.playbackState = _isPlaying ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
-}
-
-- (id)systemMusicHapticsManager {
-  return nil; // Disabled: private MAMusicHapticsManager conflicts with AVAudioSession/Core Haptics
-  if (@available(iOS 18.0, *)) {
-    static dispatch_once_t onceToken;
-    static Class mgrCls = Nil;
-    dispatch_once(&onceToken, ^{
-      dlopen("/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility", RTLD_LAZY);
-      mgrCls = NSClassFromString(@"MAMusicHapticsManager");
-    });
-    if (!mgrCls) return nil;
-    SEL sharedSel = NSSelectorFromString(@"sharedManager");
-    if (![mgrCls respondsToSelector:sharedSel]) {
-      sharedSel = NSSelectorFromString(@"shared");
-    }
-    if (![mgrCls respondsToSelector:sharedSel]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(mgrCls, sharedSel);
-  }
-  return nil;
-}
-
-- (void)setupSystemMusicHapticsObserver {
-  if (@available(iOS 18.0, *)) {
-    id mgr = [self systemMusicHapticsManager];
-    if (!mgr) return;
-    [self refreshSystemMusicHapticsState];
-    void *handle = dlopen("/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility", RTLD_LAZY);
-    if (handle) {
-      NSString * __unsafe_unretained *notifPtr = (NSString * __unsafe_unretained *)dlsym(handle, "MAMusicHapticsManagerActiveStatusDidChangeNotification");
-      if (notifPtr && *notifPtr) {
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(handleSystemMusicHapticsChanged:)
-                                                     name:*notifPtr
-                                                   object:nil];
-      }
-    }
-  }
-}
-
-- (void)refreshSystemMusicHapticsState {
-  if (@available(iOS 18.0, *)) {
-    id mgr = [self systemMusicHapticsManager];
-    SEL activeSel = NSSelectorFromString(@"isActive");
-    if (mgr && [mgr respondsToSelector:activeSel]) {
-      BOOL active = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, activeSel);
-      self.systemHapticsActive = active;
-      return;
-    }
-  }
-  self.systemHapticsActive = NO;
-}
-
-- (void)handleSystemMusicHapticsChanged:(NSNotification *)note {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    [self refreshSystemMusicHapticsState];
-    if (self.systemHapticsActive && self.cachedISRC.length >= 10 && self.isrcTrackKey.length > 0) {
-      [self checkAppleHapticsAvailabilityForISRC:self.cachedISRC trackKey:self.isrcTrackKey];
-    } else {
-      [self reconcileActiveHapticsEngine];
-    }
-  });
-}
-
-- (void)reconcileActiveHapticsEngine {
-  BOOL shouldUseApple = (self.systemHapticsActive && self.systemHapticsAvailableForTrack && self.hapticsEnabled);
-  if (shouldUseApple != self.systemHapticsHandlesTrack) {
-    self.systemHapticsHandlesTrack = shouldUseApple;
-    if (shouldUseApple) {
-      dispatch_async(self.hapticsQueue, ^{
-        [self stopHapticsEngine];
-      });
-      self.hapticsState = @"apple";
-      [self emitPlaybackStateNow];
-    } else {
-      self.hapticsState = (self.bassEnv.count > 0 && self.hapticsEnabled) ? @"synced" : @"idle";
-      if (self.isPlaying && self.hapticsEnabled && self.bassEnv.count > 0) {
-        dispatch_async(self.hapticsQueue, ^{
-          self.lastHapticStartAttempt = 0;
-          [self ensureHapticsRunning];
-        });
-      }
-      [self emitPlaybackStateNow];
-    }
-  }
-}
-
-- (void)checkAppleHapticsAvailabilityForISRC:(NSString *)isrc trackKey:(NSString *)key {
-  if (@available(iOS 18.0, *)) {
-    if (isrc.length < 10) {
-      self.systemHapticsAvailableForTrack = NO;
-      [self reconcileActiveHapticsEngine];
-      return;
-    }
-    id mgr = [self systemMusicHapticsManager];
-    SEL checkSel = NSSelectorFromString(@"checkHapticTrackAvailabilityForMediaMatchingCode:completionHandler:");
-    if (!mgr || ![mgr respondsToSelector:checkSel]) {
-      self.systemHapticsAvailableForTrack = NO;
-      [self reconcileActiveHapticsEngine];
-      return;
-    }
-    __weak typeof(self) weakSelf = self;
-    void (^handler)(BOOL) = ^(BOOL available) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) s = weakSelf;
-        if (!s || ![s.isrcTrackKey isEqualToString:key]) return;
-        s.systemHapticsAvailableForTrack = available;
-        [s refreshSystemMusicHapticsState];
-        [s reconcileActiveHapticsEngine];
-      });
-    };
-    ((void (*)(id, SEL, NSString *, void (^)(BOOL)))objc_msgSend)(mgr, checkSel, isrc, handler);
-  }
-}
-
-- (NSString *)cleanTitleForLookup:(NSString *)raw {
-  if (![raw isKindOfClass:[NSString class]] || raw.length == 0) return @"";
-  NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-  NSRegularExpression *extRe = [NSRegularExpression regularExpressionWithPattern:@"\\.(mp3|m4a|aac|wav|flac|ogg|opus|mp4|mov|webm)$"
-                                                                         options:NSRegularExpressionCaseInsensitive
-                                                                           error:nil];
-  if (extRe) {
-    s = [extRe stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@""];
-  }
-  s = [[s stringByReplacingOccurrencesOfString:@"_" withString:@" "]
-         stringByReplacingOccurrencesOfString:@"…" withString:@" "];
-  s = [s stringByReplacingOccurrencesOfString:@"..." withString:@" "];
-  NSRegularExpression *pipeRe = [NSRegularExpression regularExpressionWithPattern:@"\\s*\\|.*$" options:0 error:nil];
-  if (pipeRe) {
-    s = [pipeRe stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@""];
-  }
-  NSRegularExpression *noiseRe = [NSRegularExpression regularExpressionWithPattern:@"[\\(\\[][^\\)\\]]*(?:official|video|audio|lyric|hd|hq|4k|visualizer| حصري|حصري|رسمي|كليب|فيديو|اوديو|أوديو|كلمات|نسخة|جديد)[^\\)\\]]*[\\)\\]]?"
-                                                                           options:NSRegularExpressionCaseInsensitive
-                                                                             error:nil];
-  if (noiseRe) {
-    s = [noiseRe stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@" "];
-  }
-  NSRegularExpression *yearRe = [NSRegularExpression regularExpressionWithPattern:@"\\b(?:19|20)\\d{2}\\b" options:0 error:nil];
-  if (yearRe) {
-    s = [yearRe stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@" "];
-  }
-  NSRegularExpression *dashRe = [NSRegularExpression regularExpressionWithPattern:@"[-–—]+" options:0 error:nil];
-  if (dashRe) {
-    s = [dashRe stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@" "];
-  }
-  NSRegularExpression *spRe = [NSRegularExpression regularExpressionWithPattern:@"\\s+" options:0 error:nil];
-  if (spRe) {
-    s = [spRe stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@" "];
-  }
-  return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-}
-
-- (void)resolveISRCForMeta:(NSDictionary *)meta trackKey:(NSString *)key {
-  if (self.invalidated) return;
-  self.isrcTrackKey = key;
-  self.systemHapticsAvailableForTrack = NO;
-  [self reconcileActiveHapticsEngine];
-
-  NSString *direct = [meta[@"isrc"] isKindOfClass:[NSString class]] ? meta[@"isrc"] : @"";
-  if (direct.length >= 10) {
-    self.cachedISRC = direct;
-    [self updateNowPlaying];
-    [self checkAppleHapticsAvailabilityForISRC:direct trackKey:key];
-    return;
-  }
-  NSString *cached = nil;
-  @synchronized(self.isrcCache) {
-    cached = self.isrcCache[key];
-  }
-  if (cached) {
-    self.cachedISRC = cached.length > 0 ? cached : nil;
-    [self updateNowPlaying];
-    if (cached.length >= 10) {
-      [self checkAppleHapticsAvailabilityForISRC:cached trackKey:key];
-    }
-    return;
-  }
-  self.cachedISRC = nil;
-
-  NSString *rawTitle = [meta[@"title"] isKindOfClass:[NSString class]] ? meta[@"title"] : @"";
-  NSString *title = [self cleanTitleForLookup:rawTitle];
-  NSString *artist = [meta[@"artist"] isKindOfClass:[NSString class]] ? meta[@"artist"] : @"";
-  NSString *lowerA = [[artist lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-  NSArray<NSString *> *containsPlaceholders = @[
-    @"ملف محلي", @"رابط مباشر", @"غير معروف", @"تم التنزيل",
-    @"local file", @"unknown artist", @"direct audio", @"internet archive"
-  ];
-  NSArray<NSString *> *exactPlaceholders = @[
-    @"local", @"imported", @"downloaded", @"unknown", @"direct", @"archive", @"youtube"
-  ];
-  BOOL isPlaceholder = [exactPlaceholders containsObject:lowerA]
-    || [lowerA hasPrefix:@"downloaded ("]
-    || [lowerA hasPrefix:@"direct ("]
-    || [lowerA hasPrefix:@"local ("];
-  if (!isPlaceholder) {
-    for (NSString *ph in containsPlaceholders) {
-      if ([lowerA containsString:ph]) {
-        isPlaceholder = YES;
-        break;
-      }
-    }
-  }
-  if (isPlaceholder) {
-    artist = @"";
-  } else {
-    artist = [self cleanTitleForLookup:artist];
-  }
-
-  // Avoid duplicating artist when title already includes artist name (e.g. "مشعل الشراري ابتسم حظي")
-  BOOL artistInTitle = (artist.length >= 2 && [[title lowercaseString] containsString:[artist lowercaseString]]);
-  NSString *query = artistInTitle
-    ? title
-    : [[NSString stringWithFormat:@"%@ %@", title, artist] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-  if (query.length < 2) return;
-
-  NSString *enc = [query stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-  NSURL *searchURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/search?q=%@&limit=1", enc ?: @""]];
-  if (!searchURL) return;
-
-  __weak typeof(self) weakSelf = self;
-  void (^fetchDeezerISRC)(NSNumber *) = ^(NSNumber *trackId) {
-    NSURL *detailURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/track/%@", trackId]];
-    if (!detailURL) return;
-    [[[NSURLSession sharedSession] dataTaskWithURL:detailURL completionHandler:^(NSData *d2, NSURLResponse *r2, NSError *e2) {
-      __strong typeof(weakSelf) s2 = weakSelf;
-      if (!s2 || s2.invalidated || e2 != nil || !d2 || ![s2.isrcTrackKey isEqualToString:key]) return;
-      NSDictionary *tj = [NSJSONSerialization JSONObjectWithData:d2 options:0 error:nil];
-      if (![tj isKindOfClass:[NSDictionary class]] || tj[@"error"] != nil) return;
-      NSString *isrc = [tj[@"isrc"] isKindOfClass:[NSString class]] ? tj[@"isrc"] : @"";
-      @synchronized(s2.isrcCache) { s2.isrcCache[key] = isrc; }
-      if (isrc.length >= 10) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-          if (!s2.invalidated && [s2.isrcTrackKey isEqualToString:key]) {
-            s2.cachedISRC = isrc;
-            [s2 updateNowPlaying];
-            [s2 checkAppleHapticsAvailabilityForISRC:isrc trackKey:key];
-          }
-        });
-      }
-    }] resume];
-  };
-
-  void (^fallbackITunes)(NSString *) = ^(NSString *encodedTerm) {
-    NSURL *itURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://itunes.apple.com/search?term=%@&media=music&entity=song&limit=1", encodedTerm ?: @""]];
-    if (!itURL) return;
-    [[[NSURLSession sharedSession] dataTaskWithURL:itURL completionHandler:^(NSData *itData, NSURLResponse *itResp, NSError *itErr) {
-      __strong typeof(weakSelf) s3 = weakSelf;
-      if (!s3 || s3.invalidated || itErr != nil || !itData || ![s3.isrcTrackKey isEqualToString:key]) return;
-      NSDictionary *itJson = [NSJSONSerialization JSONObjectWithData:itData options:0 error:nil];
-      if (![itJson isKindOfClass:[NSDictionary class]]) return;
-      NSArray *itRes = [itJson[@"results"] isKindOfClass:[NSArray class]] ? itJson[@"results"] : nil;
-      NSDictionary *first = itRes.count > 0 ? itRes[0] : nil;
-      NSString *tName = [first[@"trackName"] isKindOfClass:[NSString class]] ? first[@"trackName"] : @"";
-      NSString *aName = [first[@"artistName"] isKindOfClass:[NSString class]] ? first[@"artistName"] : @"";
-      NSString *q2 = [[NSString stringWithFormat:@"%@ %@", aName, tName] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-      if (q2.length < 2) {
-        @synchronized(s3.isrcCache) { s3.isrcCache[key] = @""; }
-        return;
-      }
-      NSString *enc2 = [q2 stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-      NSURL *dz2 = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/search?q=%@&limit=1", enc2 ?: @""]];
-      if (!dz2) return;
-      [[[NSURLSession sharedSession] dataTaskWithURL:dz2 completionHandler:^(NSData *d3, NSURLResponse *r3, NSError *e3) {
-        __strong typeof(weakSelf) s4 = weakSelf;
-        if (!s4 || s4.invalidated || e3 != nil || !d3 || ![s4.isrcTrackKey isEqualToString:key]) return;
-        NSDictionary *j3 = [NSJSONSerialization JSONObjectWithData:d3 options:0 error:nil];
-        if (![j3 isKindOfClass:[NSDictionary class]] || j3[@"error"] != nil) return;
-        NSArray *a3 = [j3[@"data"] isKindOfClass:[NSArray class]] ? j3[@"data"] : nil;
-        NSNumber *id2 = a3.count > 0 ? a3[0][@"id"] : nil;
-        if (!id2) {
-          @synchronized(s4.isrcCache) { s4.isrcCache[key] = @""; }
-          return;
-        }
-        fetchDeezerISRC(id2);
-      }] resume];
-    }] resume];
-  };
-
-  [[[NSURLSession sharedSession] dataTaskWithURL:searchURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
-    __strong typeof(weakSelf) s = weakSelf;
-    if (!s || s.invalidated || e != nil || !data || ![s.isrcTrackKey isEqualToString:key]) return;
-    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![json isKindOfClass:[NSDictionary class]] || json[@"error"] != nil) return;
-    NSArray *arr = [json[@"data"] isKindOfClass:[NSArray class]] ? json[@"data"] : nil;
-    NSNumber *trackId = arr.count > 0 ? arr[0][@"id"] : nil;
-    if (trackId) {
-      fetchDeezerISRC(trackId);
-      return;
-    }
-    // If artist was an uploader label (e.g. "Eko Sinta" on Archive) while title has the real song, retry title-only!
-    if (artist.length > 0 && !artistInTitle && title.length >= 3) {
-      NSString *encTitle = [title stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-      NSURL *dzTitleURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/search?q=%@&limit=1", encTitle ?: @""]];
-      if (dzTitleURL) {
-        [[[NSURLSession sharedSession] dataTaskWithURL:dzTitleURL completionHandler:^(NSData *dt, NSURLResponse *rt, NSError *et) {
-          __strong typeof(weakSelf) st = weakSelf;
-          if (!st || st.invalidated || et != nil || !dt || ![st.isrcTrackKey isEqualToString:key]) return;
-          NSDictionary *jt = [NSJSONSerialization JSONObjectWithData:dt options:0 error:nil];
-          if (![jt isKindOfClass:[NSDictionary class]] || jt[@"error"] != nil) return;
-          NSArray *at = [jt[@"data"] isKindOfClass:[NSArray class]] ? jt[@"data"] : nil;
-          NSNumber *tidT = at.count > 0 ? at[0][@"id"] : nil;
-          if (tidT) {
-            fetchDeezerISRC(tidT);
-            return;
-          }
-          fallbackITunes(encTitle ?: enc);
-        }] resume];
-        return;
-      }
-    }
-    fallbackITunes(enc);
-  }] resume];
 }
 
 - (void)loadArtworkForMeta:(NSDictionary *)meta {
@@ -1372,7 +1032,7 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
   [_player play];
   if (_playbackRate != 1.0f) _player.rate = _playbackRate;
   _isPlaying = YES;
-  if (_hapticsEnabled && _bassEnv.count > 0 && !_systemHapticsHandlesTrack) {
+  if (_hapticsEnabled && _bassEnv.count > 0 && !self.isInBackground) {
     dispatch_async(self.hapticsQueue, ^{
       [self ensureHapticsRunning];
     });
@@ -1452,15 +1112,15 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
       rawURL = [NSURL URLWithString:urlStr ?: @""];
     }
     if (!rawURL) return;
+
+    // Resilient local file resolution if iOS sandbox container UUID changed across IPA updates
     if (rawURL.isFileURL && ![[NSFileManager defaultManager] fileExistsAtPath:rawURL.path]) {
-      NSString *fname = rawURL.lastPathComponent;
-      if (fname.length > 0) {
-        NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-        if (docs.count > 0) {
-          NSString *fallbackPath = [[docs.firstObject stringByAppendingPathComponent:@"Downloads"] stringByAppendingPathComponent:fname];
-          if ([[NSFileManager defaultManager] fileExistsAtPath:fallbackPath]) {
-            rawURL = [NSURL fileURLWithPath:fallbackPath];
-          }
+      NSString *lastName = rawURL.lastPathComponent;
+      if (lastName.length > 0) {
+        NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+        NSURL *fallbackURL = [[docs URLByAppendingPathComponent:@"Downloads" isDirectory:YES] URLByAppendingPathComponent:lastName];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:fallbackURL.path]) {
+          rawURL = fallbackURL;
         }
       }
     }
@@ -1557,7 +1217,6 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
     if (self->_playbackRate != 1.0f) self->_player.rate = self->_playbackRate;
     self->_isPlaying = YES;
     [self loadArtworkForMeta:self->_currentMeta];
-    [self resolveISRCForMeta:self->_currentMeta trackKey:key];
     [self updateNowPlaying];
     [self emitPlaybackStateNow];
     [self prepareHapticsForURL:url trackKey:key];
@@ -1573,8 +1232,11 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
         [s updateNowPlaying];
         [s emitPlaybackStateNow];
       } else if (item.status == AVPlayerItemStatusReadyToPlay && s.player.timeControlStatus == AVPlayerTimeControlStatusPaused) {
+        [[AVAudioSession sharedInstance] setActive:YES error:nil];
         [s.player play];
         if (s.playbackRate != 1.0f) s.player.rate = s.playbackRate;
+        [s updateNowPlaying];
+        [s emitPlaybackStateNow];
       }
     });
   });
@@ -1588,26 +1250,14 @@ RCT_EXPORT_METHOD(updateMeta:(NSDictionary *)meta) {
     if (curId && newId && ![curId isEqualToString:newId]) return;
 
     NSMutableDictionary *merged = [self->_currentMeta mutableCopy];
-    BOOL lookupChanged = NO;
-    for (NSString *k in @[@"title", @"artist", @"album", @"artworkURL", @"duration", @"isrc"]) {
+    for (NSString *k in @[@"title", @"artist", @"album", @"artworkURL", @"duration"]) {
       id val = meta[k];
       if (!val || val == [NSNull null]) continue;
-      if ([k isEqualToString:@"title"] || [k isEqualToString:@"artist"] || [k isEqualToString:@"isrc"]) {
-        if (![merged[k] isEqual:val]) lookupChanged = YES;
-      }
       merged[k] = val;
     }
     self->_currentMeta = merged;
     [self loadArtworkForMeta:merged];
     [self updateNowPlaying];
-    NSString *key = merged[@"id"] ?: self->_isrcTrackKey;
-    BOOL hasDirectISRC = ([meta[@"isrc"] isKindOfClass:[NSString class]] && ((NSString *)meta[@"isrc"]).length >= 10);
-    if (key && lookupChanged && (hasDirectISRC || self->_cachedISRC.length < 10)) {
-      @synchronized(self.isrcCache) {
-        [self.isrcCache removeObjectForKey:key];
-      }
-      [self resolveISRCForMeta:merged trackKey:key];
-    }
   });
 }
 
@@ -1634,31 +1284,24 @@ RCT_EXPORT_METHOD(setHaptics:(BOOL)enabled intensity:(double)intensity) {
     self->_hapticsEnabled = enabled;
     self->_hapticsIntensity = (float)MAX(0.35, MIN(1.0, intensity));
     if (!enabled) {
-      self->_systemHapticsHandlesTrack = NO;
       dispatch_async(self.hapticsQueue, ^{
         [self silenceHaptics];
       });
       self->_hapticsState = @"idle";
       [self emitPlaybackStateNow];
-    } else {
-      [self reconcileActiveHapticsEngine];
-      if (self->_systemHapticsHandlesTrack) {
-        self->_hapticsState = @"apple";
-        [self emitPlaybackStateNow];
-      } else if (self->_bassEnv.count > 0) {
-        if (self->_isPlaying) {
-          dispatch_async(self.hapticsQueue, ^{
-            [self ensureHapticsRunning];
-          });
-        }
-        self->_hapticsState = @"synced";
-        [self emitPlaybackStateNow];
-      } else if ([self->_player.currentItem.asset isKindOfClass:[AVURLAsset class]] && self->_currentMeta) {
-        NSURL *curURL = ((AVURLAsset *)self->_player.currentItem.asset).URL;
-        NSString *key = self->_analyzedTrackKey ?: (self->_currentMeta[@"id"] ?: curURL.absoluteString);
-        if (curURL && key) {
-          [self prepareHapticsForURL:curURL trackKey:key];
-        }
+    } else if (self->_bassEnv.count > 0) {
+      if (self->_isPlaying && !self.isInBackground) {
+        dispatch_async(self.hapticsQueue, ^{
+          [self ensureHapticsRunning];
+        });
+      }
+      self->_hapticsState = @"synced";
+      [self emitPlaybackStateNow];
+    } else if ([self->_player.currentItem.asset isKindOfClass:[AVURLAsset class]] && self->_currentMeta) {
+      NSURL *curURL = ((AVURLAsset *)self->_player.currentItem.asset).URL;
+      NSString *key = self->_analyzedTrackKey ?: (self->_currentMeta[@"id"] ?: curURL.absoluteString);
+      if (curURL && key) {
+        [self prepareHapticsForURL:curURL trackKey:key];
       }
     }
   });

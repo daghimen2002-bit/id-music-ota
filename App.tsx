@@ -370,9 +370,15 @@ export default function App() {
     return { session: activeSes, queuedCount };
   }, []);
 
+  const downloadsDirRef = useRef('');
+
   const resolveTrack = useCallback((t: Track): Track => {
     const off = stateRef.current.offlineTracks.find((x) => x.id === t.id);
-    return off ? { ...t, ...off } : t;
+    const merged = off ? { ...t, ...off } : t;
+    if (merged.localFileName && downloadsDirRef.current) {
+      return { ...merged, localPath: `${downloadsDirRef.current}/${merged.localFileName}` };
+    }
+    return merged;
   }, []);
 
   const playTrack = useCallback((track: Track, list?: Track[]) => {
@@ -547,18 +553,26 @@ export default function App() {
         NativeStorage.getDownloadsPath(),
       ]);
       const cleanDlDir = (dlDir || '').replace(/\/+$/, '');
+      downloadsDirRef.current = cleanDlDir;
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
           const mergedInit: PersistedState = { ...DEFAULT_STATE, ...parsed };
           if (cleanDlDir) {
-            const fixTrack = (t: any) => (t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}` } : t);
-            if (Array.isArray(mergedInit.offlineTracks)) mergedInit.offlineTracks = mergedInit.offlineTracks.map(fixTrack);
-            if (Array.isArray(mergedInit.recentlyPlayed)) mergedInit.recentlyPlayed = mergedInit.recentlyPlayed.map(fixTrack);
-            if (Array.isArray(mergedInit.favorites)) mergedInit.favorites = mergedInit.favorites.map(fixTrack);
+            const rehydratePath = (t: Track): Track =>
+              t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}` } : t;
+            if (Array.isArray(mergedInit.offlineTracks)) {
+              mergedInit.offlineTracks = mergedInit.offlineTracks.map(rehydratePath);
+            }
+            if (Array.isArray(mergedInit.recentlyPlayed)) {
+              mergedInit.recentlyPlayed = mergedInit.recentlyPlayed.map(rehydratePath);
+            }
+            if (Array.isArray(mergedInit.favorites)) {
+              mergedInit.favorites = mergedInit.favorites.map(rehydratePath);
+            }
             if (Array.isArray(mergedInit.playlists)) {
-              mergedInit.playlists = mergedInit.playlists.map((pl: any) =>
-                Array.isArray(pl?.tracks) ? { ...pl, tracks: pl.tracks.map(fixTrack) } : pl,
+              mergedInit.playlists = mergedInit.playlists.map((pl) =>
+                pl && Array.isArray(pl.tracks) ? { ...pl, tracks: pl.tracks.map(rehydratePath) } : pl,
               );
             }
           }
@@ -629,14 +643,14 @@ export default function App() {
         AudioEvents.addListener('onPlaybackState', (ev: any) => {
           const now = Date.now();
           const playing = Boolean(ev.isPlaying);
+          const tcs = typeof ev.tcs === 'string' ? ev.tcs : '';
           const reason = typeof ev.debugReason === 'string' ? ev.debugReason : '';
           const isHardStop = !playing && /^(?:interruption|remote|route|itemFailed|unsupported)/.test(reason);
+          const isUnexpectedTcsPause = (tcs === 'paused' || !playing) && reason.startsWith('tcsPaused@');
 
-          // Backwards-compatible post-seek stall kick for v2.5.2 Build 11:
-          // If native wanted to play (tcsPaused@...) right after a seek/play, kick resume() at most once!
+          // Post-start / post-seek stall kick: if AVPlayer dropped to paused while we intended to play, kick resume() once
           if (
-            ((ev as any).tcs === 'paused' || !playing) &&
-            reason.startsWith('tcsPaused@') &&
+            isUnexpectedTcsPause &&
             isPlayingRef.current &&
             (now - lastSeekAtRef.current < 2600 || now - trackStartedAtRef.current < 2600) &&
             now - lastAutoKickRef.current > 1300
@@ -646,6 +660,19 @@ export default function App() {
             NativeAudio.resume();
           } else if (isHardStop) {
             toggleGuardUntilRef.current = 0;
+            if (isPlayingRef.current) {
+              isPlayingRef.current = false;
+              setIsPlaying(false);
+            }
+          } else if (
+            tcs === 'paused' &&
+            reason.startsWith('tcsPaused@') &&
+            now > toggleGuardUntilRef.current &&
+            now - lastAutoKickRef.current > 1200 &&
+            now - trackStartedAtRef.current > 2600 &&
+            now - lastSeekAtRef.current > 2600
+          ) {
+            // If AVPlayer remains paused after the auto-kick window, sync UI to paused so Play/Pause never desyncs
             if (isPlayingRef.current) {
               isPlayingRef.current = false;
               setIsPlaying(false);

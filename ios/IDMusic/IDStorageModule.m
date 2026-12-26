@@ -253,7 +253,9 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
 
   if (_pickerIsBackup) {
     NSURL *u = urls.firstObject;
+    BOOL scoped = u ? [u startAccessingSecurityScopedResource] : NO;
     NSString *text = u ? [NSString stringWithContentsOfURL:u encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (scoped) [u stopAccessingSecurityScopedResource];
     res(text ?: [NSNull null]);
     return;
   }
