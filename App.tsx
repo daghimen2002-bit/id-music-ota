@@ -45,7 +45,7 @@ import {
   searchYouTubeAPI,
 } from './src/services/youtube';
 import { enrichLocalTrack, isPlaceholderArtist } from './src/services/metadata';
-import { AudioEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
+import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   exchangePairingCode,
   loadCloudSession,
@@ -227,6 +227,50 @@ export default function App() {
 
   const kvWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const isLocalOnlyTrack = useCallback((t: Track | null | undefined): boolean => {
+    if (!t || !t.id) return true;
+    if ((t as any).isLocal) return true;
+    if (t.source === 'local') return true;
+    if (/^(?:local|fetch|direct)-/i.test(t.id)) return true;
+    const artist = String(t.artist || '').trim().toLowerCase();
+    if (
+      artist === 'local file' ||
+      artist === 'ملف محلي' ||
+      artist.startsWith('ملف محلي (') ||
+      artist.startsWith('downloaded (') ||
+      artist.startsWith('direct (') ||
+      artist.startsWith('رابط مباشر')
+    ) {
+      return true;
+    }
+    const stream = String(t.streamURL || '').trim();
+    if (stream.startsWith('file://') || stream.startsWith('/')) return true;
+    const hasYouTube = Boolean(t.youtubeVideoId && String(t.youtubeVideoId).trim().length > 0);
+    const hasOnlineStream = /^https?:\/\//i.test(stream) && !/googlevideo\.com/i.test(stream);
+    if (!hasYouTube && !hasOnlineStream) return true;
+    return false;
+  }, []);
+
+  const stripLocalFields = useCallback((t: Track): Track => {
+    const { localPath: _lp, localFileName: _lf, filePath: _fp, ...rest } = t as Track & { filePath?: string };
+    return { ...rest, isOffline: false };
+  }, []);
+
+  const buildCloudSyncPayload = useCallback(
+    (st: PersistedState): PersistedState => ({
+      ...st,
+      offlineTracks: [],
+      fileFolders: [],
+      favorites: (st.favorites || []).filter((t) => !isLocalOnlyTrack(t)).map(stripLocalFields),
+      recentlyPlayed: (st.recentlyPlayed || []).filter((t) => !isLocalOnlyTrack(t)).map(stripLocalFields),
+      playlists: (st.playlists || []).map((p) => ({
+        ...p,
+        tracks: Array.isArray(p.tracks) ? p.tracks.filter((t) => !isLocalOnlyTrack(t)).map(stripLocalFields) : [],
+      })),
+    }),
+    [isLocalOnlyTrack, stripLocalFields],
+  );
+
   const persist = useCallback((updater: (prev: PersistedState) => PersistedState) => {
     setState((prev) => {
       const next = updater(prev);
@@ -239,13 +283,13 @@ export default function App() {
         syncTimerRef.current = setTimeout(async () => {
           const ses = cloudSessionRef.current;
           if (!ses) return;
-          const res = await pushLibraryToCloud(ses, { ...next, offlineTracks: [] });
+          const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(next));
           if (res) setCloudSession(res.session);
         }, 2500);
       }
       return next;
     });
-  }, []);
+  }, [buildCloudSyncPayload]);
 
   const reconcileAndSyncCloud = useCallback(async (ses: CloudSession, pushAfter = true): Promise<{ session: CloudSession; queuedCount: number } | null> => {
     lastCloudPullRef.current = Date.now();
@@ -260,7 +304,7 @@ export default function App() {
       const prev = stateRef.current;
       const remote = pulled.state;
 
-      // Local/downloaded files are device-only; never merge remote.offlineTracks or auto-download them.
+      // Local/downloaded files are strictly device-only; completely ignore remote.offlineTracks.
       const localTracks = prev.offlineTracks || [];
       const localById = new Map<string, Track>();
       for (const lt of localTracks) {
@@ -269,62 +313,71 @@ export default function App() {
         }
       }
 
-      // Strip foreign localPath/localFileName unless the track actually exists locally on this device
+      // Attach local path ONLY if physically present on THIS device; otherwise strip local fields so it streams online
       const sanitizeSyncedTrack = (t: Track): Track => {
         const localCopy = t?.id ? localById.get(t.id) : undefined;
         if (localCopy) {
+          const { filePath: _fp, ...rest } = t as Track & { filePath?: string };
           return {
-            ...t,
+            ...rest,
             localPath: localCopy.localPath,
             localFileName: localCopy.localFileName,
+            isOffline: true,
           };
         }
-        const { localPath: _lp, localFileName: _lf, ...rest } = t;
-        return rest;
+        return stripLocalFields(t);
       };
 
-      // Merge file folders by id
-      const fMap = new Map<string, { id: string; name: string }>();
-      for (const f of [...(prev.fileFolders || []), ...(remote.fileFolders || [])]) {
-        if (f?.id && f?.name && !fMap.has(f.id)) fMap.set(f.id, f);
-      }
-      const mergedFolders = Array.from(fMap.values());
+      // Drop any local/imported tracks that aren't physically on this device (prevents iPhone local files leaking onto iPad)
+      const keepOnThisDevice = (t: Track): boolean =>
+        !isLocalOnlyTrack(t) || Boolean(t?.id && localById.has(t.id));
 
-      // Merge playlists by id (sanitizing remote track local paths)
+      // Merge playlists by id (never import remote local-only tracks)
       const pMap = new Map<string, Playlist>();
       for (const p of prev.playlists || []) {
-        if (p?.id && !pMap.has(p.id)) pMap.set(p.id, p);
+        if (p?.id && !pMap.has(p.id)) {
+          pMap.set(p.id, {
+            ...p,
+            tracks: Array.isArray(p.tracks) ? p.tracks.filter(keepOnThisDevice).map(sanitizeSyncedTrack) : [],
+          });
+        }
       }
       for (const p of remote.playlists || []) {
         if (p?.id && !pMap.has(p.id)) {
           pMap.set(p.id, {
             ...p,
-            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack) : [],
+            tracks: Array.isArray(p.tracks)
+              ? p.tracks.filter((t) => !isLocalOnlyTrack(t)).map(sanitizeSyncedTrack)
+              : [],
           });
         }
       }
       const mergedPlaylists = Array.from(pMap.values());
 
-      // Merge favorites by id (sanitizing remote track local paths)
+      // Merge favorites by id (never import remote local-only tracks)
       const favMap = new Map<string, Track>();
       for (const t of prev.favorites || []) {
-        if (t?.id && !favMap.has(t.id)) favMap.set(t.id, t);
+        if (t?.id && keepOnThisDevice(t) && !favMap.has(t.id)) favMap.set(t.id, sanitizeSyncedTrack(t));
       }
       for (const t of remote.favorites || []) {
-        if (t?.id && !favMap.has(t.id)) favMap.set(t.id, sanitizeSyncedTrack(t));
+        if (t?.id && !isLocalOnlyTrack(t) && !favMap.has(t.id)) favMap.set(t.id, sanitizeSyncedTrack(t));
       }
       const mergedFavs = Array.from(favMap.values());
 
-      const mergedRecentlyPlayed =
-        remote.recentlyPlayed && remote.recentlyPlayed.length > 0
-          ? remote.recentlyPlayed.map(sanitizeSyncedTrack)
-          : prev.recentlyPlayed;
+      // Merge recentlyPlayed: keep remote genuine online tracks + this device's valid tracks only
+      const rpMap = new Map<string, Track>();
+      for (const t of remote.recentlyPlayed || []) {
+        if (t?.id && !isLocalOnlyTrack(t) && !rpMap.has(t.id)) rpMap.set(t.id, sanitizeSyncedTrack(t));
+      }
+      for (const t of prev.recentlyPlayed || []) {
+        if (t?.id && keepOnThisDevice(t) && !rpMap.has(t.id)) rpMap.set(t.id, sanitizeSyncedTrack(t));
+      }
+      const mergedRecentlyPlayed = Array.from(rpMap.values()).slice(0, 60);
 
       mergedSnapshot = {
         ...prev,
         favorites: mergedFavs,
         playlists: mergedPlaylists,
-        fileFolders: mergedFolders,
         offlineTracks: localTracks,
         recentlyPlayed: mergedRecentlyPlayed,
         recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
@@ -336,7 +389,7 @@ export default function App() {
     }
 
     if (pushAfter) {
-      const pushed = await pushLibraryToCloud(activeSes, { ...mergedSnapshot, offlineTracks: [] });
+      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot));
       if (pushed) {
         activeSes = pushed.session;
         setCloudSession(activeSes);
@@ -344,17 +397,24 @@ export default function App() {
     }
 
     return { session: activeSes, queuedCount: 0 };
-  }, []);
+  }, [buildCloudSyncPayload, isLocalOnlyTrack, stripLocalFields]);
 
   const downloadsDirRef = useRef('');
 
   const resolveTrack = useCallback((t: Track): Track => {
-    const off = stateRef.current.offlineTracks.find((x) => x.id === t.id);
-    const merged = off ? { ...t, ...off } : t;
-    if (merged.localFileName && downloadsDirRef.current) {
-      return { ...merged, localPath: `${downloadsDirRef.current}/${merged.localFileName}` };
+    const off = stateRef.current.offlineTracks.find(
+      (x) => x.id === t.id && Boolean(x.localFileName || x.localPath),
+    );
+    if (off) {
+      const { filePath: _fp, ...merged } = { ...t, ...off } as Track & { filePath?: string };
+      if (merged.localFileName && downloadsDirRef.current) {
+        return { ...merged, localPath: `${downloadsDirRef.current}/${merged.localFileName}`, isOffline: true };
+      }
+      return { ...merged, isOffline: Boolean(merged.localPath) };
     }
-    return merged;
+    // Not physically downloaded on this device: strip any stale local paths so playback ALWAYS streams online
+    const { localPath: _lp, localFileName: _lf, filePath: _fp, ...onlineOnly } = t as Track & { filePath?: string };
+    return { ...onlineOnly, isOffline: false };
   }, []);
 
   const playTrack = useCallback((track: Track, list?: Track[]) => {
@@ -535,22 +595,39 @@ export default function App() {
           const parsed = JSON.parse(raw);
           const mergedInit: PersistedState = { ...DEFAULT_STATE, ...parsed };
           if (cleanDlDir) {
-            const rehydratePath = (t: Track): Track =>
-              t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}` } : t;
+            const rehydrateOffline = (t: Track): Track =>
+              t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}`, isOffline: true } : t;
             if (Array.isArray(mergedInit.offlineTracks)) {
-              mergedInit.offlineTracks = mergedInit.offlineTracks.map(rehydratePath);
+              mergedInit.offlineTracks = mergedInit.offlineTracks.map(rehydrateOffline);
             }
-            if (Array.isArray(mergedInit.recentlyPlayed)) {
-              mergedInit.recentlyPlayed = mergedInit.recentlyPlayed.map(rehydratePath);
+          }
+          const localMap = new Map<string, Track>();
+          for (const lt of mergedInit.offlineTracks || []) {
+            if (lt?.id && (lt.localPath || lt.localFileName)) localMap.set(lt.id, lt);
+          }
+          const sanitizeHydrated = (t: Track): Track => {
+            const localCopy = t?.id ? localMap.get(t.id) : undefined;
+            if (localCopy) {
+              const { filePath: _fp, ...rest } = t as Track & { filePath?: string };
+              return { ...rest, localPath: localCopy.localPath, localFileName: localCopy.localFileName, isOffline: true };
             }
-            if (Array.isArray(mergedInit.favorites)) {
-              mergedInit.favorites = mergedInit.favorites.map(rehydratePath);
-            }
-            if (Array.isArray(mergedInit.playlists)) {
-              mergedInit.playlists = mergedInit.playlists.map((pl) =>
-                pl && Array.isArray(pl.tracks) ? { ...pl, tracks: pl.tracks.map(rehydratePath) } : pl,
-              );
-            }
+            const { localPath: _lp, localFileName: _lf, filePath: _fp, ...rest } = t as Track & { filePath?: string };
+            return { ...rest, isOffline: false };
+          };
+          const keepHydrated = (t: Track): boolean =>
+            !isLocalOnlyTrack(t) || Boolean(t?.id && localMap.has(t.id));
+          if (Array.isArray(mergedInit.recentlyPlayed)) {
+            mergedInit.recentlyPlayed = mergedInit.recentlyPlayed.filter(keepHydrated).map(sanitizeHydrated);
+          }
+          if (Array.isArray(mergedInit.favorites)) {
+            mergedInit.favorites = mergedInit.favorites.filter(keepHydrated).map(sanitizeHydrated);
+          }
+          if (Array.isArray(mergedInit.playlists)) {
+            mergedInit.playlists = mergedInit.playlists.map((pl) =>
+              pl && Array.isArray(pl.tracks)
+                ? { ...pl, tracks: pl.tracks.filter(keepHydrated).map(sanitizeHydrated) }
+                : pl,
+            );
           }
           stateRef.current = mergedInit;
           setState(mergedInit);
@@ -821,6 +898,90 @@ export default function App() {
               ar
                 ? `تعذّر التنزيل [native-download${srcTag}]: ${ev.error}${fbNote}`
                 : `Download failed [native-download${srcTag}]: ${ev.error}${fbNote}`,
+            );
+          }
+        }),
+      );
+    }
+    if (BrowserEvents) {
+      subs.push(
+        BrowserEvents.addListener('onBrowserDownloadProgress', (ev: any) => {
+          const id = String(ev?.id || '');
+          if (!id) return;
+          const pct = Number(ev?.progress || 0);
+          setDlProgress((prev) => ({ ...prev, [id]: pct }));
+          setActiveDownloadsMeta((prev) =>
+            prev[id]
+              ? prev
+              : {
+                  ...prev,
+                  [id]: {
+                    id,
+                    title: String(ev?.title || 'Media'),
+                    ext: 'm4a',
+                    quality: 'WKWebView',
+                    source: 'WKWebView',
+                  },
+                },
+          );
+        }),
+        BrowserEvents.addListener('onBrowserDownloadComplete', async (ev: any) => {
+          const id = String(ev?.id || `web-${Date.now()}`);
+          setDlProgress((prev) => {
+            const copy = { ...prev };
+            delete copy[id];
+            return copy;
+          });
+          setActiveDownloadsMeta((prev) => {
+            const copy = { ...prev };
+            delete copy[id];
+            return copy;
+          });
+          if (ev?.localFileName && ev?.localPath) {
+            const ext = String(ev?.ext || 'm4a').toLowerCase();
+            const isVid = ['mp4', 'mov', 'webm', 'mkv', 'm4v'].includes(ext);
+            const ar = stateRef.current.language === 'ar';
+            const newTrack: Track = {
+              id,
+              title: cleanTrackTitle(String(ev?.title || 'Downloaded Media')),
+              artist: String(ev?.artist || '').trim() || (ar ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`),
+              album: ar ? 'ملفاتي' : 'My Files',
+              duration: Number(ev?.duration || 0) || 0,
+              genre: isVid ? 'Video' : 'Audio',
+              artworkURL: typeof ev?.thumbnail === 'string' && ev.thumbnail ? ev.thumbnail : undefined,
+              isDownloadable: true,
+              source: 'local',
+              localFileName: String(ev.localFileName),
+              localPath: String(ev.localPath),
+              isOffline: true,
+              addedAt: Date.now(),
+            };
+            persistRef.current?.((prev) => ({
+              ...prev,
+              offlineTracks: [newTrack, ...prev.offlineTracks.filter((x) => x.id !== newTrack.id)],
+            }));
+          }
+          setStorageBytes(await NativeStorage.getStorageUsage());
+        }),
+        BrowserEvents.addListener('onBrowserDownloadError', (ev: any) => {
+          const id = String(ev?.id || '');
+          if (id) {
+            setDlProgress((prev) => {
+              const copy = { ...prev };
+              delete copy[id];
+              return copy;
+            });
+            setActiveDownloadsMeta((prev) => {
+              const copy = { ...prev };
+              delete copy[id];
+              return copy;
+            });
+          }
+          if (ev?.error) {
+            const ar = stateRef.current.language === 'ar';
+            Alert.alert(
+              'iD Music',
+              ar ? `تعذّر التنزيل [المتصفح]: ${ev.error}` : `Download failed [Browser]: ${ev.error}`,
             );
           }
         }),
@@ -1653,20 +1814,24 @@ export default function App() {
                   // Transparent 1-byte diagnostic probe so stuck 2% bars report exact HTTP status or file size
                   const ctrl = new AbortController();
                   const timer = setTimeout(() => ctrl.abort(), 10000);
+                  const probeHeaders: Record<string, string> = {
+                    ...(meta.headers && Object.keys(meta.headers).length > 0 ? meta.headers : { 'User-Agent': 'iDMusic/2.0 iOS' }),
+                    Range: meta.headers?.Range || 'bytes=0-0',
+                  };
                   fetch(safeUrl, {
                     method: 'GET',
                     credentials: 'omit',
-                    headers: {
-                      'User-Agent': 'iDMusic/2.0 iOS',
-                      ...(meta.headers || {}),
-                      Range: 'bytes=0-0',
-                    },
+                    headers: probeHeaders,
                     signal: ctrl.signal,
                   })
                     .then((res) => {
                       clearTimeout(timer);
+                      const status = res.status;
+                      const cr = res.headers.get('content-range') || '';
+                      const cl = res.headers.get('content-length') || '';
+                      try { ctrl.abort(); } catch {}
                       if (!pendingDlMetaRef.current[track.id]) return;
-                      if (res.status >= 400) {
+                      if (status >= 400) {
                         NativeStorage.cancelDownload(track.id);
                         const srcInfo = pendingDlSourceRef.current[track.id];
                         delete pendingDlSourceRef.current[track.id];
@@ -1689,13 +1854,11 @@ export default function App() {
                         Alert.alert(
                           'iD Music',
                           stateRef.current.language === 'ar'
-                            ? `تعذّر التنزيل [download-probe${srcTag} · ${host}]: HTTP ${res.status}${fbNote}`
-                            : `Download failed [download-probe${srcTag} · ${host}]: HTTP ${res.status}${fbNote}`,
+                            ? `تعذّر التنزيل [download-probe${srcTag} · ${host}]: HTTP ${status}${fbNote}`
+                            : `Download failed [download-probe${srcTag} · ${host}]: HTTP ${status}${fbNote}`,
                         );
                         return;
                       }
-                      const cr = res.headers.get('content-range') || '';
-                      const cl = res.headers.get('content-length') || '';
                       const totalMatch = /\/(\d+)$/.exec(cr);
                       const totalBytes = totalMatch ? Number(totalMatch[1]) : Number(cl || 0);
                       if (dlSpeedRef.current[track.id] && totalBytes > 0) {

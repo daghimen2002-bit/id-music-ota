@@ -12,8 +12,10 @@ import {
   View,
 } from 'react-native';
 import { API_BASE_URL } from '../config/fetcherConfig';
+import { NativeBrowser } from '../services/native';
 import { cleanTrackTitle, fmtTime, type FileFolder, type Track } from '../types';
 import { Artwork } from './Artwork';
+import { InAppBrowserModal } from './InAppBrowserModal';
 
 export interface ExtractFormat {
   id: string;
@@ -25,12 +27,14 @@ export interface ExtractFormat {
 
 export interface ExtractResponse {
   title: string;
+  artist?: string;
   thumbnail?: string;
   duration?: number;
   formats: ExtractFormat[];
   source?: string;
   fallbackNote?: string;
   headers?: Record<string, string>;
+  userAgent?: string;
 }
 
 export interface ActiveDownloadMeta {
@@ -140,16 +144,12 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
     },
   },
   {
-    name: 'IOS',
-    clientId: '5',
-    ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+    name: 'TV_EMBEDDED',
+    clientId: '85',
+    ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
     client: {
-      clientName: 'IOS',
-      clientVersion: '20.10.4',
-      deviceMake: 'Apple',
-      deviceModel: 'iPhone16,2',
-      osName: 'iPhone',
-      osVersion: '18.3.2.22D82',
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientVersion: '2.0',
       hl: 'en',
       gl: 'US',
     },
@@ -168,38 +168,70 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
       gl: 'US',
     },
   },
-  {
-    name: 'TV_EMBEDDED',
-    clientId: '85',
-    ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
-    client: {
-      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-      clientVersion: '2.0',
-      hl: 'en',
-      gl: 'US',
-    },
-  },
 ];
+
+function parseTotalBytesFromHeaders(res: Response): number | undefined {
+  const cr = res.headers.get('content-range') || '';
+  const m = /\/(\d+)$/.exec(cr);
+  if (m && Number(m[1]) > 0) return Number(m[1]);
+  const cl = Number(res.headers.get('content-length') || 0);
+  return Number.isFinite(cl) && cl > 0 ? cl : undefined;
+}
 
 async function probeStreamReachable(
   url: string,
   headers?: Record<string, string>,
-): Promise<{ ok: boolean; status?: number; err?: string }> {
+  expectedBytes?: number,
+): Promise<{ ok: boolean; status?: number; totalBytes?: number; err?: string }> {
+  const baseHeaders: Record<string, string> =
+    headers && Object.keys(headers).length > 0 ? { ...headers } : { 'User-Agent': 'iDMusic/2.0 iOS' };
+
+  let totalBytes = expectedBytes && Number.isFinite(expectedBytes) && expectedBytes > 0 ? Math.floor(expectedBytes) : undefined;
+
+  // If filesize is unknown, fetch just 2 bytes to read total length from Content-Range: bytes 0-1/<total>
+  if (!totalBytes) {
+    const sizeCtrl = new AbortController();
+    const sizeTimer = setTimeout(() => sizeCtrl.abort(), 5000);
+    try {
+      const sRes = await fetch(url, {
+        method: 'GET',
+        credentials: 'omit',
+        headers: { ...baseHeaders, Range: 'bytes=0-1' },
+        signal: sizeCtrl.signal,
+      });
+      const sStatus = sRes.status;
+      totalBytes = parseTotalBytesFromHeaders(sRes);
+      clearTimeout(sizeTimer);
+      try { sizeCtrl.abort(); } catch {}
+      if (sStatus !== 200 && sStatus !== 206) {
+        return { ok: false, status: sStatus };
+      }
+    } catch (e: any) {
+      clearTimeout(sizeTimer);
+      return { ok: false, err: e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'net') };
+    }
+  }
+
+  // Now verify with the EXACT bounded Range header that downloadTrackWithHeaders will send
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 6000);
+  const timer = setTimeout(() => ctrl.abort(), 6500);
   try {
+    const reqHeaders: Record<string, string> = {
+      ...baseHeaders,
+      ...(totalBytes && totalBytes > 0 ? { Range: `bytes=0-${totalBytes - 1}` } : {}),
+    };
     const res = await fetch(url, {
       method: 'GET',
       credentials: 'omit',
-      headers: {
-        'User-Agent': 'iDMusic/2.0 iOS',
-        ...(headers || {}),
-        Range: 'bytes=0-1',
-      },
+      headers: reqHeaders,
       signal: ctrl.signal,
     });
+    const status = res.status;
+    if (!totalBytes) totalBytes = parseTotalBytesFromHeaders(res);
     clearTimeout(timer);
-    return { ok: res.status >= 200 && res.status < 300, status: res.status };
+    // Abort immediately after receiving response headers so no body is buffered
+    try { ctrl.abort(); } catch {}
+    return { ok: status === 200 || status === 206, status, totalBytes };
   } catch (e: any) {
     clearTimeout(timer);
     return { ok: false, err: e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'net') };
@@ -226,29 +258,33 @@ async function extractYouTubeDirectOnDevice(
         contentCheckOk: true,
         racyCheckOk: true,
       };
+      const playerHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': spec.ua,
+        'X-YouTube-Client-Name': spec.clientId,
+        'X-YouTube-Client-Version': String(spec.client.clientVersion || '1.0'),
+        ...(spec.name === 'TV_EMBEDDED'
+          ? { Origin: 'https://www.youtube.com', Referer: 'https://www.youtube.com/' }
+          : {}),
+      };
       const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
         method: 'POST',
         credentials: 'omit',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'User-Agent': spec.ua,
-          'X-YouTube-Client-Name': spec.clientId,
-          'X-YouTube-Client-Version': String(spec.client.clientVersion || '1.0'),
-        },
+        headers: playerHeaders,
         body: JSON.stringify(payload),
         signal: ctrl.signal,
       });
       clearTimeout(timer);
       if (!res.ok) {
-        errors.push(`InnerTube(${spec.name}): HTTP ${res.status}`);
+        errors.push(`${spec.name}: player HTTP ${res.status}`);
         continue;
       }
       const data = await res.json().catch(() => null);
       const status = data?.playabilityStatus?.status;
       if (status !== 'OK') {
         const reason = data?.playabilityStatus?.reason || status || 'unplayable';
-        errors.push(`InnerTube(${spec.name}): ${reason}`);
+        errors.push(`${spec.name}: ${reason}`);
         continue;
       }
 
@@ -292,7 +328,7 @@ async function extractYouTubeDirectOnDevice(
       }
 
       if (formats.length === 0) {
-        errors.push(`InnerTube(${spec.name}): no direct stream URLs`);
+        errors.push(`${spec.name}: no direct stream URLs`);
         continue;
       }
 
@@ -303,16 +339,20 @@ async function extractYouTubeDirectOnDevice(
           : {}),
       };
 
-      // Verify that the best M4A/MP4 stream URL actually responds 200/206 with the exact matching headers!
+      // Verify that the best audio stream URL actually responds 200/206 with the exact matching headers
       const candidate =
         formats.find((x) => x.ext === 'm4a' && x.id === '140') ||
         formats.find((x) => x.ext === 'm4a') ||
+        formats.find((x) => AUDIO_EXTS.has(x.ext)) ||
         formats.find((x) => x.ext === 'mp4') ||
         formats[0];
-      const probe = await probeStreamReachable(candidate.download_url, downloadHeaders);
+      const probe = await probeStreamReachable(candidate.download_url, downloadHeaders, candidate.filesize);
       if (!probe.ok) {
-        errors.push(`InnerTube(${spec.name}): stream ${probe.status ? `HTTP ${probe.status}` : probe.err || 'failed'}`);
+        errors.push(`${spec.name}: HTTP ${probe.status ?? probe.err ?? 'err'}`);
         continue;
+      }
+      if (!candidate.filesize && probe.totalBytes) {
+        candidate.filesize = probe.totalBytes;
       }
 
       const vd = data?.videoDetails || {};
@@ -334,7 +374,7 @@ async function extractYouTubeDirectOnDevice(
     } catch (e: any) {
       clearTimeout(timer);
       const msg = e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'network error');
-      errors.push(`InnerTube(${spec.name}): ${msg}`);
+      errors.push(`${spec.name}: ${msg}`);
     }
   }
 
@@ -366,6 +406,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
   const [urlInput, setUrlInput] = useState('');
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [ytLoginRequired, setYtLoginRequired] = useState(false);
   const [extracted, setExtracted] = useState<ExtractResponse | null>(null);
   const [showQualitySheet, setShowQualitySheet] = useState(false);
 
@@ -406,6 +447,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
         addedAt: Date.now(),
       };
       setFetchError(null);
+      setYtLoginRequired(false);
       setUrlInput('');
       onStartDownload(track, target, directExt, {
         id: dlId,
@@ -418,21 +460,62 @@ export const MediaFetcherSection: React.FC<Props> = ({
 
     setFetching(true);
     setFetchError(null);
+    setYtLoginRequired(false);
     setExtracted(null);
 
-    // Primary path for YouTube / YouTube Music: extract directly from the device's own IP via InnerTube
-    // so signed googlevideo.com URLs match this device's IP (avoiding server IP-mismatch HTTP 403!).
+    // Primary path for YouTube / YouTube Music: resolve via hidden WKWebView (shared persistent cookies + real WebKit)
     const ytVid = extractYouTubeVideoId(target);
     let directErrors: string[] = [];
     if (ytVid) {
+      if (NativeBrowser.isAvailable) {
+        const bRes = await NativeBrowser.extractURLFormats(`https://m.youtube.com/watch?v=${ytVid}`);
+        if (bRes.formats.length > 0) {
+          setExtracted({
+            title: bRes.title || `YouTube (${ytVid})`,
+            artist: bRes.artist,
+            thumbnail: bRes.thumbnail || `https://i.ytimg.com/vi/${ytVid}/hqdefault.jpg`,
+            duration: bRes.duration,
+            formats: bRes.formats,
+            source: 'WKWebView',
+            userAgent: bRes.userAgent,
+          });
+          setShowQualitySheet(true);
+          setFetching(false);
+          return;
+        }
+        if (bRes.loginRequired) {
+          setYtLoginRequired(true);
+          setFetchError(
+            isRTL
+              ? 'يطلب YouTube تسجيل الدخول في المتصفح المدمج لتأكيد الحساب.'
+              : 'YouTube requires signing in via the In-App Browser.',
+          );
+          setFetching(false);
+          return;
+        }
+        if (bRes.error || bRes.reason) {
+          directErrors.push(`WKWebView: ${bRes.reason || bRes.error}`);
+        }
+      }
+
+      // Secondary fallback: on-device InnerTube clients
       const direct = await extractYouTubeDirectOnDevice(ytVid);
-      directErrors = direct.errors;
+      directErrors = [...directErrors, ...direct.errors];
       if (direct.response && direct.response.formats.length > 0) {
         setExtracted(direct.response);
         setShowQualitySheet(true);
         setFetching(false);
         return;
       }
+      const needsLogin = directErrors.some((e) => /sign in|bot|login/i.test(e));
+      if (needsLogin) setYtLoginRequired(true);
+      const diag = directErrors.length > 0 ? directErrors.join('\n') : 'Extraction failed';
+      const errLine = isRTL
+        ? `تعذّر استخراج رابط YouTube مباشرة:\n${diag}`
+        : `Direct YouTube extraction failed:\n${diag}`;
+      setFetchError(errLine);
+      setFetching(false);
+      return;
     }
 
     // Fallback: remote extraction service (for non-YouTube URLs or if all on-device InnerTube clients failed)
@@ -566,8 +649,9 @@ export const MediaFetcherSection: React.FC<Props> = ({
     if (!extracted) return;
     setShowQualitySheet(false);
 
+    let totalBytes = fmt.filesize && Number.isFinite(fmt.filesize) && fmt.filesize > 0 ? Math.floor(fmt.filesize) : undefined;
     if (extracted.headers) {
-      const probe = await probeStreamReachable(fmt.download_url, extracted.headers);
+      const probe = await probeStreamReachable(fmt.download_url, extracted.headers, totalBytes);
       if (!probe.ok) {
         const srcTag = extracted.source ? ` [${extracted.source}]` : '';
         const detail = probe.status ? `HTTP ${probe.status}` : probe.err || 'unreachable';
@@ -579,15 +663,47 @@ export const MediaFetcherSection: React.FC<Props> = ({
         );
         return;
       }
+      if (!totalBytes && probe.totalBytes) {
+        totalBytes = probe.totalBytes;
+      }
     }
+
+    const downloadHeaders: Record<string, string> | undefined = extracted.headers
+      ? {
+          ...extracted.headers,
+          ...(totalBytes && totalBytes > 0 ? { Range: `bytes=0-${totalBytes - 1}` } : {}),
+        }
+      : undefined;
 
     const dlId = `fetch-${Date.now()}-${fmt.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const ext = (fmt.ext || 'mp3').toLowerCase();
     const parsed = splitArtistTitle(extracted.title);
+    const trackTitle = parsed.title || cleanTrackTitle(extracted.title);
+    const trackArtist =
+      parsed.artist ||
+      extracted.artist ||
+      (isRTL ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`);
+
+    // Full-speed direct download using WKWebView's exact cookies + User-Agent + bounded Range
+    if (extracted.source === 'WKWebView' && NativeBrowser.isAvailable) {
+      NativeBrowser.downloadWithBrowserSession(
+        dlId,
+        fmt.download_url,
+        ext,
+        trackTitle,
+        trackArtist,
+        extracted.thumbnail || '',
+        extracted.duration || 0,
+        totalBytes || fmt.filesize || 0,
+        extracted.userAgent || '',
+      );
+      return;
+    }
+
     const track: Track = {
       id: dlId,
-      title: parsed.title || cleanTrackTitle(extracted.title),
-      artist: parsed.artist || (isRTL ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`),
+      title: trackTitle,
+      artist: trackArtist,
       album: isRTL ? 'ملفاتي' : 'My Files',
       duration: extracted.duration || 0,
       genre: VIDEO_EXTS.has(ext) ? 'Video' : 'Audio',
@@ -607,7 +723,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
       thumbnail: extracted.thumbnail,
       source: extracted.source,
       fallbackNote: extracted.fallbackNote,
-      headers: extracted.headers,
+      headers: downloadHeaders,
     });
   };
 
@@ -809,6 +925,14 @@ export const MediaFetcherSection: React.FC<Props> = ({
             )}
           </TouchableOpacity>
         </View>
+
+        <InAppBrowserModal
+          isRTL={isRTL}
+          accent={accent}
+          borderColor={borderColor}
+          loginRequired={ytLoginRequired}
+          onDismissLoginPrompt={() => setYtLoginRequired(false)}
+        />
 
         {fetchError && (
           <Text style={[styles.errorTxt, { textAlign: isRTL ? 'right' : 'left' }]}>{fetchError}</Text>

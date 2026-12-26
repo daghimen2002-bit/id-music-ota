@@ -19,7 +19,7 @@ export interface LyricsResult {
   source: 'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'none';
 }
 
-const CACHE_KEY = 'idmusic_lrc_cache_v5';
+const CACHE_KEY = 'idmusic_lrc_cache_v6';
 const MAX_CACHE = 100;
 
 let memCache: Record<string, { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string; ts: number }> | null = null;
@@ -192,17 +192,21 @@ function expandHandle(raw: string): string {
 
 function stripNoise(raw: string): string {
   return cleanTrackTitle(expandHandle(raw))
-    .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|remix|hd|4k|hq|live|cover|clip|music|version|feat\.?|ft\.?|extended|translation|subtitled)[^)]*\)/gi, '')
-    .replace(/\[[^\]]*(?:official|audio|video|lyric|lyrics|hd|4k|hq|clip|music|extended)[^\]]*\]/gi, '')
+    .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|remix|hd|4k|hq|live|cover|clip|music|version|feat\.?|ft\.?|extended|translation|subtitled|offline|online|full\s*song|exclusive|كليب|كلمات|حصري)[^)]*\)/gi, '')
+    .replace(/\[[^\]]*(?:official|audio|video|lyric|lyrics|hd|4k|hq|clip|music|extended|offline|online|mp3|m4a|كليب|كلمات|حصري)[^\]]*\]/gi, '')
+    .replace(/\b(?:offline|online|full\s+song|full\s+audio|official\s+(?:music\s+)?video|official\s+audio|lyric\s+video|music\s+video|exclusive|mp3|m4a)\b/gi, ' ')
+    .replace(/(?:^|\s)(?:حصرياً|حصريا|فيديو\s*كليب|بالكلمات|كلمات|كاملة|أغنية|اغنية)(?=\s|$)/g, ' ')
     .replace(/\s+\|\s+.*$/g, '')
     .replace(/\s+[•·]\s+.*$/g, '')
+    .replace(/\s*[-–—]\s*$/, '')
+    .replace(/^\s*[-–—]\s*/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function stripRemixSuffix(s: string): string {
   return cleanHomoglyphs(s)
-    .replace(/\b(?:deep\s+house|afro\s+house|tech\s+house|tropical\s+house|house\s+remix|remix|bootleg|extended(?:\s+mix)?|radio\s+edit|club\s+mix|original\s+mix|slowed(?:\s*\+\s*reverb)?|reverb|sped\s+up|speed\s+up|nightcore|acoustic|live|instrumental|karaoke|lyrics?\s+video|official\s+(?:music\s+)?video|music\s+video|hd\s+version|with\s+arabic.*|english\s+translation)\b/gi, ' ')
+    .replace(/\b(?:deep\s+house|afro\s+house|tech\s+house|tropical\s+house|house\s+remix|remix|bootleg|extended(?:\s+mix)?|radio\s+edit|club\s+mix|original\s+mix|slowed(?:\s*\+\s*reverb)?|reverb|sped\s+up|speed\s+up|nightcore|acoustic|live|instrumental|karaoke|lyrics?\s+video|official\s+(?:music\s+)?video|music\s+video|hd\s+version|with\s+arabic.*|english\s+translation|offline|online)\b/gi, ' ')
     .replace(/\(\s*\)/g, '')
     .replace(/\[\s*\]/g, '')
     .replace(/\s+/g, ' ')
@@ -215,8 +219,8 @@ function normText(s: string): string {
     .replace(/[إأآا]/g, 'ا')
     .replace(/ى/g, 'ي')
     .replace(/ة/g, 'ه')
-    .replace(/[\u064B-\u065F]/g, '')
-    .replace(/\b(el|al|the|feat|ft|official|lyrics|lyric|video|audio|music|version|hd|4k|hq|extended|with|and|arabic|english|translation)\b/g, ' ')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\b(el|al|the|feat|ft|official|lyrics|lyric|video|audio|music|version|hd|4k|hq|extended|with|and|arabic|english|translation|offline|online|mp3|m4a)\b/g, ' ')
     .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -255,10 +259,11 @@ function tokensEqual(a: string, b: string): boolean {
 }
 
 const CHANNEL_LABEL_RE =
-  /^(?:rotana|mazzika|free\s*music|star\s*casablanca|platinum\s*records|nogoum\s*fm|melody|alarab|arab|music|official|lyrics|vevo|youtube|records|sound|channel|tv|media|productions|studio|audio|video|mix|dj\s*mix|various\s*artists|pure\s*love|leyali\s*music|thirty[\s-]*first\s*music|local\s*file|imported|unknown\s*artist|direct\s*audio|downloaded|ملف\s*محلي|غير\s*معروف|فنان\s*غير\s*معروف)$/i;
+  /^(?:rotana|mazzika|free\s*music|star\s*casablanca|platinum\s*records|nogoum\s*fm|melody|alarab|arab|music|official|lyrics|vevo|youtube|records|sound|channel|tv|media|productions|studio|audio|video|mix|dj\s*mix|various\s*artists|pure\s*love|leyali\s*music|thirty[\s-]*first\s*music|local\s*file|imported|unknown\s*artist|direct\s*audio|downloaded|offline|ملف\s*محلي|غير\s*معروف|فنان\s*غير\s*معروف)$/i;
 
 function cleanChannelArtist(raw: string): string {
   let a = cleanHomoglyphs(expandHandle(raw || ''))
+    .replace(/\b(?:offline|online)\b/gi, ' ')
     .replace(/\s*[-–—]\s*topic$/i, '')
     .replace(/\s*vevo$/i, '')
     .replace(/\s*[-–—]\s*[\u0600-\u06FF\s]+$/g, (m) => {
@@ -266,6 +271,7 @@ function cleanChannelArtist(raw: string): string {
       return /mazzika|rotana|melody|nogoum|music|records|tv/i.test(raw) ? '' : m;
     })
     .replace(/\s*(?:official(?:\s*channel|\s*music|\s*video)?|music\s*channel)$/i, '')
+    .replace(/\s+/g, ' ')
     .trim();
   if (!a || CHANNEL_LABEL_RE.test(a) || /\b(?:vevo|records|mazzika|rotana|productions|official\s+channel)\b/i.test(a)) {
     return '';
@@ -273,19 +279,63 @@ function cleanChannelArtist(raw: string): string {
   return a;
 }
 
+/**
+ * Splits bilingual titles such as "إليسا - ولا بعد سنين Elissa - Wala Baad Senin"
+ * into separate clean Arabic and English (artist, title) pairs.
+ */
+function extractBilingualPairs(rawTitle: string, fallbackArtist: string): Array<{ title: string; artist: string }> {
+  const cleaned = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(expandHandle(rawTitle || ''))));
+  const hasArabic = /[\u0600-\u06FF]/.test(cleaned);
+  const hasLatin = /[a-zA-Z]/.test(cleaned);
+  if (!hasArabic || !hasLatin) return [];
+
+  const out: Array<{ title: string; artist: string }> = [];
+  const cleanScript = (part: string) =>
+    part
+      .replace(/^[\s\-–—|/•·]+|[\s\-–—|/•·]+$/g, '')
+      .replace(/\s*[-–—]\s*[-–—]\s*/g, ' - ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const arabicSide = cleanScript(cleaned.replace(/[a-zA-Z0-9]+/g, ' '));
+  const latinSide = cleanScript(cleaned.replace(/[\u0600-\u06FF]+/g, ' '));
+  const cleanFallback = cleanChannelArtist(fallbackArtist);
+
+  const parseSide = (side: string, isArabic: boolean) => {
+    if (normText(side).length < 2) return;
+    const parts = side.split(/\s+[-–—]\s+|\s*[-–—]\s+/).map((x) => x.trim()).filter((x) => normText(x).length >= 2);
+    if (parts.length >= 2) {
+      out.push({ artist: parts[0], title: parts.slice(1).join(' - ') });
+      out.push({ artist: parts.slice(1).join(' - '), title: parts[0] });
+    } else {
+      // Only attach fallbackArtist if it shares script (or is empty)
+      const fbMatchesScript =
+        cleanFallback &&
+        (isArabic ? /[\u0600-\u06FF]/.test(cleanFallback) : /[a-zA-Z]/.test(cleanFallback));
+      out.push({ title: side, artist: fbMatchesScript ? cleanFallback : '' });
+    }
+  };
+
+  // Prefer Latin pair first (LRCLIB has high coverage for transliterated Arabic), then Arabic pair
+  parseSide(latinSide, false);
+  parseSide(arabicSide, true);
+  return out;
+}
+
 function splitSegments(s: string): string[] {
   const parts = s.split(/\s*[\/|]\s*|\s+[-–—]\s+/).map((x) => x.trim()).filter((x) => x.length >= 2);
   return parts.length ? [s, ...parts] : [s];
 }
 
-function titleMatches(candidateTitle: string, targetTitle: string): boolean {
+function titleSimilarity(candidateTitle: string, targetTitle: string): number {
   const tClean = normText(stripRemixSuffix(targetTitle) || targetTitle);
-  if (!tClean) return false;
+  if (!tClean) return 0;
   const tTokens = tClean.split(' ').filter((w) => w.length >= 2);
-  if (!tTokens.length) return false;
+  if (!tTokens.length) return 0;
   const tCompact = tTokens.join('');
   const tSkelCompact = tTokens.map(skelToken).join('');
 
+  let best = 0;
   for (const seg of splitSegments(candidateTitle)) {
     const cClean = normText(stripRemixSuffix(seg) || seg);
     if (!cClean) continue;
@@ -294,49 +344,91 @@ function titleMatches(candidateTitle: string, targetTitle: string): boolean {
     const cCompact = cTokens.join('');
     const cSkelCompact = cTokens.map(skelToken).join('');
 
-    if (cCompact === tCompact || (tSkelCompact.length >= 4 && cSkelCompact === tSkelCompact)) {
-      return true;
+    if (cCompact === tCompact) return 1.0;
+    if (tSkelCompact.length >= 4 && cSkelCompact === tSkelCompact) {
+      best = Math.max(best, 0.96);
+      continue;
     }
+
     if (tCompact.length >= 4 && cCompact.length >= 4) {
       const minLen = Math.min(tCompact.length, cCompact.length);
       const maxLen = Math.max(tCompact.length, cCompact.length);
-      if (minLen / maxLen >= 0.50 && (cCompact.includes(tCompact) || tCompact.includes(cCompact))) {
-        return true;
-      }
-      if (minLen / maxLen >= 0.55 && (cSkelCompact.includes(tSkelCompact) || tSkelCompact.includes(cSkelCompact))) {
-        return true;
+      const ratio = minLen / maxLen;
+      if (ratio >= 0.65 && (cCompact.includes(tCompact) || tCompact.includes(cCompact))) {
+        best = Math.max(best, 0.78 + 0.18 * ratio);
+      } else if (ratio >= 0.68 && (cSkelCompact.includes(tSkelCompact) || tSkelCompact.includes(cSkelCompact))) {
+        best = Math.max(best, 0.75 + 0.15 * ratio);
       }
     }
 
-    const matched = tTokens.filter((tw) => cTokens.some((cw) => tokensEqual(tw, cw)));
-    if (tTokens.length === 1 && matched.length === 1 && cTokens.length <= 4) return true;
-    if (tTokens.length === 2 && matched.length === 2) return true;
-    if (tTokens.length >= 3 && matched.length >= Math.max(2, Math.ceil(tTokens.length * 0.6))) return true;
+    const matchedT = tTokens.filter((tw) => cTokens.some((cw) => tokensEqual(tw, cw))).length;
+    const matchedC = cTokens.filter((cw) => tTokens.some((tw) => tokensEqual(tw, cw))).length;
+    if (matchedT > 0 && matchedC > 0) {
+      const recall = matchedT / tTokens.length;
+      const precision = matchedC / cTokens.length;
+      const f1 = (2 * precision * recall) / (precision + recall);
+      if (tTokens.length === 1 && matchedT === 1 && cTokens.length <= 2) {
+        best = Math.max(best, Math.max(f1, 0.8));
+      } else if (tTokens.length === 2 && matchedT === 2 && precision >= 0.5) {
+        best = Math.max(best, Math.max(f1, 0.85));
+      } else if (recall >= 0.66 && precision >= 0.5) {
+        best = Math.max(best, f1);
+      }
+    }
   }
-  return false;
+  return best;
+}
+
+function titleMatches(candidateTitle: string, targetTitle: string, minSim = 0.72): boolean {
+  return titleSimilarity(candidateTitle, targetTitle) >= minSim;
+}
+
+function artistSimilarity(candidateArtist: string, candidateTitle: string, targetArtist: string): number {
+  const ta = normText(targetArtist);
+  if (!ta) return 1.0;
+  const ca = normText(candidateArtist);
+  const hay = `${ca} ${normText(candidateTitle)}`.trim();
+  const caTokens = ca.split(' ').filter((w) => w.length >= 2);
+  const hayTokens = hay.split(' ').filter((w) => w.length >= 2);
+  const caCompact = caTokens.join('');
+  const hayCompact = hayTokens.join('');
+  const taCompact = ta.replace(/\s+/g, '');
+
+  if (caCompact && caCompact === taCompact) return 1.0;
+  if (taCompact.length >= 3 && caCompact.includes(taCompact)) return 0.95;
+  if (taCompact.length >= 4 && hayCompact.includes(taCompact)) return 0.85;
+
+  const tokens = ta.split(' ').filter((w) => w.length >= 2);
+  if (!tokens.length) return 1.0;
+  const matched = tokens.filter(
+    (tw) => hayTokens.some((hw) => tokensEqual(tw, hw)) || (tw.length >= 4 && hayCompact.includes(tw)),
+  ).length;
+  const ratio = matched / tokens.length;
+  if (tokens.length === 1) return matched === 1 ? 0.9 : 0;
+  return matched >= Math.min(2, tokens.length) ? 0.65 + 0.35 * ratio : 0;
 }
 
 function artistMatches(candidateArtist: string, candidateTitle: string, targetArtist: string): boolean {
-  const ta = normText(targetArtist);
-  if (!ta) return true;
-  const hay = `${normText(candidateArtist)} ${normText(candidateTitle)}`;
-  const hayTokens = hay.split(' ').filter((w) => w.length >= 2);
-  const hayCompact = hayTokens.join('');
-  const taCompact = ta.replace(/\s+/g, '');
-  if (taCompact.length >= 3 && hayCompact.includes(taCompact)) return true;
-
-  const tokens = ta.split(' ').filter((w) => w.length >= 2);
-  if (!tokens.length) return true;
-  const matched = tokens.filter((tw) => hayTokens.some((hw) => tokensEqual(tw, hw)) || (tw.length >= 4 && hayCompact.includes(tw)));
-  if (tokens.length === 1) return matched.length === 1;
-  return matched.length >= Math.min(2, tokens.length);
+  return artistSimilarity(candidateArtist, candidateTitle, targetArtist) >= 0.7;
 }
 
-function scoreLRCLIBItem(item: any, targetDur?: number): number {
-  let score = item?.syncedLyrics ? 100 : 0;
-  if (targetDur && targetDur > 45 && targetDur < 900) {
+const STRICT_DUR_TOLERANCE_SEC = 8;
+const TITLE_ONLY_DUR_TOLERANCE_SEC = 6;
+
+function scoreLRCLIBItem(
+  item: any,
+  targetDur: number | undefined,
+  targetArtist: string,
+  targetTitle: string,
+): number {
+  const ct = String(item?.trackName || '');
+  const ca = String(item?.artistName || '');
+  const tSim = titleSimilarity(ct, targetTitle);
+  const aSim = targetArtist ? artistSimilarity(ca, ct, targetArtist) : 0.75;
+  let score = (item?.syncedLyrics ? 45 : 0) + tSim * 45 + aSim * 35;
+  if (targetDur && targetDur > 30 && targetDur < 900) {
     const cd = Number(item?.duration) || 0;
-    if (cd > 0) score -= Math.abs(cd - targetDur);
+    if (cd > 0) score -= Math.abs(cd - targetDur) * 3;
   }
   return score;
 }
@@ -346,12 +438,16 @@ function pickBestLRCLIBItem(
   targetDur?: number,
   targetArtist = '',
   targetTitle = '',
-  maxDurDiff = 60,
+  maxDurDiff = STRICT_DUR_TOLERANCE_SEC,
 ): any | null {
   if (!Array.isArray(items) || !items.length) return null;
   const hasTitle = normText(targetTitle).length >= 2;
   const hasArtist = normText(targetArtist).length >= 2;
   if (!hasTitle) return null;
+  // Without artist AND without known duration, refuse guessing short titles to avoid wrong songs
+  if (!hasArtist && (!targetDur || targetDur <= 30) && normText(targetTitle).length < 6) return null;
+
+  const minTitleSim = hasArtist ? 0.72 : 0.85;
 
   const filtered = items.filter((x) => {
     const hasText =
@@ -360,16 +456,20 @@ function pickBestLRCLIBItem(
     if (!hasText) return false;
     const ct = String(x?.trackName || '');
     const ca = String(x?.artistName || '');
-    if (!titleMatches(ct, targetTitle)) return false;
+    if (!titleMatches(ct, targetTitle, minTitleSim)) return false;
     if (hasArtist && !artistMatches(ca, ct, targetArtist)) return false;
-    if (targetDur && targetDur > 45 && targetDur < 900) {
+    if (targetDur && targetDur > 30 && targetDur < 900) {
       const cd = Number(x?.duration) || 0;
       if (cd > 0 && Math.abs(cd - targetDur) > maxDurDiff) return false;
     }
     return true;
   });
   if (!filtered.length) return null;
-  filtered.sort((a, b) => scoreLRCLIBItem(b, targetDur) - scoreLRCLIBItem(a, targetDur));
+  filtered.sort(
+    (a, b) =>
+      scoreLRCLIBItem(b, targetDur, targetArtist, targetTitle) -
+      scoreLRCLIBItem(a, targetDur, targetArtist, targetTitle),
+  );
   return filtered[0];
 }
 
@@ -454,15 +554,15 @@ async function fetchKugouSyncedLyrics(
     const ar = String(x?.SingerName || '');
     if (!titleMatches(sn, title)) return false;
     if (!artistMatches(ar, sn, artist)) return false;
-    if (duration && duration > 45 && duration < 900) {
+    if (duration && duration > 30 && duration < 900) {
       const sd = Number(x?.Duration) || 0;
-      if (sd > 0 && Math.abs(sd - duration) > 60) return false;
+      if (sd > 0 && Math.abs(sd - duration) > STRICT_DUR_TOLERANCE_SEC) return false;
     }
     return true;
   });
   if (!matched.length) return null;
 
-  if (duration && duration > 45 && duration < 900) {
+  if (duration && duration > 30 && duration < 900) {
     matched.sort(
       (a, b) => Math.abs((Number(a?.Duration) || 0) - duration) - Math.abs((Number(b?.Duration) || 0) - duration),
     );
@@ -480,9 +580,9 @@ async function fetchKugouSyncedLyrics(
       if (!c?.id || !c?.accesskey) return false;
       const cSong = String(c?.song || '');
       if (cSong && !titleMatches(cSong, title)) return false;
-      if (duration && duration > 45 && duration < 900) {
+      if (duration && duration > 30 && duration < 900) {
         const cdSec = (Number(c?.duration) || 0) / 1000;
-        if (cdSec > 0 && Math.abs(cdSec - duration) > 60) return false;
+        if (cdSec > 0 && Math.abs(cdSec - duration) > STRICT_DUR_TOLERANCE_SEC) return false;
       }
       return true;
     });
@@ -527,9 +627,10 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     };
   }
 
-  const dur = track.duration && track.duration > 45 ? track.duration : undefined;
+  const dur = track.duration && track.duration > 30 ? track.duration : undefined;
 
   // Build clean (title, artist) candidate pairs to handle:
+  // - Bilingual titles like "إليسا - ولا بعد سنين Elissa - Wala Baad Senin"
   // - Normal local/streamed tracks
   // - YouTube tracks where track.artist is a label/fan channel ("Rotana", "Mazzika", "Pure Love")
   // - Titles formatted as "Artist - Song" OR reversed "Song - Artist"
@@ -554,6 +655,11 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
       }
     }
   };
+
+  // First: split bilingual mixed-script titles into clean separate Arabic & English (artist, title) pairs!
+  for (const bp of extractBilingualPairs(track.title, rawArtistClean)) {
+    pushPair(bp.title, bp.artist);
+  }
 
   // For YouTube or titles containing " - ", also parse Artist - Title directly from track.title!
   const titleSplit = extractArtistAndTitle(expandHandle(track.title), '');
@@ -596,16 +702,16 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     if (!cand || (!cand.syncedLyrics && !cand.plainLyrics)) return false;
     const ct = String(cand.trackName || '');
     const ca = String(cand.artistName || '');
-    if (!titleMatches(ct, expectTitle)) return false;
+    if (!titleMatches(ct, expectTitle, expectArtist ? 0.72 : 0.85)) return false;
     if (expectArtist && !artistMatches(ca, ct, expectArtist)) return false;
     if (dur && dur < 900) {
       const cd = Number(cand.duration) || 0;
-      if (cd > 0 && Math.abs(cd - dur) > 60) return false;
+      if (cd > 0 && Math.abs(cd - dur) > STRICT_DUR_TOLERANCE_SEC) return false;
     }
     return true;
   };
 
-  const minTitleOnlyLen = dur ? 2 : 4;
+  const minTitleOnlyLen = dur ? 3 : 6;
   const tryLRCLIBPair = async (t: string, a: string, allowTitleOnly = false): Promise<any | null> => {
     if (!t) return null;
     if (a) {
@@ -615,21 +721,20 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
         notePlain(direct);
       }
       const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${t} ${a}`)}`);
-      const hit1 = pickBestLRCLIBItem(list, dur, a, t);
+      const hit1 = pickBestLRCLIBItem(list, dur, a, t, STRICT_DUR_TOLERANCE_SEC);
       if (hit1) {
         if (hasSynced(hit1)) return hit1;
         notePlain(hit1);
       }
       const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(t)}`);
-      const hit2 = pickBestLRCLIBItem(list2, dur, a, t);
+      const hit2 = pickBestLRCLIBItem(list2, dur, a, t, STRICT_DUR_TOLERANCE_SEC);
       if (hit2) {
         if (hasSynced(hit2)) return hit2;
         notePlain(hit2);
       }
     } else if (allowTitleOnly && normText(t).length >= minTitleOnlyLen) {
       const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(t)}`);
-      const maxD = dur ? 25 : 60;
-      const hit = pickBestLRCLIBItem(list, dur, '', t, maxD);
+      const hit = pickBestLRCLIBItem(list, dur, '', t, TITLE_ONLY_DUR_TOLERANCE_SEC);
       if (hit) {
         if (hasSynced(hit)) return hit;
         notePlain(hit);

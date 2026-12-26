@@ -499,7 +499,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={styles.centerEmpty}>
                   <Text style={{ fontSize: 38, color: 'rgba(255,255,255,0.28)' }}>❞</Text>
                   <Text style={styles.emptyTxt}>
-                    {isRTL ? 'لا تتوفر كلمات تلقائية لهذه النسخة بعد' : 'No auto lyrics found for this track yet'}
+                    {isRTL ? 'لا تتوفر كلمات مطابقة' : 'No matching lyrics found'}
                   </Text>
                   <TouchableOpacity
                     onPress={() => {

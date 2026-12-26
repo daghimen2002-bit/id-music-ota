@@ -23,6 +23,8 @@ export interface Track {
   source: TrackSource;
   localFileName?: string;
   localPath?: string;
+  filePath?: string;
+  isOffline?: boolean;
   folderId?: string;
   addedAt?: number;
   notes?: string;

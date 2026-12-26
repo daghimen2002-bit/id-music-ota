@@ -8,19 +8,19 @@ on:
       runner:
         description: "macOS runner label"
         required: false
-        default: "macos-26"
+        default: "macos-26-intel"
         type: choice
         options:
-          - macos-26
           - macos-26-intel
           - macos-15-intel
+          - macos-26
 
 permissions:
   contents: write
 
 jobs:
   build-ota-ipa:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 45
 
     steps:
@@ -62,7 +62,7 @@ jobs:
             proj = Xcodeproj::Project.open("ios/IDMusic.xcodeproj")
             target = proj.targets.find { |t| t.name == "IDMusic" }
             group = proj.main_group["IDMusic"]
-            ["IDOTAModule.h", "IDOTAModule.m", "IDAudioModule.h", "IDAudioModule.m", "IDStorageModule.h", "IDStorageModule.m", "IDYouTubeViewManager.h", "IDYouTubeViewManager.m"].each do |f|
+            ["IDOTAModule.h", "IDOTAModule.m", "IDAudioModule.h", "IDAudioModule.m", "IDStorageModule.h", "IDStorageModule.m", "IDYouTubeViewManager.h", "IDYouTubeViewManager.m", "IDBrowserModule.h", "IDBrowserModule.m"].each do |f|
               rel = "IDMusic/#{f}"
               raise "Missing #{rel}" unless File.exist?("ios/#{rel}")
               unless group.files.any? { |gf| gf.path == rel || gf.name == f }
@@ -79,8 +79,8 @@ jobs:
             end
             target.build_configurations.each do |bc|
               bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music"
-              bc.build_settings["MARKETING_VERSION"] = "2.5.5"
-              bc.build_settings["CURRENT_PROJECT_VERSION"] = "14"
+              bc.build_settings["MARKETING_VERSION"] = "2.5.6"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "15"
               bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
               bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
               bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
@@ -137,42 +137,43 @@ jobs:
           print('PLIST:', p.get('CFBundleDisplayName'), p.get('CFBundleIdentifier'), p.get('CFBundleShortVersionString'), p.get('CFBundleVersion'))
           assert p.get('CFBundleDisplayName') == 'iD Music'
           assert p.get('CFBundleIdentifier') == 'com.idaghamin.music'
-          assert p.get('CFBundleShortVersionString') == '2.5.5'
+          assert p.get('CFBundleShortVersionString') == '2.5.6'
           assert 'audio' in (p.get('UIBackgroundModes') or [])
           "
           ls -lh "$APP_PATH/main.jsbundle" "$APP_PATH/Assets.car"
           file "$APP_PATH/IDMusic"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
-          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.5-unsigned.ipa" Payload)
-          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.5-unsigned.ipa" | tail -n 5
-          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.5-unsigned.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.6-unsigned.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.6-unsigned.ipa" | tail -n 5
+          ls -lh "$GITHUB_WORKSPACE/iD-Music-OTA-v2.5.6-unsigned.ipa"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iD-Music-OTA-v2.5.5-unsigned-ipa
-          path: iD-Music-OTA-v2.5.5-unsigned.ipa
+          name: iD-Music-OTA-v2.5.6-unsigned-ipa
+          path: iD-Music-OTA-v2.5.6-unsigned.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release v2.5.5
+      - name: Publish GitHub Release v2.5.6
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.5.5
-          name: "iD Music v2.5.5 — Permanent Native YouTube Download Fix & Context Menu"
+          tag_name: v2.5.6
+          name: "iD Music v2.5.6 — Native In-App Browser (WKWebView) & Media Sniffer"
           body: |
-            **iD Music v2.5.5 (Build 14)** (`com.idaghamin.music`).
+            **iD Music v2.5.6 (Build 15)** (`com.idaghamin.music`).
 
-            ### What's New in v2.5.5
-            - **Permanent Native Fix for YouTube `HTTP 403` Downloads:**
-              - Added `IDStorageModule.downloadTrackWithHeaders` so JS passes the exact matching InnerTube client `User-Agent` / `Referer` / `Origin` headers to `NSURLSessionDownloadTask`.
-              - Preserved custom headers across `redirector.googlevideo.com` -> `rr*.googlevideo.com` HTTP redirects (`willPerformHTTPRedirection`), disabled stale browser cookies on the download session, and added an automatic `Range: bytes=0-` retry fallback on `HTTP 403`.
-              - On-device InnerTube extraction (`ANDROID_VR` / `IOS` / `ANDROID` / `TV_EMBEDDED`) verifies the exact selected stream URL with matching headers before handing off to native download.
-            - **Includes all v2.5.4 + OTA #41–#46 upgrades embedded:**
-              - Fixed iOS Music Haptics audio interruption & 1s local file stop.
-              - Centered opaque Long-Press Track Context Menu with native iOS Share Sheet for local audio files, Favorite, Add to Playlist, Play Next, and Delete.
-              - Google Account cloud sync for history/favorites/playlists/lyrics without syncing/auto-downloading `offlineTracks`.
-              - Embedded OTA version bumped to `46`.
-          files: iD-Music-OTA-v2.5.5-unsigned.ipa
+            ### What's New in v2.5.6
+            - **Native In-App Browser (`IDBrowserModule` — `WKWebView`):**
+              - Full-screen native browser with URL/search bar, Back, Forward, Reload, Close, and persistent `WKWebsiteDataStore.defaultDataStore` cookies/Google sign-in.
+              - Direct download interception (`WKDownloadDelegate` & `decidePolicyForNavigationResponse`) saving `.mp3`, `.m4a`, `.mp4`, `.webm`, `.opus`, `audio/*`, `video/*`, and `attachment` files straight into offline library.
+              - Built-in Media Sniffer with floating **"تنزيل الوسائط"** button and 2-column Audio/Video format picker downloading with exact `WKWebView` cookies, `User-Agent`, and bounded `Range`.
+            - **Direct YouTube Link Fetcher + 1-Tap Sign-In:**
+              - Added **"المتصفح"** button right below the URL fetcher input.
+              - Resolves YouTube links via hidden `WKWebView` sharing persistent cookies, with a 1-tap **"تسجيل الدخول في المتصفح"** button if YouTube requests sign-in.
+            - **Includes all OTA #47–#48 upgrades embedded (`kIDEmbeddedOTAVersion = 49`):**
+              - Online-only Google Cloud Sync (zero local file leakage across devices).
+              - Bilingual LRCLIB lyrics matching (±8s tolerance) & smooth word-by-word highlighting.
+          files: iD-Music-OTA-v2.5.6-unsigned.ipa
           draft: false
           prerelease: false

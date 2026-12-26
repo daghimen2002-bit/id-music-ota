@@ -35,16 +35,17 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
     : text.trim().split(/\s+/).filter(Boolean);
   if (wordTexts.length === 0) return null;
 
-  // Weight each word smoothly by visible length + slight pause factor for punctuation/long vowels
+  // Weight each word smoothly by visible character length (+ tiny pause on punctuation)
   const weights = wordTexts.map((w) => {
-    const base = Math.max(2, Math.min(13, w.length + 1));
-    const punctPause = /[،,.!?؛؟]$/.test(w) ? 1.8 : 0;
+    const cleanLen = w.replace(/[\u064B-\u065F\u0670]/g, '').length;
+    const base = Math.max(1.5, Math.min(16, cleanLen + 0.5));
+    const punctPause = /[،,.!?؛؟]$/.test(w) ? 1.2 : 0;
     return base + punctPause;
   });
   const totalWeight = weights.reduce((a, b) => a + b, 0);
-  const rawSpan = Math.max(0.45, (endSec - startSec) * 0.90);
-  const naturalMaxSpan = Math.max(1.5, wordTexts.length * 0.95);
-  const span = Math.min(rawSpan, naturalMaxSpan);
+  const rawDur = Math.max(0.4, endSec - startSec);
+  // Track exact line start-to-end duration, only capping unusually long instrumental gaps (>10s)
+  const span = rawDur > 10 ? Math.min(rawDur * 0.94, Math.max(5.5, wordTexts.length * 1.15)) : rawDur * 0.96;
 
   let acc = 0;
   return (
@@ -64,23 +65,23 @@ export const GlowingLyricLine: React.FC<Props> = React.memo(({
         if (hasExact) {
           wStart = timedWords![idx].timeSec;
           wEnd = idx + 1 < timedWords!.length
-            ? Math.max(wStart + 0.08, timedWords![idx + 1].timeSec)
-            : Math.max(wStart + 0.35, endSec);
+            ? Math.max(wStart + 0.06, timedWords![idx + 1].timeSec)
+            : Math.max(wStart + 0.3, endSec);
         } else {
           wStart = startSec + (acc / totalWeight) * span;
           acc += weights[idx];
           wEnd = startSec + (acc / totalWeight) * span;
         }
 
-        const wordDur = Math.max(0.08, wEnd - wStart);
+        const wordDur = Math.max(0.06, wEnd - wStart);
         let styleObj: any;
         if (currentTime >= wEnd) {
-          // Smoothly settled after spoken (slightly brighter than upcoming, like Apple Music Sing)
           styleObj = styles.wordSung;
         } else if (currentTime >= wStart) {
           const p = Math.min(1, Math.max(0, (currentTime - wStart) / wordDur));
-          // Crisp luminous white ramp on the active spoken word without heavy blur cost
-          const alpha = 0.72 + 0.28 * Math.sin(p * Math.PI * 0.5);
+          // Smooth ease-out alpha ramp from upcoming (0.34) to full luminous white (1.0)
+          const eased = 1 - (1 - p) * (1 - p);
+          const alpha = 0.34 + 0.66 * eased;
           styleObj = [
             styles.wordCurrent,
             { color: `rgba(255,255,255,${alpha.toFixed(3)})` },
@@ -107,17 +108,17 @@ const styles = StyleSheet.create({
   },
   wordCurrent: {
     color: '#FFFFFF',
-    fontWeight: '900',
-    textShadowColor: 'rgba(255, 255, 255, 0.88)',
+    fontWeight: '700',
+    textShadowColor: 'rgba(255, 255, 255, 0.72)',
     textShadowOffset: { width: 0, height: 0 },
     textShadowRadius: 8,
   },
   wordSung: {
-    color: 'rgba(255, 255, 255, 0.54)',
+    color: 'rgba(255, 255, 255, 0.94)',
     fontWeight: '700',
   },
   wordUpcoming: {
-    color: 'rgba(255, 255, 255, 0.25)',
+    color: 'rgba(255, 255, 255, 0.30)',
     fontWeight: '700',
   },
 });
