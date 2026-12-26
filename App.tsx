@@ -146,6 +146,7 @@ export default function App() {
   const [activeDownloadsMeta, setActiveDownloadsMeta] = useState<Record<string, ActiveDownloadMeta>>({});
   const [storageBytes, setStorageBytes] = useState(0);
   const pendingDlMetaRef = useRef<Record<string, Track>>({});
+  const pendingDlSourceRef = useRef<Record<string, { source?: string; fallbackNote?: string }>>({});
   const dlSpeedRef = useRef<Record<string, { startAt: number; totalBytes: number; lastAt: number; lastPct: number; emaBps: number }>>({});
 
   // Modals
@@ -781,6 +782,7 @@ export default function App() {
           });
           const meta = pendingDlMetaRef.current[ev.id];
           delete pendingDlMetaRef.current[ev.id];
+          delete pendingDlSourceRef.current[ev.id];
           if (meta) {
             const updated: Track = {
               ...meta,
@@ -796,6 +798,8 @@ export default function App() {
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
         DownloadEvents.addListener('onDownloadError', (ev: any) => {
+          const srcInfo = pendingDlSourceRef.current[ev.id];
+          delete pendingDlSourceRef.current[ev.id];
           delete dlSpeedRef.current[ev.id];
           setDlProgress((prev) => {
             const copy = { ...prev };
@@ -810,7 +814,14 @@ export default function App() {
           delete pendingDlMetaRef.current[ev.id];
           if (ev?.error) {
             const ar = stateRef.current.language === 'ar';
-            Alert.alert('iD Music', ar ? `تعذّر التنزيل [native-download]: ${ev.error}` : `Download failed [native-download]: ${ev.error}`);
+            const srcTag = srcInfo?.source ? ` · ${srcInfo.source}` : '';
+            const fbNote = srcInfo?.fallbackNote ? `\n(${srcInfo.fallbackNote})` : '';
+            Alert.alert(
+              'iD Music',
+              ar
+                ? `تعذّر التنزيل [native-download${srcTag}]: ${ev.error}${fbNote}`
+                : `Download failed [native-download${srcTag}]: ${ev.error}${fbNote}`,
+            );
           }
         }),
       );
@@ -1630,6 +1641,7 @@ export default function App() {
                 onStartDownload={(track, dlUrl, ext, meta) => {
                   const safeUrl = dlUrl.includes(' ') ? encodeURI(dlUrl) : dlUrl;
                   pendingDlMetaRef.current[track.id] = track;
+                  pendingDlSourceRef.current[track.id] = { source: meta.source, fallbackNote: meta.fallbackNote };
                   dlSpeedRef.current[track.id] = { startAt: Date.now(), totalBytes: 0, lastAt: Date.now(), lastPct: 0.02, emaBps: 0 };
                   setDlProgress((prev) => ({ ...prev, [track.id]: 0.02 }));
                   setActiveDownloadsMeta((prev) => ({
@@ -1643,7 +1655,8 @@ export default function App() {
                   const timer = setTimeout(() => ctrl.abort(), 10000);
                   fetch(safeUrl, {
                     method: 'GET',
-                    headers: { Range: 'bytes=0-0' },
+                    credentials: 'omit',
+                    headers: { Range: 'bytes=0-0', 'User-Agent': 'iDMusic/2.0 iOS' },
                     signal: ctrl.signal,
                   })
                     .then((res) => {
@@ -1651,6 +1664,8 @@ export default function App() {
                       if (!pendingDlMetaRef.current[track.id]) return;
                       if (res.status >= 400) {
                         NativeStorage.cancelDownload(track.id);
+                        const srcInfo = pendingDlSourceRef.current[track.id];
+                        delete pendingDlSourceRef.current[track.id];
                         delete dlSpeedRef.current[track.id];
                         delete pendingDlMetaRef.current[track.id];
                         setDlProgress((prev) => {
@@ -1665,12 +1680,13 @@ export default function App() {
                         });
                         const hostMatch = /^https?:\/\/([^/]+)/i.exec(safeUrl);
                         const host = hostMatch ? hostMatch[1] : 'server';
-                        const isYtCdn = /googlevideo\.com$/i.test(host);
+                        const srcTag = srcInfo?.source ? ` · ${srcInfo.source}` : '';
+                        const fbNote = srcInfo?.fallbackNote ? `\n(${srcInfo.fallbackNote})` : '';
                         Alert.alert(
                           'iD Music',
                           stateRef.current.language === 'ar'
-                            ? `تعذّر التنزيل [download-probe · ${host}]: HTTP ${res.status}${isYtCdn && res.status === 403 ? ' (رابط YouTube مقفول بـ IP مختلف أو منتهي الصلاحية)' : ''}.`
-                            : `Download failed [download-probe · ${host}]: HTTP ${res.status}${isYtCdn && res.status === 403 ? ' (YouTube stream IP mismatch or expired URL)' : ''}.`,
+                            ? `تعذّر التنزيل [download-probe${srcTag} · ${host}]: HTTP ${res.status}${fbNote}`
+                            : `Download failed [download-probe${srcTag} · ${host}]: HTTP ${res.status}${fbNote}`,
                         );
                         return;
                       }
@@ -1708,6 +1724,7 @@ export default function App() {
                   NativeStorage.cancelDownload(id);
                   delete dlSpeedRef.current[id];
                   delete pendingDlMetaRef.current[id];
+                  delete pendingDlSourceRef.current[id];
                   setDlProgress((prev) => {
                     const copy = { ...prev };
                     delete copy[id];

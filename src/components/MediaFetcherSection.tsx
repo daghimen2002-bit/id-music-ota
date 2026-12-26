@@ -28,6 +28,8 @@ export interface ExtractResponse {
   thumbnail?: string;
   duration?: number;
   formats: ExtractFormat[];
+  source?: string;
+  fallbackNote?: string;
 }
 
 export interface ActiveDownloadMeta {
@@ -37,6 +39,8 @@ export interface ActiveDownloadMeta {
   quality: string;
   thumbnail?: string;
   speedText?: string;
+  source?: string;
+  fallbackNote?: string;
 }
 
 interface Props {
@@ -111,6 +115,7 @@ function extractYouTubeVideoId(url: string): string | null {
 
 interface InnerTubeClientSpec {
   name: string;
+  clientId: string;
   ua: string;
   client: Record<string, any>;
 }
@@ -118,6 +123,7 @@ interface InnerTubeClientSpec {
 const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
   {
     name: 'ANDROID_VR',
+    clientId: '28',
     ua: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
     client: {
       clientName: 'ANDROID_VR',
@@ -133,6 +139,7 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
   },
   {
     name: 'IOS',
+    clientId: '5',
     ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
     client: {
       clientName: 'IOS',
@@ -147,6 +154,7 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
   },
   {
     name: 'ANDROID',
+    clientId: '3',
     ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
     client: {
       clientName: 'ANDROID',
@@ -158,7 +166,39 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
       gl: 'US',
     },
   },
+  {
+    name: 'TV_EMBEDDED',
+    clientId: '85',
+    ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+    client: {
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientVersion: '2.0',
+      hl: 'en',
+      gl: 'US',
+    },
+  },
 ];
+
+async function probeStreamReachable(url: string): Promise<{ ok: boolean; status?: number; err?: string }> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      credentials: 'omit',
+      headers: {
+        Range: 'bytes=0-1',
+        'User-Agent': 'iDMusic/2.0 iOS',
+      },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    return { ok: res.status >= 200 && res.status < 300, status: res.status };
+  } catch (e: any) {
+    clearTimeout(timer);
+    return { ok: false, err: e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'net') };
+  }
+}
 
 async function extractYouTubeDirectOnDevice(
   videoId: string,
@@ -169,19 +209,28 @@ async function extractYouTubeDirectOnDevice(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
+      const payload: Record<string, any> = {
+        videoId,
+        context: {
+          client: spec.client,
+          ...(spec.name === 'TV_EMBEDDED'
+            ? { thirdParty: { embedUrl: 'https://www.youtube.com/' } }
+            : {}),
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      };
       const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
         method: 'POST',
+        credentials: 'omit',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
           'User-Agent': spec.ua,
+          'X-YouTube-Client-Name': spec.clientId,
+          'X-YouTube-Client-Version': String(spec.client.clientVersion || '1.0'),
         },
-        body: JSON.stringify({
-          videoId,
-          context: { client: spec.client },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        }),
+        body: JSON.stringify(payload),
         signal: ctrl.signal,
       });
       clearTimeout(timer);
@@ -241,6 +290,18 @@ async function extractYouTubeDirectOnDevice(
         continue;
       }
 
+      // Verify that the best M4A/MP4 stream URL actually responds 200/206 on this device's IP before accepting!
+      const candidate =
+        formats.find((x) => x.ext === 'm4a' && x.id === '140') ||
+        formats.find((x) => x.ext === 'm4a') ||
+        formats.find((x) => x.ext === 'mp4') ||
+        formats[0];
+      const probe = await probeStreamReachable(candidate.download_url);
+      if (!probe.ok) {
+        errors.push(`InnerTube(${spec.name}): stream ${probe.status ? `HTTP ${probe.status}` : probe.err || 'failed'}`);
+        continue;
+      }
+
       const vd = data?.videoDetails || {};
       const thumbs = Array.isArray(vd?.thumbnail?.thumbnails) ? vd.thumbnail.thumbnails : [];
       const bestThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
@@ -252,6 +313,7 @@ async function extractYouTubeDirectOnDevice(
           thumbnail: typeof bestThumb === 'string' ? bestThumb : undefined,
           duration: Number.isFinite(dur) && dur > 0 ? dur : undefined,
           formats,
+          source: `InnerTube(${spec.name})`,
         },
         errors,
       };
@@ -431,6 +493,8 @@ export const MediaFetcherSection: React.FC<Props> = ({
         thumbnail: typeof json.thumbnail === 'string' ? json.thumbnail : undefined,
         duration: typeof json.duration === 'number' && Number.isFinite(json.duration) ? json.duration : undefined,
         formats: validFormats,
+        source: 'remote-extract',
+        fallbackNote: directErrors.length > 0 ? directErrors.slice(0, 2).join('; ') : undefined,
       });
       setShowQualitySheet(true);
     } catch (e: any) {
@@ -509,8 +573,10 @@ export const MediaFetcherSection: React.FC<Props> = ({
       id: dlId,
       title: track.title,
       ext,
-      quality: fmt.quality,
+      quality: extracted.source ? `${fmt.quality} · ${extracted.source}` : fmt.quality,
       thumbnail: extracted.thumbnail,
+      source: extracted.source,
+      fallbackNote: extracted.fallbackNote,
     });
   };
 
