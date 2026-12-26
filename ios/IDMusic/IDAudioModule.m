@@ -160,7 +160,6 @@ RCT_EXPORT_MODULE(IDAudioModule);
   NSError *err = nil;
   [session setCategory:AVAudioSessionCategoryPlayback
                   mode:AVAudioSessionModeDefault
-    routeSharingPolicy:AVAudioSessionRouteSharingPolicyLongFormAudio
                options:0
                  error:&err];
   if (err) {
@@ -181,7 +180,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
 - (void)setupHaptics {
   if (![CHHapticEngine capabilitiesForHardware].supportsHaptics) return;
   NSError *err = nil;
-  _hapticEngine = [[CHHapticEngine alloc] initAndReturnError:&err];
+  _hapticEngine = [[CHHapticEngine alloc] initWithAudioSession:[AVAudioSession sharedInstance] error:&err];
   if (!_hapticEngine) return;
 
   _hapticEngine.playsHapticsOnly = YES; // Never duck or interfere with music audio!
@@ -292,9 +291,7 @@ RCT_EXPORT_MODULE(IDAudioModule);
 - (void)handleAppBackground:(NSNotification *)note {
   self.isInBackground = YES;
   dispatch_async(self.hapticsQueue, ^{
-    if (!self.isPlaying || !self.hapticsEnabled || self.systemHapticsHandlesTrack) {
-      [self stopHapticsEngine];
-    }
+    [self stopHapticsEngine];
   });
 }
 
@@ -936,6 +933,7 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
 }
 
 - (id)systemMusicHapticsManager {
+  return nil; // Disabled: private MAMusicHapticsManager conflicts with AVAudioSession/Core Haptics
   if (@available(iOS 18.0, *)) {
     static dispatch_once_t onceToken;
     static Class mgrCls = Nil;
@@ -1454,6 +1452,18 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
       rawURL = [NSURL URLWithString:urlStr ?: @""];
     }
     if (!rawURL) return;
+    if (rawURL.isFileURL && ![[NSFileManager defaultManager] fileExistsAtPath:rawURL.path]) {
+      NSString *fname = rawURL.lastPathComponent;
+      if (fname.length > 0) {
+        NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        if (docs.count > 0) {
+          NSString *fallbackPath = [[docs.firstObject stringByAppendingPathComponent:@"Downloads"] stringByAppendingPathComponent:fname];
+          if ([[NSFileManager defaultManager] fileExistsAtPath:fallbackPath]) {
+            rawURL = [NSURL fileURLWithPath:fallbackPath];
+          }
+        }
+      }
+    }
 
     if (self->_endObserver) {
       [[NSNotificationCenter defaultCenter] removeObserver:self->_endObserver];
@@ -1562,6 +1572,9 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
         dispatch_async(s.hapticsQueue, ^{ [s silenceHaptics]; });
         [s updateNowPlaying];
         [s emitPlaybackStateNow];
+      } else if (item.status == AVPlayerItemStatusReadyToPlay && s.player.timeControlStatus == AVPlayerTimeControlStatusPaused) {
+        [s.player play];
+        if (s.playbackRate != 1.0f) s.player.rate = s.playbackRate;
       }
     });
   });

@@ -551,10 +551,16 @@ export default function App() {
         try {
           const parsed = JSON.parse(raw);
           const mergedInit: PersistedState = { ...DEFAULT_STATE, ...parsed };
-          if (cleanDlDir && Array.isArray(mergedInit.offlineTracks)) {
-            mergedInit.offlineTracks = mergedInit.offlineTracks.map((t) =>
-              t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}` } : t,
-            );
+          if (cleanDlDir) {
+            const fixTrack = (t: any) => (t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}` } : t);
+            if (Array.isArray(mergedInit.offlineTracks)) mergedInit.offlineTracks = mergedInit.offlineTracks.map(fixTrack);
+            if (Array.isArray(mergedInit.recentlyPlayed)) mergedInit.recentlyPlayed = mergedInit.recentlyPlayed.map(fixTrack);
+            if (Array.isArray(mergedInit.favorites)) mergedInit.favorites = mergedInit.favorites.map(fixTrack);
+            if (Array.isArray(mergedInit.playlists)) {
+              mergedInit.playlists = mergedInit.playlists.map((pl: any) =>
+                Array.isArray(pl?.tracks) ? { ...pl, tracks: pl.tracks.map(fixTrack) } : pl,
+              );
+            }
           }
           stateRef.current = mergedInit;
           setState(mergedInit);
@@ -629,7 +635,7 @@ export default function App() {
           // Backwards-compatible post-seek stall kick for v2.5.2 Build 11:
           // If native wanted to play (tcsPaused@...) right after a seek/play, kick resume() at most once!
           if (
-            !playing &&
+            ((ev as any).tcs === 'paused' || !playing) &&
             reason.startsWith('tcsPaused@') &&
             isPlayingRef.current &&
             (now - lastSeekAtRef.current < 2600 || now - trackStartedAtRef.current < 2600) &&

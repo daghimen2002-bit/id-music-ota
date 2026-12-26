@@ -261,13 +261,16 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
   NSMutableArray *imported = [NSMutableArray array];
   NSFileManager *fm = [NSFileManager defaultManager];
   for (NSURL *src in urls) {
+    BOOL scoped = [src startAccessingSecurityScopedResource];
     NSString *rawExt = src.pathExtension.lowercaseString;
     NSString *ext = [IDStorageModule detectTrueAudioExtensionAtURL:src mimeType:nil fallback:(rawExt.length > 0 ? rawExt : @"mp3")];
     NSString *tid = [NSString stringWithFormat:@"local-%@", [[NSUUID UUID] UUIDString]];
     NSString *fileName = [NSString stringWithFormat:@"%@.%@", tid, ext];
     NSURL *dest = [[IDStorageModule downloadsDir] URLByAppendingPathComponent:fileName];
     [fm removeItemAtURL:dest error:nil];
-    if (![fm copyItemAtURL:src toURL:dest error:nil]) continue;
+    BOOL copied = [fm copyItemAtURL:src toURL:dest error:nil];
+    if (scoped) [src stopAccessingSecurityScopedResource];
+    if (!copied) continue;
 
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dest options:nil];
     double dur = CMTimeGetSeconds(asset.duration);
