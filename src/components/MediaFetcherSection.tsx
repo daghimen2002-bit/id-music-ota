@@ -30,6 +30,7 @@ export interface ExtractResponse {
   formats: ExtractFormat[];
   source?: string;
   fallbackNote?: string;
+  headers?: Record<string, string>;
 }
 
 export interface ActiveDownloadMeta {
@@ -41,6 +42,7 @@ export interface ActiveDownloadMeta {
   speedText?: string;
   source?: string;
   fallbackNote?: string;
+  headers?: Record<string, string>;
 }
 
 interface Props {
@@ -179,7 +181,10 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
   },
 ];
 
-async function probeStreamReachable(url: string): Promise<{ ok: boolean; status?: number; err?: string }> {
+async function probeStreamReachable(
+  url: string,
+  headers?: Record<string, string>,
+): Promise<{ ok: boolean; status?: number; err?: string }> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 6000);
   try {
@@ -187,8 +192,9 @@ async function probeStreamReachable(url: string): Promise<{ ok: boolean; status?
       method: 'GET',
       credentials: 'omit',
       headers: {
-        Range: 'bytes=0-1',
         'User-Agent': 'iDMusic/2.0 iOS',
+        ...(headers || {}),
+        Range: 'bytes=0-1',
       },
       signal: ctrl.signal,
     });
@@ -290,13 +296,20 @@ async function extractYouTubeDirectOnDevice(
         continue;
       }
 
-      // Verify that the best M4A/MP4 stream URL actually responds 200/206 on this device's IP before accepting!
+      const downloadHeaders: Record<string, string> = {
+        'User-Agent': spec.ua,
+        ...(spec.name === 'TV_EMBEDDED'
+          ? { Origin: 'https://www.youtube.com', Referer: 'https://www.youtube.com/' }
+          : {}),
+      };
+
+      // Verify that the best M4A/MP4 stream URL actually responds 200/206 with the exact matching headers!
       const candidate =
         formats.find((x) => x.ext === 'm4a' && x.id === '140') ||
         formats.find((x) => x.ext === 'm4a') ||
         formats.find((x) => x.ext === 'mp4') ||
         formats[0];
-      const probe = await probeStreamReachable(candidate.download_url);
+      const probe = await probeStreamReachable(candidate.download_url, downloadHeaders);
       if (!probe.ok) {
         errors.push(`InnerTube(${spec.name}): stream ${probe.status ? `HTTP ${probe.status}` : probe.err || 'failed'}`);
         continue;
@@ -314,6 +327,7 @@ async function extractYouTubeDirectOnDevice(
           duration: Number.isFinite(dur) && dur > 0 ? dur : undefined,
           formats,
           source: `InnerTube(${spec.name})`,
+          headers: downloadHeaders,
         },
         errors,
       };
@@ -548,8 +562,25 @@ export const MediaFetcherSection: React.FC<Props> = ({
     return { audioFormats: audio, videoFormats: video };
   }, [extracted]);
 
-  const startFormatDownload = (fmt: ExtractFormat) => {
+  const startFormatDownload = async (fmt: ExtractFormat) => {
     if (!extracted) return;
+    setShowQualitySheet(false);
+
+    if (extracted.headers) {
+      const probe = await probeStreamReachable(fmt.download_url, extracted.headers);
+      if (!probe.ok) {
+        const srcTag = extracted.source ? ` [${extracted.source}]` : '';
+        const detail = probe.status ? `HTTP ${probe.status}` : probe.err || 'unreachable';
+        Alert.alert(
+          'iD Music',
+          isRTL
+            ? `تعذّر التحقق من رابط الصيغة المختارة${srcTag}: ${detail}. جرّب صيغة أخرى.`
+            : `Selected format stream failed verification${srcTag}: ${detail}. Please try another format.`,
+        );
+        return;
+      }
+    }
+
     const dlId = `fetch-${Date.now()}-${fmt.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const ext = (fmt.ext || 'mp3').toLowerCase();
     const parsed = splitArtistTitle(extracted.title);
@@ -568,7 +599,6 @@ export const MediaFetcherSection: React.FC<Props> = ({
       addedAt: Date.now(),
       notes: `${fmt.quality} • ${ext.toUpperCase()}`,
     };
-    setShowQualitySheet(false);
     onStartDownload(track, fmt.download_url, ext, {
       id: dlId,
       title: track.title,
@@ -577,6 +607,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
       thumbnail: extracted.thumbnail,
       source: extracted.source,
       fallbackNote: extracted.fallbackNote,
+      headers: extracted.headers,
     });
   };
 

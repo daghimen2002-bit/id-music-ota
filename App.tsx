@@ -1648,7 +1648,7 @@ export default function App() {
                     ...prev,
                     [track.id]: { ...meta, quality: `${meta.quality} · ...` },
                   }));
-                  NativeStorage.downloadTrack(track.id, safeUrl, ext);
+                  NativeStorage.downloadTrackWithHeaders(track.id, safeUrl, ext, meta.headers);
 
                   // Transparent 1-byte diagnostic probe so stuck 2% bars report exact HTTP status or file size
                   const ctrl = new AbortController();
@@ -1656,7 +1656,11 @@ export default function App() {
                   fetch(safeUrl, {
                     method: 'GET',
                     credentials: 'omit',
-                    headers: { Range: 'bytes=0-0', 'User-Agent': 'iDMusic/2.0 iOS' },
+                    headers: {
+                      'User-Agent': 'iDMusic/2.0 iOS',
+                      ...(meta.headers || {}),
+                      Range: 'bytes=0-0',
+                    },
                     signal: ctrl.signal,
                   })
                     .then((res) => {

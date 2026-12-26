@@ -28,6 +28,10 @@ export const NativeStorage = {
     try { await IDStorageModule?.setItem(key, value); } catch {}
   },
   downloadTrack: (id: string, url: string, ext = 'mp3') => IDStorageModule?.downloadTrack(id, url, ext),
+  downloadTrackWithHeaders: (id: string, url: string, ext = 'mp3', headers?: Record<string, string>) =>
+    IDStorageModule?.downloadTrackWithHeaders
+      ? IDStorageModule.downloadTrackWithHeaders(id, url, ext, headers || {})
+      : IDStorageModule?.downloadTrack(id, url, ext),
   cancelDownload: (id: string) => IDStorageModule?.cancelDownload(id),
   deleteFile: async (fileName: string) => { try { await IDStorageModule?.deleteFile(fileName); } catch {} },
   deleteAllDownloads: async () => { try { await IDStorageModule?.deleteAllDownloads(); } catch {} },

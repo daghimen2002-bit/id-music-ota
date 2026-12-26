@@ -48,6 +48,8 @@ RCT_EXPORT_MODULE(IDStorageModule);
     cfg.HTTPMaximumConnectionsPerHost = 6;
     cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     cfg.networkServiceType = NSURLNetworkServiceTypeResponsiveData;
+    cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+    cfg.HTTPShouldSetCookies = NO;
     _dlSession = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
   }
   return self;
@@ -124,8 +126,11 @@ RCT_EXPORT_METHOD(setItem:(NSString *)key value:(NSString *)value resolver:(RCTP
 }
 
 // MARK: - Background Offline Downloads
-RCT_EXPORT_METHOD(downloadTrack:(NSString *)trackID url:(NSString *)urlStr ext:(NSString *)ext) {
-  if (_activeTasks[trackID]) return;
+- (void)startDownloadTrack:(NSString *)trackID
+                       url:(NSString *)urlStr
+                       ext:(NSString *)ext
+                   headers:(NSDictionary *)headers
+              retriedRange:(BOOL)retriedRange {
   NSURL *url = [NSURL URLWithString:urlStr ?: @""];
   if (!url) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -136,12 +141,50 @@ RCT_EXPORT_METHOD(downloadTrack:(NSString *)trackID url:(NSString *)urlStr ext:(
     return;
   }
   NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+  req.HTTPShouldHandleCookies = NO;
   [req setValue:@"iDMusic/2.0 iOS" forHTTPHeaderField:@"User-Agent"];
+  NSMutableDictionary<NSString *, NSString *> *cleanHeaders = [NSMutableDictionary dictionary];
+  cleanHeaders[@"User-Agent"] = @"iDMusic/2.0 iOS";
+  if ([headers isKindOfClass:[NSDictionary class]]) {
+    for (id k in headers) {
+      id v = headers[k];
+      if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSString class]]) {
+        NSString *ks = (NSString *)k;
+        NSString *vs = (NSString *)v;
+        if (ks.length > 0 && vs.length > 0) {
+          [req setValue:vs forHTTPHeaderField:ks];
+          cleanHeaders[ks] = vs;
+        }
+      }
+    }
+  }
+  if (retriedRange && !cleanHeaders[@"Range"]) {
+    [req setValue:@"bytes=0-" forHTTPHeaderField:@"Range"];
+    cleanHeaders[@"Range"] = @"bytes=0-";
+  }
   NSURLSessionDownloadTask *task = [_dlSession downloadTaskWithRequest:req];
   task.taskDescription = trackID;
-  _taskMap[@(task.taskIdentifier)] = @{ @"id": trackID, @"ext": (ext.length > 0 ? ext : @"mp3") };
+  @synchronized(_taskMap) {
+    _taskMap[@(task.taskIdentifier)] = @{
+      @"id": trackID ?: @"",
+      @"url": urlStr ?: @"",
+      @"ext": (ext.length > 0 ? ext : @"mp3"),
+      @"headers": [cleanHeaders copy],
+      @"retriedRange": @(retriedRange),
+    };
+  }
   _activeTasks[trackID] = task;
   [task resume];
+}
+
+RCT_EXPORT_METHOD(downloadTrack:(NSString *)trackID url:(NSString *)urlStr ext:(NSString *)ext) {
+  if (_activeTasks[trackID]) return;
+  [self startDownloadTrack:trackID url:urlStr ext:ext headers:nil retriedRange:NO];
+}
+
+RCT_EXPORT_METHOD(downloadTrackWithHeaders:(NSString *)trackID url:(NSString *)urlStr ext:(NSString *)ext headers:(NSDictionary *)headers) {
+  if (_activeTasks[trackID]) return;
+  [self startDownloadTrack:trackID url:urlStr ext:ext headers:headers retriedRange:NO];
 }
 
 RCT_EXPORT_METHOD(cancelDownload:(NSString *)trackID) {
@@ -373,12 +416,43 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
   return fallback.length > 0 ? fallback.lowercaseString : @"mp3";
 }
 
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+  NSDictionary *info = nil;
+  @synchronized(_taskMap) {
+    info = _taskMap[@(task.taskIdentifier)];
+  }
+  NSDictionary *hdrs = info[@"headers"];
+  if ([hdrs isKindOfClass:[NSDictionary class]] && hdrs.count > 0) {
+    NSMutableURLRequest *mut = [request mutableCopy];
+    mut.HTTPShouldHandleCookies = NO;
+    for (NSString *k in hdrs) {
+      NSString *v = hdrs[k];
+      if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSString class]] && k.length > 0 && v.length > 0) {
+        [mut setValue:v forHTTPHeaderField:k];
+      }
+    }
+    completionHandler(mut);
+    return;
+  }
+  completionHandler(request);
+}
+
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)location {
-  NSDictionary *info = _taskMap[@(downloadTask.taskIdentifier)];
-  [_taskMap removeObjectForKey:@(downloadTask.taskIdentifier)];
+  NSDictionary *info = nil;
+  @synchronized(_taskMap) {
+    info = _taskMap[@(downloadTask.taskIdentifier)];
+    [_taskMap removeObjectForKey:@(downloadTask.taskIdentifier)];
+  }
   if (!info) return;
   NSString *tid = info[@"id"];
   NSString *requestedExt = info[@"ext"] ?: @"mp3";
+  NSString *origURL = info[@"url"];
+  NSDictionary *headers = info[@"headers"];
+  BOOL retriedRange = [info[@"retriedRange"] boolValue];
   @synchronized(_lastProgressTime) {
     [_lastProgressTime removeObjectForKey:tid];
     [_lastProgressPct removeObjectForKey:tid];
@@ -386,6 +460,13 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
 
   NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)downloadTask.response : nil;
   if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
+    if (http.statusCode == 403 && !retriedRange && origURL.length > 0) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_activeTasks removeObjectForKey:tid];
+        [self startDownloadTrack:tid url:origURL ext:requestedExt headers:headers retriedRange:YES];
+      });
+      return;
+    }
     NSString *msg = [NSString stringWithFormat:@"HTTP %ld", (long)http.statusCode];
     dispatch_async(dispatch_get_main_queue(), ^{
       [self->_activeTasks removeObjectForKey:tid];
@@ -417,8 +498,11 @@ RCT_EXPORT_METHOD(openExternalURL:(NSString *)urlStr) {
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
   if (!error) return;
-  NSDictionary *info = _taskMap[@(task.taskIdentifier)];
-  [_taskMap removeObjectForKey:@(task.taskIdentifier)];
+  NSDictionary *info = nil;
+  @synchronized(_taskMap) {
+    info = _taskMap[@(task.taskIdentifier)];
+    [_taskMap removeObjectForKey:@(task.taskIdentifier)];
+  }
   if (!info) return;
   NSString *tid = info[@"id"];
   dispatch_async(dispatch_get_main_queue(), ^{
