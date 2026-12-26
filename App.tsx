@@ -1208,11 +1208,9 @@ export default function App() {
         <TouchableOpacity
           activeOpacity={1}
           onPress={() => {}}
-          style={[styles.sheetBox, { backgroundColor: theme.card }]}>
-          <View style={styles.sheetHandle} />
-
+          style={styles.sheetBox}>
           {/* Track Header */}
-          <View style={[styles.sheetTrackHead, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+          <View style={[styles.sheetTrackHead, { flexDirection: rowDir }]}>
             <Artwork uri={resolved.artworkURL} size={50} radius={10} accent={theme.accent} iconSize={20} />
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
               <Text numberOfLines={1} style={[styles.sheetTrackTitle, { textAlign: txtAlign }]}>
@@ -1232,7 +1230,7 @@ export default function App() {
                 handleShareTrack(resolved);
               }, 220);
             }}
-            style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+            style={[styles.sheetAction, { flexDirection: rowDir }]}>
             <Text style={[styles.sheetIcon, { color: theme.accent }]}>↗</Text>
             <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
               {downloaded
@@ -1255,7 +1253,7 @@ export default function App() {
               toggleFavorite(resolved);
               setContextMenuTrack(null);
             }}
-            style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+            style={[styles.sheetAction, { flexDirection: rowDir }]}>
             <Text style={[styles.sheetIcon, { color: fav ? theme.accent : '#FFFFFF' }]}>
               {fav ? '♥' : '♡'}
             </Text>
@@ -1279,7 +1277,7 @@ export default function App() {
                 setPlaylistPickerTrack(resolved);
               }, 240);
             }}
-            style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: theme.border }]}>
+            style={[styles.sheetAction, { flexDirection: rowDir }]}>
             <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>＋</Text>
             <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
               {isRTL ? 'إضافة إلى قائمة تشغيل' : 'Add to Playlist'}
@@ -1294,7 +1292,7 @@ export default function App() {
             }}
             style={[
               styles.sheetAction,
-              { flexDirection: rowDir, borderBottomColor: downloaded ? theme.border : 'transparent' },
+              { flexDirection: rowDir, borderBottomWidth: downloaded ? 0.8 : 0 },
             ]}>
             <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>⏭</Text>
             <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
@@ -1311,7 +1309,7 @@ export default function App() {
                   confirmDeleteOfflineTrack(resolved);
                 }, 220);
               }}
-              style={[styles.sheetAction, { flexDirection: rowDir, borderBottomColor: 'transparent' }]}>
+              style={[styles.sheetAction, { flexDirection: rowDir, borderBottomWidth: 0 }]}>
               <Text style={[styles.sheetIcon, { color: '#FF453A' }]}>✕</Text>
               <Text style={[styles.sheetActionTxt, { color: '#FF453A', textAlign: txtAlign }]}>
                 {isRTL ? 'حذف من الجهاز' : 'Delete from Device'}
@@ -2569,56 +2567,53 @@ const styles = StyleSheet.create({
   setRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
   sheetOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.62)',
-    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0, 0, 0, 0.78)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
   },
   sheetOverlayAbs: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.62)',
-    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0, 0, 0, 0.78)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
     zIndex: 100,
   },
   sheetBox: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-    borderTopWidth: 1,
-    borderLeftWidth: 0.7,
-    borderRightWidth: 0.7,
-    borderColor: 'rgba(255,255,255,0.22)',
-  },
-  sheetHandle: {
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.28)',
-    alignSelf: 'center',
-    marginBottom: 14,
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#141926',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
   },
   sheetTrackHead: {
     alignItems: 'center',
     gap: 12,
     paddingBottom: 14,
-    marginBottom: 6,
-    borderBottomWidth: 0.6,
+    marginBottom: 4,
+    borderBottomWidth: 0.8,
+    borderBottomColor: 'rgba(255, 255, 255, 0.08)',
   },
   sheetTrackTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-  sheetTrackSub: { color: 'rgba(255,255,255,0.66)', fontSize: 12.5, marginTop: 2 },
+  sheetTrackSub: { color: 'rgba(255, 255, 255, 0.66)', fontSize: 12.5, marginTop: 2 },
   sheetAction: {
     alignItems: 'center',
     gap: 14,
     paddingVertical: 14,
-    borderBottomWidth: 0.5,
+    borderBottomWidth: 0.8,
+    borderBottomColor: 'rgba(255, 255, 255, 0.08)',
   },
   sheetIcon: { width: 28, textAlign: 'center', fontSize: 19, fontWeight: '700' },
   sheetActionTxt: { flex: 1, color: '#FFFFFF', fontSize: 15.5, fontWeight: '600' },
   sheetCancelBtn: {
-    marginTop: 12,
+    marginTop: 10,
     paddingVertical: 13,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     alignItems: 'center',
   },
   sheetCancelTxt: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '700' },
