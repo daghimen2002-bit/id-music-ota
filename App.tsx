@@ -219,8 +219,6 @@ export default function App() {
 
   const cloudSessionRef = useRef<CloudSession | null>(null);
   useEffect(() => { cloudSessionRef.current = cloudSession; }, [cloudSession]);
-  const silentDlIdsRef = useRef<Set<string>>(new Set());
-  const attemptedAutoDlRef = useRef<Set<string>>(new Set());
   const lastCloudPullRef = useRef<number>(0);
   const dlEmitRef = useRef<Record<string, { intPct: number; at: number }>>({});
 
@@ -238,19 +236,13 @@ export default function App() {
         syncTimerRef.current = setTimeout(async () => {
           const ses = cloudSessionRef.current;
           if (!ses) return;
-          const res = await pushLibraryToCloud(ses, next);
+          const res = await pushLibraryToCloud(ses, { ...next, offlineTracks: [] });
           if (res) setCloudSession(res.session);
         }, 2500);
       }
       return next;
     });
   }, []);
-
-  const guessExtFromURL = (u: string): string => {
-    const clean = (u || '').split('?')[0].split('#')[0];
-    const m = /\.(mp3|m4a|aac|wav|flac|ogg|opus|mp4|mov|webm)$/i.exec(clean);
-    return m ? m[1].toLowerCase() : 'mp3';
-  };
 
   const reconcileAndSyncCloud = useCallback(async (ses: CloudSession, pushAfter = true): Promise<{ session: CloudSession; queuedCount: number } | null> => {
     lastCloudPullRef.current = Date.now();
@@ -259,13 +251,34 @@ export default function App() {
     let activeSes = pulled.session || ses;
     setCloudSession(activeSes);
 
-    const queuedTracks: Track[] = [];
     let mergedSnapshot: PersistedState = stateRef.current;
 
     if (pulled.state) {
       const prev = stateRef.current;
       const remote = pulled.state;
-      const dupKey = (t: Track) => `${cleanTrackTitle(t.title).toLowerCase()}::${(t.artist || '').toLowerCase()}`;
+
+      // Local/downloaded files are device-only; never merge remote.offlineTracks or auto-download them.
+      const localTracks = prev.offlineTracks || [];
+      const localById = new Map<string, Track>();
+      for (const lt of localTracks) {
+        if (lt?.id && (lt.localPath || lt.localFileName)) {
+          localById.set(lt.id, lt);
+        }
+      }
+
+      // Strip foreign localPath/localFileName unless the track actually exists locally on this device
+      const sanitizeSyncedTrack = (t: Track): Track => {
+        const localCopy = t?.id ? localById.get(t.id) : undefined;
+        if (localCopy) {
+          return {
+            ...t,
+            localPath: localCopy.localPath,
+            localFileName: localCopy.localFileName,
+          };
+        }
+        const { localPath: _lp, localFileName: _lf, ...rest } = t;
+        return rest;
+      };
 
       // Merge file folders by id
       const fMap = new Map<string, { id: string; name: string }>();
@@ -274,56 +287,43 @@ export default function App() {
       }
       const mergedFolders = Array.from(fMap.values());
 
-      // Merge playlists by id
+      // Merge playlists by id (sanitizing remote track local paths)
       const pMap = new Map<string, Playlist>();
-      for (const p of [...(prev.playlists || []), ...(remote.playlists || [])]) {
+      for (const p of prev.playlists || []) {
         if (p?.id && !pMap.has(p.id)) pMap.set(p.id, p);
+      }
+      for (const p of remote.playlists || []) {
+        if (p?.id && !pMap.has(p.id)) {
+          pMap.set(p.id, {
+            ...p,
+            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack) : [],
+          });
+        }
       }
       const mergedPlaylists = Array.from(pMap.values());
 
-      // Merge favorites by id
+      // Merge favorites by id (sanitizing remote track local paths)
       const favMap = new Map<string, Track>();
-      for (const t of [...(prev.favorites || []), ...(remote.favorites || [])]) {
+      for (const t of prev.favorites || []) {
         if (t?.id && !favMap.has(t.id)) favMap.set(t.id, t);
+      }
+      for (const t of remote.favorites || []) {
+        if (t?.id && !favMap.has(t.id)) favMap.set(t.id, sanitizeSyncedTrack(t));
       }
       const mergedFavs = Array.from(favMap.values());
 
-      // Merge offlineTracks: keep local copies intact; queue missing remote tracks with valid http(s) URL
-      const localTracks = prev.offlineTracks || [];
-      const localIds = new Set(localTracks.map((x) => x.id));
-      const localKeys = new Set(localTracks.filter((x) => Boolean(x.localPath)).map(dupKey));
-      const remoteToAdd: Track[] = [];
-      for (const rt of remote.offlineTracks || []) {
-        const dlUrl = (rt.downloadURL || rt.streamURL || '').trim();
-        if (!/^https?:\/\//i.test(dlUrl)) continue;
-        if (localIds.has(rt.id)) {
-          const existing = localTracks.find((x) => x.id === rt.id);
-          if (existing && !existing.localPath && !attemptedAutoDlRef.current.has(rt.id)) {
-            queuedTracks.push(existing);
-          }
-          continue;
-        }
-        if (localKeys.has(dupKey(rt))) continue;
-        const entry: Track = {
-          ...rt,
-          localPath: undefined,
-          localFileName: undefined,
-          addedAt: rt.addedAt || Date.now(),
-        };
-        remoteToAdd.push(entry);
-        if (!attemptedAutoDlRef.current.has(entry.id)) {
-          queuedTracks.push(entry);
-        }
-      }
+      const mergedRecentlyPlayed =
+        remote.recentlyPlayed && remote.recentlyPlayed.length > 0
+          ? remote.recentlyPlayed.map(sanitizeSyncedTrack)
+          : prev.recentlyPlayed;
 
-      const mergedOffline = [...remoteToAdd, ...localTracks];
       mergedSnapshot = {
         ...prev,
         favorites: mergedFavs,
         playlists: mergedPlaylists,
         fileFolders: mergedFolders,
-        offlineTracks: mergedOffline,
-        recentlyPlayed: remote.recentlyPlayed && remote.recentlyPlayed.length > 0 ? remote.recentlyPlayed : prev.recentlyPlayed,
+        offlineTracks: localTracks,
+        recentlyPlayed: mergedRecentlyPlayed,
         recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
         customLyrics: { ...(remote.customLyrics || {}), ...prev.customLyrics },
       };
@@ -332,42 +332,15 @@ export default function App() {
       NativeStorage.setItem(STORE_KEY, JSON.stringify(mergedSnapshot));
     }
 
-    // Automatically download synced tracks missing locally (silent errors for expired 3rd-party links)
-    let queuedCount = 0;
-    for (const tr of queuedTracks.slice(0, 15)) {
-      const rawUrl = (tr.downloadURL || tr.streamURL || '').trim();
-      if (!/^https?:\/\//i.test(rawUrl)) continue;
-      if (attemptedAutoDlRef.current.has(tr.id)) continue;
-      attemptedAutoDlRef.current.add(tr.id);
-      silentDlIdsRef.current.add(tr.id);
-      queuedCount += 1;
-      const safeUrl = rawUrl.includes(' ') ? encodeURI(rawUrl) : rawUrl;
-      const ext = guessExtFromURL(safeUrl);
-      pendingDlMetaRef.current[tr.id] = tr;
-      dlSpeedRef.current[tr.id] = { startAt: Date.now(), totalBytes: 0, lastAt: Date.now(), lastPct: 0.02, emaBps: 0 };
-      setDlProgress((prev) => ({ ...prev, [tr.id]: 0.02 }));
-      setActiveDownloadsMeta((prev) => ({
-        ...prev,
-        [tr.id]: {
-          id: tr.id,
-          title: cleanTrackTitle(tr.title),
-          ext,
-          quality: stateRef.current.language === 'ar' ? 'مزامنة تلقائية' : 'Cloud Sync',
-          thumbnail: tr.artworkURL,
-        },
-      }));
-      NativeStorage.downloadTrack(tr.id, safeUrl, ext);
-    }
-
     if (pushAfter) {
-      const pushed = await pushLibraryToCloud(activeSes, mergedSnapshot);
+      const pushed = await pushLibraryToCloud(activeSes, { ...mergedSnapshot, offlineTracks: [] });
       if (pushed) {
         activeSes = pushed.session;
         setCloudSession(activeSes);
       }
     }
 
-    return { session: activeSes, queuedCount };
+    return { session: activeSes, queuedCount: 0 };
   }, []);
 
   const downloadsDirRef = useRef('');
@@ -792,7 +765,6 @@ export default function App() {
           }
         }),
         DownloadEvents.addListener('onDownloadComplete', async (ev: any) => {
-          silentDlIdsRef.current.delete(ev?.id);
           delete dlSpeedRef.current[ev.id];
           delete dlEmitRef.current[ev.id];
           setDlProgress((prev) => {
@@ -822,8 +794,6 @@ export default function App() {
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
         DownloadEvents.addListener('onDownloadError', (ev: any) => {
-          const isSilent = silentDlIdsRef.current.has(ev?.id);
-          silentDlIdsRef.current.delete(ev?.id);
           delete dlSpeedRef.current[ev.id];
           setDlProgress((prev) => {
             const copy = { ...prev };
@@ -836,7 +806,7 @@ export default function App() {
             return copy;
           });
           delete pendingDlMetaRef.current[ev.id];
-          if (ev?.error && !isSilent) {
+          if (ev?.error) {
             const ar = stateRef.current.language === 'ar';
             Alert.alert('iD Music', ar ? `تعذّر التنزيل: ${ev.error}` : `Download failed: ${ev.error}`);
           }
