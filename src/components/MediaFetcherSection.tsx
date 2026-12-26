@@ -97,6 +97,174 @@ function normalizeDupKey(t: Track): string {
   return cleanTrackTitle(t.title).toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+function extractYouTubeVideoId(url: string): string | null {
+  try {
+    const m =
+      /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/|music\.youtube\.com\/watch\?(?:.*&)?v=)([0-9A-Za-z_-]{11})/i.exec(
+        url,
+      );
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+interface InnerTubeClientSpec {
+  name: string;
+  ua: string;
+  client: Record<string, any>;
+}
+
+const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
+  {
+    name: 'ANDROID_VR',
+    ua: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+    client: {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.60.19',
+      deviceMake: 'Oculus',
+      deviceModel: 'Quest 3',
+      osName: 'Android',
+      osVersion: '12L',
+      androidSdkVersion: 32,
+      hl: 'en',
+      gl: 'US',
+    },
+  },
+  {
+    name: 'IOS',
+    ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+    client: {
+      clientName: 'IOS',
+      clientVersion: '20.10.4',
+      deviceMake: 'Apple',
+      deviceModel: 'iPhone16,2',
+      osName: 'iPhone',
+      osVersion: '18.3.2.22D82',
+      hl: 'en',
+      gl: 'US',
+    },
+  },
+  {
+    name: 'ANDROID',
+    ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
+    client: {
+      clientName: 'ANDROID',
+      clientVersion: '20.10.38',
+      androidSdkVersion: 34,
+      osName: 'Android',
+      osVersion: '14',
+      hl: 'en',
+      gl: 'US',
+    },
+  },
+];
+
+async function extractYouTubeDirectOnDevice(
+  videoId: string,
+): Promise<{ response?: ExtractResponse; errors: string[] }> {
+  const errors: string[] = [];
+
+  for (const spec of INNERTUBE_CLIENTS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': spec.ua,
+        },
+        body: JSON.stringify({
+          videoId,
+          context: { client: spec.client },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        errors.push(`InnerTube(${spec.name}): HTTP ${res.status}`);
+        continue;
+      }
+      const data = await res.json().catch(() => null);
+      const status = data?.playabilityStatus?.status;
+      if (status !== 'OK') {
+        const reason = data?.playabilityStatus?.reason || status || 'unplayable';
+        errors.push(`InnerTube(${spec.name}): ${reason}`);
+        continue;
+      }
+
+      const sd = data?.streamingData || {};
+      const formats: ExtractFormat[] = [];
+      const seenIds = new Set<string>();
+
+      for (const f of Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats : []) {
+        const rawUrl = typeof f?.url === 'string' ? f.url.trim() : '';
+        const mime = String(f?.mimeType || '').toLowerCase();
+        if (!rawUrl || !/^https?:\/\//i.test(rawUrl) || !mime.includes('audio')) continue;
+        const id = String(f.itag ?? `a-${formats.length}`);
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('webm') ? 'webm' : 'm4a';
+        const kbps = f?.averageBitrate || f?.bitrate ? `${Math.round(Number(f.averageBitrate || f.bitrate) / 1000)} kbps` : 'Audio';
+        formats.push({
+          id,
+          ext,
+          quality: `${kbps} · ${ext.toUpperCase()}`,
+          download_url: rawUrl,
+          filesize: Number(f?.contentLength) > 0 ? Number(f.contentLength) : undefined,
+        });
+      }
+
+      for (const f of Array.isArray(sd.formats) ? sd.formats : []) {
+        const rawUrl = typeof f?.url === 'string' ? f.url.trim() : '';
+        const mime = String(f?.mimeType || '').toLowerCase();
+        if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
+        const id = String(f.itag ?? `v-${formats.length}`);
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const ext = mime.includes('mp4') ? 'mp4' : mime.includes('webm') ? 'webm' : 'mp4';
+        formats.push({
+          id,
+          ext,
+          quality: String(f?.qualityLabel || f?.quality || 'MP4'),
+          download_url: rawUrl,
+          filesize: Number(f?.contentLength) > 0 ? Number(f.contentLength) : undefined,
+        });
+      }
+
+      if (formats.length === 0) {
+        errors.push(`InnerTube(${spec.name}): no direct stream URLs`);
+        continue;
+      }
+
+      const vd = data?.videoDetails || {};
+      const thumbs = Array.isArray(vd?.thumbnail?.thumbnails) ? vd.thumbnail.thumbnails : [];
+      const bestThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      const dur = Number(vd?.lengthSeconds);
+
+      return {
+        response: {
+          title: String(vd?.title || `YouTube (${videoId})`),
+          thumbnail: typeof bestThumb === 'string' ? bestThumb : undefined,
+          duration: Number.isFinite(dur) && dur > 0 ? dur : undefined,
+          formats,
+        },
+        errors,
+      };
+    } catch (e: any) {
+      clearTimeout(timer);
+      const msg = e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'network error');
+      errors.push(`InnerTube(${spec.name}): ${msg}`);
+    }
+  }
+
+  return { errors };
+}
+
 export const MediaFetcherSection: React.FC<Props> = ({
   offlineTracks,
   folders,
@@ -172,19 +340,38 @@ export const MediaFetcherSection: React.FC<Props> = ({
       return;
     }
 
-    const base = normalizeBase(API_BASE_URL);
-    if (isPlaceholderBase(base)) {
-      setFetchError(
-        isRTL
-          ? 'خدمة الجلب غير مفعّلة حالياً في إعداد التطبيق.'
-          : 'The extraction service endpoint is not configured yet.',
-      );
-      return;
-    }
-
     setFetching(true);
     setFetchError(null);
     setExtracted(null);
+
+    // Primary path for YouTube / YouTube Music: extract directly from the device's own IP via InnerTube
+    // so signed googlevideo.com URLs match this device's IP (avoiding server IP-mismatch HTTP 403!).
+    const ytVid = extractYouTubeVideoId(target);
+    let directErrors: string[] = [];
+    if (ytVid) {
+      const direct = await extractYouTubeDirectOnDevice(ytVid);
+      directErrors = direct.errors;
+      if (direct.response && direct.response.formats.length > 0) {
+        setExtracted(direct.response);
+        setShowQualitySheet(true);
+        setFetching(false);
+        return;
+      }
+    }
+
+    // Fallback: remote extraction service (for non-YouTube URLs or if all on-device InnerTube clients failed)
+    const base = normalizeBase(API_BASE_URL);
+    if (isPlaceholderBase(base)) {
+      setFetchError(
+        directErrors.length > 0
+          ? `[extract] ${directErrors[directErrors.length - 1]}`
+          : isRTL
+          ? 'خدمة الجلب غير مفعّلة حالياً في إعداد التطبيق.'
+          : 'The extraction service endpoint is not configured yet.',
+      );
+      setFetching(false);
+      return;
+    }
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 15000);
@@ -206,10 +393,14 @@ export const MediaFetcherSection: React.FC<Props> = ({
           ? json.detail.map((d: any) => d?.msg || '').filter(Boolean).join(', ')
           : '';
         const msg = detail || json?.error || json?.message || `HTTP ${res.status}`;
-        throw new Error(msg);
+        throw new Error(`[remote-extract] ${msg}`);
       }
       if (!json || !Array.isArray(json.formats) || json.formats.length === 0) {
-        throw new Error(isRTL ? 'لم يتم العثور على صيغ قابلة للتنزيل.' : 'No downloadable formats returned.');
+        throw new Error(
+          isRTL
+            ? '[remote-extract] لم يتم العثور على صيغ قابلة للتنزيل.'
+            : '[remote-extract] No downloadable formats returned.',
+        );
       }
       const validFormats: ExtractFormat[] = json.formats
         .map((f: any, idx: number) => {
@@ -229,7 +420,11 @@ export const MediaFetcherSection: React.FC<Props> = ({
         })
         .filter(Boolean) as ExtractFormat[];
       if (validFormats.length === 0) {
-        throw new Error(isRTL ? 'الاستجابة لا تحتوي على روابط تنزيل صالحة.' : 'No valid url / download_url entries found.');
+        throw new Error(
+          isRTL
+            ? '[remote-extract] الاستجابة لا تحتوي على روابط تنزيل صالحة.'
+            : '[remote-extract] No valid url / download_url entries found.',
+        );
       }
       setExtracted({
         title: String(json.title || 'Media'),
@@ -239,9 +434,11 @@ export const MediaFetcherSection: React.FC<Props> = ({
       });
       setShowQualitySheet(true);
     } catch (e: any) {
-      setFetchError(e?.name === 'AbortError'
-        ? (isRTL ? 'انتهت مهلة الاتصال بالخادم.' : 'Request timed out.')
-        : String(e?.message || 'Fetch error'));
+      const errMsg = e?.name === 'AbortError'
+        ? (isRTL ? '[remote-extract] انتهت مهلة الاتصال بالخادم.' : '[remote-extract] Request timed out.')
+        : String(e?.message || '[remote-extract] Fetch error');
+      const combined = directErrors.length > 0 ? `${errMsg} (${directErrors[0]})` : errMsg;
+      setFetchError(combined);
     } finally {
       clearTimeout(timer);
       setFetching(false);

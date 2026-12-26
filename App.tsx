@@ -810,7 +810,7 @@ export default function App() {
           delete pendingDlMetaRef.current[ev.id];
           if (ev?.error) {
             const ar = stateRef.current.language === 'ar';
-            Alert.alert('iD Music', ar ? `تعذّر التنزيل: ${ev.error}` : `Download failed: ${ev.error}`);
+            Alert.alert('iD Music', ar ? `تعذّر التنزيل [native-download]: ${ev.error}` : `Download failed [native-download]: ${ev.error}`);
           }
         }),
       );
@@ -1663,11 +1663,14 @@ export default function App() {
                           delete copy[track.id];
                           return copy;
                         });
+                        const hostMatch = /^https?:\/\/([^/]+)/i.exec(safeUrl);
+                        const host = hostMatch ? hostMatch[1] : 'server';
+                        const isYtCdn = /googlevideo\.com$/i.test(host);
                         Alert.alert(
                           'iD Music',
                           stateRef.current.language === 'ar'
-                            ? `تعذّر تنزيل الملف: الخادم أعاد HTTP ${res.status}.`
-                            : `Download failed: server returned HTTP ${res.status}.`,
+                            ? `تعذّر التنزيل [download-probe · ${host}]: HTTP ${res.status}${isYtCdn && res.status === 403 ? ' (رابط YouTube مقفول بـ IP مختلف أو منتهي الصلاحية)' : ''}.`
+                            : `Download failed [download-probe · ${host}]: HTTP ${res.status}${isYtCdn && res.status === 403 ? ' (YouTube stream IP mismatch or expired URL)' : ''}.`,
                         );
                         return;
                       }
