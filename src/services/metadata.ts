@@ -302,6 +302,12 @@ export async function fetchCanonicalTrackMeta(
   return best && best.score >= 50 ? best.meta : null;
 }
 
+export function isTaglessUUIDTrack(track: Pick<Track, 'title' | 'artist'>): boolean {
+  const t = (track.title || '').trim();
+  const isUuid = /^(?:local|web|dl|file)-[0-9a-f-]{6,}$/i.test(t) || /^[0-9a-f]{8}-[0-9a-f-]{12,}$/i.test(t);
+  return isUuid && isPlaceholderArtist(track.artist);
+}
+
 /**
  * Enriches an imported/downloaded local track with cleaned title/artist and high-res cover art
  * when artwork is missing, artist is a placeholder/domain, or filename has downloader junk.
@@ -313,6 +319,9 @@ export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | n
   if (!needsArt && !needsArtist && !needsTitle) return null;
 
   const sanitized = sanitizeDownloadedFilename(track.title, track.artist);
+  if (isTaglessUUIDTrack({ title: sanitized.title || track.title, artist: sanitized.artist || track.artist })) {
+    return null;
+  }
   const patch: Partial<Track> = {};
   if (needsTitle && sanitized.title && sanitized.title !== track.title) {
     patch.title = sanitized.title;

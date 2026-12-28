@@ -49,7 +49,7 @@ import {
   searchJamendoAPI,
   searchYouTubeAPI,
 } from './src/services/youtube';
-import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, sanitizeDownloadedFilename } from './src/services/metadata';
+import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, sanitizeDownloadedFilename } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   enableArtworkCachingAfterBoot,
@@ -1638,6 +1638,7 @@ function AppInner() {
     const candidates = tracks.filter(
       (t) =>
         t.source === 'local' &&
+        !isTaglessUUIDTrack(t) &&
         (!t.artworkURL || isPlaceholderArtist(t.artist) || hasMessyDownloadedTitle(t.title)) &&
         !triedEnrichRef.current.has(t.id),
     );
@@ -1715,16 +1716,40 @@ function AppInner() {
       });
       persist((prev) => ({ ...prev, offlineTracks: [...tracks, ...prev.offlineTracks] }));
       setStorageBytes(await NativeStorage.getStorageUsage());
-      // Fetch original high-res album artwork & canonical artist/title, then fetch synced lyrics in background
-      enrichLocalBatch(tracks)
-        .then((patchMap) => {
-          const { fetchSyncedLyrics } = require('./src/services/lyrics');
-          for (const tr of tracks) {
-            const merged = patchMap[tr.id] ? { ...tr, ...patchMap[tr.id] } : tr;
-            fetchSyncedLyrics(merged).catch(() => {});
-          }
-        })
-        .catch(() => {});
+
+      const taglessTracks = tracks.filter(isTaglessUUIDTrack);
+      const namedTracks = tracks.filter((t) => !isTaglessUUIDTrack(t));
+
+      if (namedTracks.length > 0) {
+        // Fetch original high-res album artwork & canonical artist/title, then fetch synced lyrics in background
+        enrichLocalBatch(namedTracks)
+          .then((patchMap) => {
+            const { fetchSyncedLyrics } = require('./src/services/lyrics');
+            for (const tr of namedTracks) {
+              const merged = patchMap[tr.id] ? { ...tr, ...patchMap[tr.id] } : tr;
+              fetchSyncedLyrics(merged).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+
+      if (taglessTracks.length > 0) {
+        const firstTagless = taglessTracks[0];
+        const ar = stateRef.current.language === 'ar';
+        Alert.alert(
+          ar ? 'ملف بدون اسم أغنية' : 'Track Missing Name',
+          ar
+            ? `تم استيراد ${taglessTracks.length === 1 ? `«${firstTagless.title}»` : `${taglessTracks.length} ملفات`} بدون وسوم اسم أو فنان. اكتب اسم الأغنية الآن لجلب الغلاف والكلمات تلقائياً.`
+            : `${taglessTracks.length === 1 ? `"${firstTagless.title}"` : `${taglessTracks.length} files`} arrived without title/artist tags. Edit the song name now to fetch cover art and synced lyrics.`,
+          [
+            { text: ar ? 'لاحقاً' : 'Later', style: 'cancel' },
+            {
+              text: ar ? 'تعديل الاسم' : 'Edit Name',
+              onPress: () => setEditTrack(firstTagless),
+            },
+          ],
+        );
+      }
     }
   };
 
