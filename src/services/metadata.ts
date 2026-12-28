@@ -26,6 +26,7 @@ export function isPlaceholderArtist(artist?: string): boolean {
 export function hasMessyDownloadedTitle(raw?: string): boolean {
   const s = (raw || '').trim();
   if (!s) return false;
+  if (/^(?:local|web|dl)-[0-9a-f-]{8,}$/i.test(s)) return true;
   if (/\b(?:ytsave(?:\.to)?|youtube\s*media|y2mate|savefrom|workercdn|ytmp3)\b/i.test(s)) return true;
   if (/\b(?:1080|720|480|360|240|144)p?\b/i.test(s)) return true;
   if (/(?:^|[\s\-_])[A-Za-z0-9_-]{11}(?:$|[\s\-_])/.test(s) && /[A-Z]/.test(s) && /[a-z0-9]/.test(s)) return true;
@@ -33,7 +34,7 @@ export function hasMessyDownloadedTitle(raw?: string): boolean {
   return false;
 }
 
-/** Strips YouTube 11-char IDs, downloader tags (YTSave.to, YouTube Media, y2mate, savefrom), resolutions, bitrates, stray -p, and numeric padding. */
+/** Strips YouTube 11-char IDs, downloader tags (YTSave.to, YouTube Media, y2mate, savefrom), resolutions, bitrates, stray -p, duplicate (1) suffixes, and numeric padding. */
 function stripDownloaderJunk(raw: string): string {
   let s = cleanTrackTitle(raw || '');
   s = s
@@ -44,6 +45,9 @@ function stripDownloaderJunk(raw: string): string {
     .replace(/\b(?:ytsave(?:\.to)?|youtube\s*media|y2mate|ytmp3(?:free)?|yt2mp3|savefrom|snappea|ssyoutube|snapinsta|snaptik|spotdl|workercdn|soundcloud|audiomack|anghami|albumaty|nogomi|dandanh|arabseed|melody4arab|mp3quran|matb3aa|sm3na|panet)\b/gi, ' ')
     // Bracketed or parenthesized 11-char YouTube IDs like [IEPSOLO-iJ4] or (KLD2qe3p5EA)
     .replace(/[\[\(][A-Za-z0-9_-]{11}[\]\)]/g, ' ')
+    // Trailing duplicate copy suffixes like "(1)", "( 2 )", "- Copy"
+    .replace(/\s*\(\s*\d{1,2}\s*\)\s*$/g, ' ')
+    .replace(/\s*[-–—]\s*copy(?:\s*\d+)?\s*$/gi, ' ')
     // Bitrates & resolutions (including standalone 480, 720, 1080, 360, 240, 144 and trailing -p)
     .replace(/\b(?:128|160|192|256|320|48|64|96)\s*k(?:bps)?\b/gi, ' ')
     .replace(/\b(?:2160|1440|1080|720|480|360|240|144)\s*p?\b/gi, ' ')

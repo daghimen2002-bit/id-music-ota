@@ -1634,23 +1634,23 @@ function AppInner() {
 
   const triedEnrichRef = useRef<Set<string>>(new Set());
 
-  const enrichLocalBatch = useCallback(async (tracks: Track[]) => {
+  const enrichLocalBatch = useCallback(async (tracks: Track[]): Promise<Record<string, Partial<Track>>> => {
     const candidates = tracks.filter(
       (t) =>
         t.source === 'local' &&
         (!t.artworkURL || isPlaceholderArtist(t.artist) || hasMessyDownloadedTitle(t.title)) &&
         !triedEnrichRef.current.has(t.id),
     );
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) return {};
 
     const patchMap: Record<string, Partial<Track>> = {};
-    for (const tr of candidates.slice(0, 12)) {
+    for (const tr of candidates.slice(0, 20)) {
       triedEnrichRef.current.add(tr.id);
       const patch = await enrichLocalTrack(tr);
       if (patch) patchMap[tr.id] = patch;
     }
     const ids = Object.keys(patchMap);
-    if (ids.length === 0) return;
+    if (ids.length === 0) return {};
 
     persist((prev) => ({
       ...prev,
@@ -1677,32 +1677,54 @@ function AppInner() {
         artworkURL: merged.artworkURL || '',
       });
     }
+    // Also pre-fetch synced lyrics for any track whose title/artist was just enriched
+    for (const tr of candidates) {
+      const p = patchMap[tr.id];
+      if (p && (p.title || p.artist)) {
+        const merged = { ...tr, ...p };
+        require('./src/services/lyrics').fetchSyncedLyrics(merged).catch(() => {});
+      }
+    }
+    return patchMap;
   }, [persist]);
 
   useEffect(() => {
-    enrichLocalBatchRef.current = enrichLocalBatch;
+    enrichLocalBatchRef.current = async (tracks: Track[]) => {
+      await enrichLocalBatch(tracks);
+    };
   }, [enrichLocalBatch]);
 
   const handleImportFiles = async () => {
     const imported = await NativeStorage.importAudioFiles();
     if (imported.length > 0) {
-      const tracks: Track[] = imported.map((x) => ({
-        id: x.id,
-        title: x.title,
-        artist: x.artist,
-        album: 'Imported',
-        duration: Number(x.duration || 0),
-        genre: 'Local',
-        isDownloadable: false,
-        source: 'local',
-        localFileName: x.localFileName,
-        localPath: x.localPath,
-        addedAt: Date.now(),
-      }));
+      const tracks: Track[] = imported.map((x) => {
+        const cleaned = sanitizeDownloadedFilename(String(x.title || 'Audio'), String(x.artist || ''));
+        return {
+          id: x.id,
+          title: cleaned.title || x.title,
+          artist: cleaned.artist || (isPlaceholderArtist(x.artist) ? '' : x.artist),
+          album: 'Imported',
+          duration: Number(x.duration || 0),
+          genre: 'Local',
+          isDownloadable: false,
+          source: 'local',
+          localFileName: x.localFileName,
+          localPath: x.localPath,
+          addedAt: Date.now(),
+        };
+      });
       persist((prev) => ({ ...prev, offlineTracks: [...tracks, ...prev.offlineTracks] }));
       setStorageBytes(await NativeStorage.getStorageUsage());
-      // Fetch original high-res album artwork & real artist/album in background right away!
-      enrichLocalBatch(tracks);
+      // Fetch original high-res album artwork & canonical artist/title, then fetch synced lyrics in background
+      enrichLocalBatch(tracks)
+        .then((patchMap) => {
+          const { fetchSyncedLyrics } = require('./src/services/lyrics');
+          for (const tr of tracks) {
+            const merged = patchMap[tr.id] ? { ...tr, ...patchMap[tr.id] } : tr;
+            fetchSyncedLyrics(merged).catch(() => {});
+          }
+        })
+        .catch(() => {});
     }
   };
 
