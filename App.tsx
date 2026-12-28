@@ -6,6 +6,7 @@ import {
   Clipboard,
   Modal,
   Platform,
+  RefreshControl,
   SafeAreaView,
   ScrollView,
   Share,
@@ -15,6 +16,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
@@ -246,6 +248,9 @@ function AppInner() {
   const [cloudMsg, setCloudMsg] = useState<string | null>(null);
   const syncTimerRef = useRef<any>(null);
 
+  const { width: winW } = useWindowDimensions();
+  const isTablet = winW >= 768;
+  const contentMaxW = isTablet ? 820 : undefined;
   const { prefs: themePrefs, isDark, colors, accentColor, setColorMode, setAccentKey } = useAppTheme();
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const theme = useMemo(
@@ -1579,6 +1584,16 @@ function AppInner() {
     refreshSpeedDial(true);
   }, [hydrated, trendingTracks.length, state.recentlyPlayed.length, state.favorites.length, state.offlineTracks.length, refreshSpeedDial]);
 
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const handlePullToRefresh = useCallback(async () => {
+    setPullRefreshing(true);
+    try {
+      await Promise.all([loadHome(), refreshSpeedDial(true)]);
+    } finally {
+      setPullRefreshing(false);
+    }
+  }, [loadHome, refreshSpeedDial]);
+
   const handleTogglePinTrack = useCallback((tr: Track) => {
     const resolved = resolveTrack(tr);
     setPinnedTracks((prev) => {
@@ -1826,62 +1841,71 @@ function AppInner() {
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <AcrylicBackdrop themeStyle={state.themeStyle} accent={theme.accent} />
-      <SafeAreaView style={styles.root}>
+      <SafeAreaView style={{ backgroundColor: 'transparent' }}>
         <StatusBar barStyle={colors.statusBar} />
 
-      {/* Live OTA Update Banner */}
-      {otaUpdate && (
-        <View style={[styles.otaBanner, { backgroundColor: theme.accent }]}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.otaTitle}>
-              {s.otaBadge}: {otaUpdate.label}
-            </Text>
-            <Text numberOfLines={2} style={styles.otaSub}>
-              {isRTL ? otaUpdate.notesAr : otaUpdate.notesEn}
-            </Text>
+        {/* Live OTA Update Banner */}
+        {otaUpdate && (
+          <View style={[styles.otaBanner, { backgroundColor: theme.accent }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.otaTitle}>
+                {s.otaBadge}: {otaUpdate.label}
+              </Text>
+              <Text numberOfLines={2} style={styles.otaSub}>
+                {isRTL ? otaUpdate.notesAr : otaUpdate.notesEn}
+              </Text>
+            </View>
+            <TouchableOpacity disabled={otaInstalling} onPress={handleInstallOTA} style={styles.otaBtn}>
+              <Text style={[styles.otaBtnTxt, { color: theme.accent }]}>
+                {otaInstalling ? '...' : s.updateNow}
+              </Text>
+            </TouchableOpacity>
           </View>
-          <TouchableOpacity disabled={otaInstalling} onPress={handleInstallOTA} style={styles.otaBtn}>
-            <Text style={[styles.otaBtnTxt, { color: theme.accent }]}>
-              {otaInstalling ? '...' : s.updateNow}
-            </Text>
+        )}
+
+        {/* Top Header */}
+        <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: isTablet ? 24 : 16 }]}>
+          <Text style={styles.headerTitle}>
+            {tab === 'home' ? s.tabHome : tab === 'browse' ? s.tabBrowse : tab === 'library' ? s.tabLibrary : s.tabSearch}
+          </Text>
+          <TouchableOpacity
+            onPress={() => setShowSettings(true)}
+            activeOpacity={0.7}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
+            <SettingsGearIcon size={22} color={colors.text} bgColor={colors.bg} />
           </TouchableOpacity>
         </View>
-      )}
+      </SafeAreaView>
 
-      {/* Top Header */}
-      <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        <Text style={styles.headerTitle}>
-          {tab === 'home' ? s.tabHome : tab === 'browse' ? s.tabBrowse : tab === 'library' ? s.tabLibrary : s.tabSearch}
-        </Text>
-        <TouchableOpacity
-          onPress={() => setShowSettings(true)}
-          activeOpacity={0.7}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
-          <SettingsGearIcon size={22} color={colors.text} bgColor={colors.bg} />
-        </TouchableOpacity>
-      </View>
-
-      {/* Main Content */}
+      {/* Main Content (extends edge-to-edge to bottom: 0 behind floating bars) */}
       <View style={{ flex: 1 }}>
         {tab === 'home' && (
-          <ScrollView ref={homeScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+          <ScrollView
+            ref={homeScrollRef}
+            refreshControl={
+              <RefreshControl
+                refreshing={pullRefreshing}
+                onRefresh={handlePullToRefresh}
+                tintColor={theme.accent}
+                colors={[theme.accent]}
+              />
+            }
+            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 170 : 105 }}>
             <SpeedDialGrid
               tracks={speedDialTracks}
               pinnedIds={pinnedIdSet}
               accent={theme.accent}
               isRTL={isRTL}
-              refreshing={speedDialRefreshing}
-              onRefresh={() => refreshSpeedDial(true)}
               onPlayTrack={(t, list) => playTrack(t, list)}
               onTogglePin={handleTogglePinTrack}
               onOpenMenu={openTrackMenu}
             />
             <View style={styles.section}>
-              <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
+              <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
               {state.recentlyPlayed.length > 0 ? (
                 <>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 12 }}>
                     {state.recentlyPlayed.slice(0, 12).map((t) => (
                       <TouchableOpacity
                         key={`rec-${t.id}`}
@@ -1895,12 +1919,12 @@ function AppInner() {
                       </TouchableOpacity>
                     ))}
                   </ScrollView>
-                  <View style={{ marginTop: 12 }}>
+                  <View style={{ marginTop: 12, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
                     {renderTrackList(state.recentlyPlayed.slice(0, 6), true)}
                   </View>
                 </>
               ) : (
-                <Text style={{ color: '#888', fontSize: 13.5, paddingHorizontal: 16, textAlign: isRTL ? 'right' : 'left' }}>
+                <Text style={{ color: '#888', fontSize: 13.5, paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }}>
                   {isRTL
                     ? 'الأغاني التي تشغّلها ستظهر هنا فوراً للوصول السريع.'
                     : 'Songs you play will appear right here for quick access.'}
@@ -1948,17 +1972,29 @@ function AppInner() {
             )}
             {trendingTracks.length > 0 && (
               <View style={styles.section}>
-                <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.trendingNow}</Text>
-                {renderTrackList(trendingTracks.slice(0, 12), true)}
+                <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.trendingNow}</Text>
+                <View style={{ width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
+                  {renderTrackList(trendingTracks.slice(0, 12), true)}
+                </View>
               </View>
             )}
           </ScrollView>
         )}
 
         {tab === 'browse' && (
-          <ScrollView ref={browseScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
-            <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left', marginBottom: 8 }]}>{s.genres}</Text>
-            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8, marginBottom: 14 }}>
+          <ScrollView
+            ref={browseScrollRef}
+            refreshControl={
+              <RefreshControl
+                refreshing={pullRefreshing}
+                onRefresh={handlePullToRefresh}
+                tintColor={theme.accent}
+                colors={[theme.accent]}
+              />
+            }
+            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 170 : 105 }}>
+            <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left', marginBottom: 8 }]}>{s.genres}</Text>
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: isTablet ? 24 : 16, gap: 8, marginBottom: 14 }}>
               {GENRES.map((g) => {
                 const active = selectedGenreId === g.id;
                 return (
@@ -1999,7 +2035,7 @@ function AppInner() {
 
             {selectedGenreId && (
               <View
-                style={styles.section}
+                style={[styles.section, { width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }]}
                 onLayout={(e) => {
                   genreResultsYRef.current = e.nativeEvent.layout.y;
                 }}>
@@ -2022,8 +2058,8 @@ function AppInner() {
             )}
             {archiveAlbums.length > 0 && (
               <View style={styles.section}>
-                <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.openArchive}</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
+                <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.openArchive}</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 12 }}>
                   {archiveAlbums.map((alb) => (
                     <TouchableOpacity key={alb.id} onPress={() => openPlaylist(alb)} style={{ width: 150 }}>
                       <Artwork uri={alb.artworkURL} size={150} radius={12} accent="#FF9F0A" iconSize={30} />
@@ -2038,7 +2074,14 @@ function AppInner() {
         )}
 
         {tab === 'library' && (
-          <ScrollView ref={libraryScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+          <ScrollView
+            ref={libraryScrollRef}
+            contentContainerStyle={{
+              paddingBottom: currentTrack || activeYTTrack ? 170 : 105,
+              width: '100%',
+              maxWidth: contentMaxW,
+              alignSelf: 'center',
+            }}>
             {librarySection !== 'menu' && (
               <TouchableOpacity onPress={() => setLibrarySection('menu')} style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
                 <Text style={{ color: theme.accent, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
@@ -2303,7 +2346,14 @@ function AppInner() {
         )}
 
         {tab === 'search' && (
-          <ScrollView ref={searchScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+          <ScrollView
+            ref={searchScrollRef}
+            contentContainerStyle={{
+              paddingBottom: currentTrack || activeYTTrack ? 170 : 105,
+              width: '100%',
+              maxWidth: contentMaxW,
+              alignSelf: 'center',
+            }}>
             <View style={{ paddingHorizontal: 16, marginBottom: 10 }}>
               <TextInput
                 value={query}
@@ -2418,84 +2468,91 @@ function AppInner() {
         )}
       </View>
 
-      {/* Floating Mini-Player Pill */}
-      {currentTrack && !activeYTTrack && (
-        <TouchableOpacity
-          activeOpacity={0.92}
-          onPress={() => setShowNowPlaying(true)}
-          style={[
-            styles.mini,
-            {
-              backgroundColor: colors.miniBg,
-              borderColor: colors.miniBorder,
-              borderTopColor: colors.borderStrong,
-              flexDirection: isRTL ? 'row-reverse' : 'row',
-            },
-          ]}>
-          <Artwork uri={currentTrack.artworkURL} size={42} radius={8} accent={theme.accent} iconSize={18} />
-          <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-            <Text numberOfLines={1} style={styles.miniTitle}>{cleanTrackTitle(currentTrack.title)}</Text>
-            <Text numberOfLines={1} style={styles.miniSub}>{currentTrack.artist}</Text>
-          </View>
-          <TouchableOpacity onPress={togglePlay} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
-            {isPlaying ? <PauseIcon size={18} color={colors.text} /> : <PlayIcon size={18} color={colors.text} />}
-          </TouchableOpacity>
-          <TouchableOpacity onPress={playNext} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
-            <NextIcon size={18} color={colors.text} />
-          </TouchableOpacity>
-          <View style={styles.miniProgressTrack}>
-            <View style={{ height: 2, backgroundColor: theme.accent, width: `${Math.min(100, (currentTime / Math.max(duration || 1, 1)) * 100)}%` }} />
-          </View>
-        </TouchableOpacity>
-      )}
-
-      {/* Persistent Built-in Official YouTube IFrame Player (Full Screen or Mini-Dock) */}
-      <YouTubePlayerModal
-        track={activeYTTrack}
-        expanded={ytExpanded}
-        accent={theme.accent}
-        isRTL={isRTL}
-        isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
-        customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
-        onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
-        onExpand={() => setYtExpanded(true)}
-        onCollapse={() => setYtExpanded(false)}
-        onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
-      />
-
-      {/* Instagram-Style Floating Acrylic Bottom Tab Bar (Icons Only) */}
-      <View
-        style={[
-          styles.tabBar,
-          {
-            backgroundColor: colors.tabBar,
-            borderColor: colors.tabBarBorder,
-            borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.96)',
-            flexDirection: isRTL ? 'row-reverse' : 'row',
-          },
-        ]}>
-        {(['home', 'browse', 'library', 'search'] as const).map((id) => {
-          const active = tab === id;
-          const iconColor = active ? colors.tabIconActive : colors.tabIconInactive;
-          const label =
-            id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
-          return (
-            <TouchableOpacity
-              key={id}
-              onPress={() => handleTabPress(id)}
-              activeOpacity={0.75}
-              accessibilityLabel={label}
-              style={[
-                styles.tabItem,
-                active && { backgroundColor: colors.tabActivePill },
-              ]}>
-              {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
-              {id === 'browse' && <TabExploreIcon size={21} color={iconColor} active={active} />}
-              {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
-              {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
+      {/* True Floating Bottom Overlay (transparent, content scrolls edge-to-edge behind pills) */}
+      <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { justifyContent: 'flex-end', backgroundColor: 'transparent', zIndex: 30 }]}>
+        {/* Floating Mini-Player Pill */}
+        {currentTrack && !activeYTTrack && (
+          <TouchableOpacity
+            activeOpacity={0.92}
+            onPress={() => setShowNowPlaying(true)}
+            style={[
+              styles.mini,
+              isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
+              {
+                backgroundColor: colors.miniBg,
+                borderColor: colors.miniBorder,
+                borderTopColor: isDark ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.88)',
+                flexDirection: isRTL ? 'row-reverse' : 'row',
+              },
+            ]}>
+            <Artwork uri={currentTrack.artworkURL} size={42} radius={8} accent={theme.accent} iconSize={18} />
+            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+              <Text numberOfLines={1} style={styles.miniTitle}>{cleanTrackTitle(currentTrack.title)}</Text>
+              <Text numberOfLines={1} style={styles.miniSub}>{currentTrack.artist}</Text>
+            </View>
+            <TouchableOpacity onPress={togglePlay} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
+              {isPlaying ? <PauseIcon size={18} color={colors.text} /> : <PlayIcon size={18} color={colors.text} />}
             </TouchableOpacity>
-          );
-        })}
+            <TouchableOpacity onPress={playNext} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
+              <NextIcon size={18} color={colors.text} />
+            </TouchableOpacity>
+            <View style={styles.miniProgressTrack}>
+              <View style={{ height: 2, backgroundColor: theme.accent, width: `${Math.min(100, (currentTime / Math.max(duration || 1, 1)) * 100)}%` }} />
+            </View>
+          </TouchableOpacity>
+        )}
+
+        {/* Persistent Built-in Official YouTube IFrame Player (Full Screen or Mini-Dock) */}
+        <YouTubePlayerModal
+          track={activeYTTrack}
+          expanded={ytExpanded}
+          accent={theme.accent}
+          isRTL={isRTL}
+          isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
+          customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
+          onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
+          onExpand={() => setYtExpanded(true)}
+          onCollapse={() => setYtExpanded(false)}
+          onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
+        />
+
+        {/* Instagram-Style Floating Acrylic Bottom Tab Bar (Icons Only) */}
+        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent' }}>
+          <View
+            style={[
+              styles.tabBar,
+              isTablet && { maxWidth: 460, width: '100%', alignSelf: 'center' },
+              {
+                backgroundColor: colors.tabBar,
+                borderColor: colors.tabBarBorder,
+                borderTopColor: isDark ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.88)',
+                flexDirection: isRTL ? 'row-reverse' : 'row',
+              },
+            ]}>
+            {(['home', 'browse', 'library', 'search'] as const).map((id) => {
+              const active = tab === id;
+              const iconColor = active ? colors.tabIconActive : colors.tabIconInactive;
+              const label =
+                id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
+              return (
+                <TouchableOpacity
+                  key={id}
+                  onPress={() => handleTabPress(id)}
+                  activeOpacity={0.75}
+                  accessibilityLabel={label}
+                  style={[
+                    styles.tabItem,
+                    active && { backgroundColor: colors.tabActivePill },
+                  ]}>
+                  {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
+                  {id === 'browse' && <TabExploreIcon size={21} color={iconColor} active={active} />}
+                  {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
+                  {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </SafeAreaView>
       </View>
 
       {/* Full Now Playing Modal */}
@@ -2705,7 +2762,7 @@ function AppInner() {
             </TouchableOpacity>
           </View>
 
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 60 }}>
+          <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 60, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
             {/* Google Account & Cloud History Sync */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
@@ -2992,7 +3049,6 @@ function AppInner() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
-      </SafeAreaView>
     </View>
   );
 }

@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   StyleSheet,
@@ -19,7 +18,7 @@ interface Props {
   accent: string;
   isRTL: boolean;
   refreshing?: boolean;
-  onRefresh: () => void;
+  onRefresh?: () => void;
   onPlayTrack: (track: Track, list: Track[]) => void;
   onTogglePin: (track: Track) => void;
   onOpenMenu?: (track: Track) => void;
@@ -33,30 +32,34 @@ export const SpeedDialGrid: React.FC<Props> = ({
   pinnedIds,
   accent,
   isRTL,
-  refreshing = false,
-  onRefresh,
   onPlayTrack,
   onTogglePin,
   onOpenMenu,
 }) => {
-  const { width: winW } = useWindowDimensions();
+  const { width: winW, height: winH } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
   const [activePage, setActivePage] = useState(0);
 
+  const isTablet = winW >= 768;
+  const isLandscape = winW > winH;
+  const cols = isTablet ? (isLandscape ? (winW >= 1100 ? 6 : 5) : 4) : 3;
+  const rows = isTablet ? 2 : 3;
+  const itemsPerPage = cols * rows;
+
   const pages = useMemo(() => {
-    const capped = tracks.slice(0, ITEMS_PER_PAGE * MAX_PAGES);
+    const capped = tracks.slice(0, itemsPerPage * MAX_PAGES);
     const chunks: Track[][] = [];
-    for (let i = 0; i < capped.length; i += ITEMS_PER_PAGE) {
-      chunks.push(capped.slice(i, i + ITEMS_PER_PAGE));
+    for (let i = 0; i < capped.length; i += itemsPerPage) {
+      chunks.push(capped.slice(i, i + itemsPerPage));
     }
     return chunks;
-  }, [tracks]);
+  }, [tracks, itemsPerPage]);
 
   if (pages.length === 0) return null;
 
-  const hPad = 16;
-  const gap = 8;
-  const tileSize = Math.floor((winW - hPad * 2 - gap * 2) / 3);
+  const hPad = isTablet ? 24 : 16;
+  const gap = isTablet ? 12 : 8;
+  const tileSize = Math.floor((winW - hPad * 2 - gap * (cols - 1)) / cols);
 
   const handleLongPressTile = (track: Track) => {
     const pinned = pinnedIds.has(track.id);
@@ -82,7 +85,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
   return (
     <View style={styles.wrap}>
       {/* Header Row */}
-      <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+      <View style={[styles.headerRow, { paddingHorizontal: hPad, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
         <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
           <Text style={[styles.kicker, { color: colors.textSecondary }]}>
             {isRTL ? 'الاستماع السريع' : 'LISTEN AGAIN'}
@@ -91,17 +94,6 @@ export const SpeedDialGrid: React.FC<Props> = ({
             {isRTL ? 'الاختيار السريع' : 'Speed Dial'}
           </Text>
         </View>
-        <TouchableOpacity
-          onPress={onRefresh}
-          disabled={refreshing}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          style={[styles.refreshBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          {refreshing ? (
-            <ActivityIndicator size="small" color={accent} />
-          ) : (
-            <Text style={[styles.refreshTxt, { color: accent }]}>↻</Text>
-          )}
-        </TouchableOpacity>
       </View>
 
       {/* Horizontal Paging 3x3 Square Grid */}

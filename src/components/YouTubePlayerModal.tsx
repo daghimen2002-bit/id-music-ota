@@ -56,7 +56,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   onClose,
 }) => {
   const { width: winW, height: winH } = useWindowDimensions();
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const isPortrait = winH >= winW;
   const isIPad = Platform.OS === 'ios' && (Platform as any).isPad;
   const safeTopPad =
@@ -202,7 +202,19 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   return (
     <View
       style={[
-        expanded ? styles.rootFull : [styles.miniDock, { backgroundColor: colors.miniBg, borderColor: colors.miniBorder, borderTopColor: colors.borderStrong }],
+        expanded
+          ? styles.rootFull
+          : [
+              styles.miniDock,
+              {
+                backgroundColor: colors.miniBg,
+                borderColor: colors.miniBorder,
+                borderTopColor: isDark ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.88)',
+                maxWidth: isIPad || winW >= 768 ? 560 : undefined,
+                width: isIPad || winW >= 768 ? '100%' : undefined,
+                alignSelf: 'center',
+              },
+            ],
         !expanded && { flexDirection: isRTL ? 'row-reverse' : 'row' },
       ]}>
       {/* Slot 0: Top Bar (only rendered when expanded; index 1 stays mounted!) */}
