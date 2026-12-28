@@ -66,27 +66,6 @@ export const SpeedDialGrid: React.FC<Props> = ({
   const gap = isTablet ? 12 : 8;
   const tileSize = Math.floor((winW - hPad * 2 - gap * (cols - 1)) / cols);
 
-  const handleLongPressTile = (track: Track) => {
-    const pinned = pinnedIds.has(track.id);
-    const title = cleanTrackTitle(track.title);
-    const buttons: any[] = [
-      {
-        text: pinned
-          ? isRTL ? 'إلغاء التثبيت من الرئيسية' : 'Unpin from Speed Dial'
-          : isRTL ? '📌 تثبيت في الرئيسية' : '📌 Pin to Speed Dial',
-        onPress: () => onTogglePin(track),
-      },
-    ];
-    if (onOpenMenu) {
-      buttons.push({
-        text: isRTL ? 'خيارات أخرى...' : 'More Options...',
-        onPress: () => onOpenMenu(track),
-      });
-    }
-    buttons.push({ text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' });
-    Alert.alert(title, track.artist || 'iD Music', buttons);
-  };
-
   return (
     <View style={styles.wrap}>
       {/* Header Row */}
@@ -127,7 +106,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
                     key={t.id}
                     activeOpacity={0.82}
                     onPress={() => onPlayTrack(t, tracks)}
-                    onLongPress={() => handleLongPressTile(t)}
+                    onLongPress={() => (onOpenMenu ? onOpenMenu(t) : onTogglePin(t))}
                     delayLongPress={300}
                     style={[styles.tile, { width: tileSize, height: tileSize, backgroundColor: colors.card }]}>
                     <Artwork

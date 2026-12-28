@@ -21,7 +21,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { BackChevronIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, DownloadTrayIcon, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -312,6 +312,13 @@ function AppInner() {
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
   const [editTrack, setEditTrack] = useState<Track | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(null), 2600);
+  }, []);
   const [showStats, setShowStats] = useState(false);
   const [pinnedTracks, setPinnedTracks] = useState<Track[]>([]);
   const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>([]);
@@ -1791,8 +1798,10 @@ function AppInner() {
       offlineTracks: prev.offlineTracks.map(applyPatch),
       favorites: prev.favorites.map(applyPatch),
       recentlyPlayed: prev.recentlyPlayed.map(applyPatch),
+      recentSearchTracks: (prev.recentSearchTracks || []).map(applyPatch),
       playlists: prev.playlists.map((pl) => ({ ...pl, tracks: pl.tracks.map(applyPatch) })),
     }));
+    setSpeedDialTracks((prev) => prev.map(applyPatch));
     setQueue((prev) => {
       const next = prev.map(applyPatch);
       queueRef.current = next;
@@ -1881,177 +1890,164 @@ function AppInner() {
     const resolved = resolveTrack(contextMenuTrack);
     const fav = isFav(resolved.id);
     const pinned = isTrackPinned(pinnedTracks, resolved.id);
-    const downloaded = isDl(resolved.id) || Boolean(resolved.localPath || resolved.localFileName);
-    const hasOnlineLink = Boolean(
-      resolved.externalURL || resolved.youtubeVideoId || resolved.streamURL || resolved.downloadURL,
-    );
+    const downloaded = isTrackDownloaded(resolved);
     const rowDir = isRTL ? ('row-reverse' as const) : ('row' as const);
     const txtAlign = isRTL ? ('right' as const) : ('left' as const);
+    const tileBg = isDark ? 'rgba(255,255,255,0.08)' : '#F2F2F7';
+    const tileBorder = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)';
+    const ink = colors.text;
+
+    const handleDownloadTilePress = () => {
+      if (downloaded) {
+        setContextMenuTrack(null);
+        showToast(isRTL ? 'الأغنية محملة بالفعل ✓' : 'Already downloaded ✓');
+        return;
+      }
+      const ytId = extractYTIdFromTrack(resolved);
+      const sourceUrl =
+        (resolved.externalURL && /^https?:\/\//i.test(resolved.externalURL) ? resolved.externalURL : '') ||
+        (ytId ? `https://www.youtube.com/watch?v=${ytId}` : '') ||
+        (resolved.downloadURL && /^https?:\/\//i.test(resolved.downloadURL) ? resolved.downloadURL : '') ||
+        (resolved.streamURL && /^https?:\/\//i.test(resolved.streamURL) ? resolved.streamURL : '');
+
+      if (sourceUrl) {
+        try {
+          Clipboard.setString(sourceUrl);
+        } catch {}
+      }
+      setContextMenuTrack(null);
+      if (insideModal) setActivePlaylist(null);
+      setLibrarySection('fetcher');
+      setTab('library');
+      showToast(
+        sourceUrl
+          ? isRTL
+            ? 'تم نسخ الرابط — الصقه للتحميل'
+            : 'Link copied — paste to download'
+          : isRTL
+          ? 'انتقل إلى تنزيل الموسيقى للتحميل'
+          : 'Switched to Download Music',
+      );
+    };
+
+    const renderTile = (
+      key: string,
+      label: string,
+      icon: React.ReactNode,
+      onPress: () => void,
+      activeHighlight?: boolean,
+    ) => (
+      <TouchableOpacity
+        key={key}
+        activeOpacity={0.76}
+        onPress={onPress}
+        style={{
+          flex: 1,
+          height: 72,
+          borderRadius: 15,
+          backgroundColor: activeHighlight ? theme.accent + '18' : tileBg,
+          borderWidth: 1,
+          borderColor: activeHighlight ? theme.accent + '55' : tileBorder,
+          alignItems: 'center',
+          justifyContent: 'center',
+          paddingHorizontal: 6,
+          gap: 6,
+        }}>
+        <View style={{ height: 22, alignItems: 'center', justifyContent: 'center' }}>{icon}</View>
+        <Text
+          numberOfLines={1}
+          style={{
+            color: colors.text,
+            fontSize: 12,
+            fontWeight: '600',
+            textAlign: 'center',
+          }}>
+          {label}
+        </Text>
+      </TouchableOpacity>
+    );
 
     return (
       <TouchableOpacity
         activeOpacity={1}
         onPress={() => setContextMenuTrack(null)}
         style={insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay}>
-        <TouchableOpacity
-          activeOpacity={1}
-          onPress={() => {}}
-          style={styles.sheetBox}>
-          {/* Track Header */}
-          <View style={[styles.sheetTrackHead, { flexDirection: rowDir }]}>
-            <Artwork uri={resolved.artworkURL} size={50} radius={10} accent={theme.accent} iconSize={20} />
+        <TouchableOpacity activeOpacity={1} onPress={() => {}} style={styles.sheetBox}>
+          {/* Compact Track Header */}
+          <View
+            style={{
+              flexDirection: rowDir,
+              alignItems: 'center',
+              gap: 10,
+              paddingBottom: 12,
+              marginBottom: 12,
+              borderBottomWidth: 0.8,
+              borderBottomColor: colors.border,
+            }}>
+            <Artwork uri={resolved.artworkURL} size={44} radius={9} accent={theme.accent} iconSize={18} />
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-              <Text numberOfLines={1} style={[styles.sheetTrackTitle, { textAlign: txtAlign }]}>
+              <Text numberOfLines={1} style={[styles.sheetTrackTitle, { textAlign: txtAlign, fontSize: 15 }]}>
                 {cleanTrackTitle(resolved.title)}
               </Text>
-              <Text numberOfLines={1} style={[styles.sheetTrackSub, { textAlign: txtAlign }]}>
-                {resolved.artist} · {downloaded ? (isRTL ? 'محفوظ محلياً' : 'OFFLINE') : resolved.source.toUpperCase()}
+              <Text numberOfLines={1} style={[styles.sheetTrackSub, { textAlign: txtAlign, marginTop: 2 }]}>
+                {resolved.artist}
               </Text>
             </View>
           </View>
 
-          {/* 0. Pin / Unpin on Home Speed Dial */}
-          <TouchableOpacity
-            onPress={() => {
-              handleTogglePinTrack(resolved);
-              setContextMenuTrack(null);
-            }}
-            style={[styles.sheetAction, { flexDirection: rowDir }]}>
-            <Text style={[styles.sheetIcon, { color: pinned ? theme.accent : '#FFFFFF' }]}>📌</Text>
-            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-              {pinned
-                ? isRTL ? 'إلغاء التثبيت' : 'Unpin from Home'
-                : isRTL ? 'تثبيت في الرئيسية' : 'Pin to Home'}
-            </Text>
-          </TouchableOpacity>
-
-          {/* 1. Share Audio File / Link */}
-          <TouchableOpacity
-            onPress={() => {
-              setContextMenuTrack(null);
-              setTimeout(() => {
-                handleShareTrack(resolved);
-              }, 220);
-            }}
-            style={[styles.sheetAction, { flexDirection: rowDir }]}>
-            <Text style={[styles.sheetIcon, { color: theme.accent }]}>↗</Text>
-            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-              {downloaded
-                ? isRTL
-                  ? 'مشاركة الملف الصوتي'
-                  : 'Share Audio File'
-                : hasOnlineLink
-                ? isRTL
-                  ? 'مشاركة الرابط'
-                  : 'Share Link'
-                : isRTL
-                ? 'مشاركة الملف'
-                : 'Share Audio File'}
-            </Text>
-          </TouchableOpacity>
-
-          {/* 2. Add / Remove Favorite */}
-          <TouchableOpacity
-            onPress={() => {
-              toggleFavorite(resolved);
-              setContextMenuTrack(null);
-            }}
-            style={[styles.sheetAction, { flexDirection: rowDir }]}>
-            <Text style={[styles.sheetIcon, { color: fav ? theme.accent : '#FFFFFF' }]}>
-              {fav ? '♥' : '♡'}
-            </Text>
-            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-              {fav
-                ? isRTL
-                  ? 'إزالة من المفضلة'
-                  : 'Remove from Favorites'
-                : isRTL
-                ? 'إضافة إلى المفضلة'
-                : 'Add to Favorites'}
-            </Text>
-          </TouchableOpacity>
-
-          {/* 3. Add to Playlist */}
-          <TouchableOpacity
-            onPress={() => {
-              setContextMenuTrack(null);
-              if (insideModal) setActivePlaylist(null);
-              setTimeout(() => {
-                setPlaylistPickerTrack(resolved);
-              }, 240);
-            }}
-            style={[styles.sheetAction, { flexDirection: rowDir }]}>
-            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>＋</Text>
-            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-              {isRTL ? 'إضافة إلى قائمة تشغيل' : 'Add to Playlist'}
-            </Text>
-          </TouchableOpacity>
-
-          {/* 4. Play Next */}
-          <TouchableOpacity
-            onPress={() => {
-              handlePlayNext(resolved);
-              setContextMenuTrack(null);
-            }}
-            style={[styles.sheetAction, { flexDirection: rowDir }]}>
-            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>⏭</Text>
-            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-              {isRTL ? 'تشغيل تالٍ' : 'Play Next'}
-            </Text>
-          </TouchableOpacity>
-
-          {/* 5. Add to End of Queue */}
-          <TouchableOpacity
-            onPress={() => {
-              handleAddToQueue(resolved);
-              setContextMenuTrack(null);
-            }}
-            style={[
-              styles.sheetAction,
-              { flexDirection: rowDir, borderBottomWidth: downloaded ? 0.8 : 0 },
-            ]}>
-            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>☰</Text>
-            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-              {isRTL ? 'إضافة لآخر القائمة' : 'Add to Queue'}
-            </Text>
-          </TouchableOpacity>
-
-          {/* 6. Edit Metadata & Cover (Offline tracks only) */}
-          {downloaded && (
-            <TouchableOpacity
-              onPress={() => {
+          {/* Row 1: Pin, Share, Favorite (3 tiles) */}
+          <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 8 }}>
+            {renderTile(
+              'pin',
+              pinned ? (isRTL ? 'إلغاء التثبيت' : 'Unpin') : isRTL ? 'تثبيت' : 'Pin',
+              <PinVectorIcon size={20} color={pinned ? theme.accent : ink} filled={pinned} />,
+              () => {
+                handleTogglePinTrack(resolved);
                 setContextMenuTrack(null);
-                setTimeout(() => {
-                  setEditTrack(resolved);
-                }, 220);
-              }}
-              style={[styles.sheetAction, { flexDirection: rowDir }]}>
-              <Text style={[styles.sheetIcon, { color: theme.accent }]}>✎</Text>
-              <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-                {isRTL ? 'تعديل البيانات' : 'Edit Metadata & Cover'}
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {/* 7. Delete Local File (only when downloaded/local on this device) */}
-          {downloaded && (
-            <TouchableOpacity
-              onPress={() => {
+              },
+              pinned,
+            )}
+            {renderTile(
+              'share',
+              isRTL ? 'مشاركة' : 'Share',
+              <ShareTrayIcon size={20} color={ink} />,
+              () => {
                 setContextMenuTrack(null);
-                setTimeout(() => {
-                  confirmDeleteOfflineTrack(resolved);
-                }, 220);
-              }}
-              style={[styles.sheetAction, { flexDirection: rowDir, borderBottomWidth: 0 }]}>
-              <Text style={[styles.sheetIcon, { color: '#FF453A' }]}>✕</Text>
-              <Text style={[styles.sheetActionTxt, { color: '#FF453A', textAlign: txtAlign }]}>
-                {isRTL ? 'حذف من الجهاز' : 'Delete from Device'}
-              </Text>
-            </TouchableOpacity>
-          )}
+                setTimeout(() => handleShareTrack(resolved), 220);
+              },
+            )}
+            {renderTile(
+              'fav',
+              isRTL ? 'المفضلة' : 'Favorite',
+              <HeartVectorIcon size={20} color={fav ? '#EF4444' : ink} filled={fav} bgColor={tileBg} />,
+              () => {
+                toggleFavorite(resolved);
+                setContextMenuTrack(null);
+              },
+            )}
+          </View>
 
-          {/* Cancel */}
-          <TouchableOpacity onPress={() => setContextMenuTrack(null)} style={styles.sheetCancelBtn}>
+          {/* Row 2: Download, Edit (2 equal balanced tiles) */}
+          <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 12 }}>
+            {renderTile(
+              'dl',
+              downloaded ? (isRTL ? 'منزّلة' : 'Downloaded') : isRTL ? 'تحميل' : 'Download',
+              downloaded ? <DownloadedCheckBadge size={18} /> : <DownloadTrayIcon size={20} color={ink} />,
+              handleDownloadTilePress,
+            )}
+            {renderTile(
+              'edit',
+              isRTL ? 'تعديل' : 'Edit',
+              <EditPencilIcon size={20} color={ink} />,
+              () => {
+                setContextMenuTrack(null);
+                setTimeout(() => setEditTrack(resolved), 200);
+              },
+            )}
+          </View>
+
+          {/* Bottom Cancel Button */}
+          <TouchableOpacity onPress={() => setContextMenuTrack(null)} style={[styles.sheetCancelBtn, { marginTop: 0 }]}>
             <Text style={styles.sheetCancelTxt}>{s.cancel}</Text>
           </TouchableOpacity>
         </TouchableOpacity>
@@ -3207,6 +3203,29 @@ function AppInner() {
         onRequestClose={() => setContextMenuTrack(null)}>
         {renderContextMenuContent(false)}
       </Modal>
+
+      {toastMsg ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 58,
+            alignSelf: 'center',
+            zIndex: 99,
+            backgroundColor: isDark ? 'rgba(28,28,32,0.94)' : 'rgba(24,24,28,0.92)',
+            paddingHorizontal: 16,
+            paddingVertical: 9,
+            borderRadius: 20,
+            borderWidth: 1,
+            borderColor: 'rgba(255,255,255,0.14)',
+            shadowColor: '#000',
+            shadowOpacity: 0.25,
+            shadowRadius: 8,
+            shadowOffset: { width: 0, height: 3 },
+          }}>
+          <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
+        </View>
+      ) : null}
 
       {/* Add To Playlist Modal */}
       <Modal visible={Boolean(playlistPickerTrack)} animationType="fade" transparent onRequestClose={() => setPlaylistPickerTrack(null)}>

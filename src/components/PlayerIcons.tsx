@@ -615,6 +615,284 @@ export const BackChevronIcon: React.FC<IconProps & { isRTL?: boolean }> = ({
   );
 };
 
+/** Crisp angled vector push-pin (outline/subtle when unpinned, accent-filled when pinned) */
+export const PinVectorIcon: React.FC<IconProps & { filled?: boolean }> = ({
+  size = 20,
+  color = '#FFFFFF',
+  filled = false,
+}) => {
+  const stroke = Math.max(1.7, size * 0.09);
+  const headW = size * 0.44;
+  const baseW = size * 0.62;
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+        transform: [{ rotate: '35deg' }],
+      }}>
+      {/* Top cap */}
+      <View
+        style={{
+          width: headW,
+          height: size * 0.16,
+          borderRadius: 2,
+          borderWidth: stroke,
+          borderColor: color,
+          backgroundColor: filled ? color : 'transparent',
+        }}
+      />
+      {/* Body */}
+      <View
+        style={{
+          width: headW * 0.72,
+          height: size * 0.24,
+          borderLeftWidth: stroke,
+          borderRightWidth: stroke,
+          borderColor: color,
+          backgroundColor: filled ? color : 'transparent',
+        }}
+      />
+      {/* Collar */}
+      <View
+        style={{
+          width: baseW,
+          height: size * 0.14,
+          borderRadius: 2,
+          borderWidth: stroke,
+          borderColor: color,
+          backgroundColor: filled ? color : 'transparent',
+        }}
+      />
+      {/* Needle */}
+      <View
+        style={{
+          width: stroke,
+          height: size * 0.28,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+        }}
+      />
+    </View>
+  );
+};
+
+/** Sleek iOS-style Share icon (open tray + upward arrow) */
+export const ShareTrayIcon: React.FC<IconProps> = ({ size = 20, color = '#FFFFFF' }) => {
+  const stroke = Math.max(1.7, size * 0.09);
+  const boxW = size * 0.68;
+  const boxH = size * 0.44;
+  const head = size * 0.28;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {/* Upward arrow head */}
+      <View
+        style={{
+          width: head,
+          height: head,
+          borderTopWidth: stroke,
+          borderLeftWidth: stroke,
+          borderColor: color,
+          transform: [{ rotate: '45deg' }],
+          marginBottom: -head * 0.5,
+        }}
+      />
+      {/* Arrow shaft */}
+      <View
+        style={{
+          width: stroke,
+          height: size * 0.52,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+          marginBottom: -size * 0.16,
+          zIndex: 2,
+        }}
+      />
+      {/* Open-top tray */}
+      <View
+        style={{
+          width: boxW,
+          height: boxH,
+          borderLeftWidth: stroke,
+          borderRightWidth: stroke,
+          borderBottomWidth: stroke,
+          borderColor: color,
+          borderBottomLeftRadius: size * 0.14,
+          borderBottomRightRadius: size * 0.14,
+        }}
+      />
+    </View>
+  );
+};
+
+/** High-contrast vector Heart (crisp theme-ink outline when off, filled red when favorited) */
+export const HeartVectorIcon: React.FC<IconProps & { filled?: boolean; bgColor?: string }> = ({
+  size = 20,
+  color = '#1C1C1E',
+  filled = false,
+  bgColor = '#FFFFFF',
+}) => {
+  const renderShape = (s: number, c: string) => {
+    const lobe = s * 0.52;
+    const sq = s * 0.52;
+    return (
+      <View style={{ width: s, height: s * 0.9, alignItems: 'center', justifyContent: 'center' }}>
+        <View
+          style={{
+            position: 'absolute',
+            top: s * 0.08,
+            left: s * 0.06,
+            width: lobe,
+            height: lobe,
+            borderRadius: lobe / 2,
+            backgroundColor: c,
+          }}
+        />
+        <View
+          style={{
+            position: 'absolute',
+            top: s * 0.08,
+            right: s * 0.06,
+            width: lobe,
+            height: lobe,
+            borderRadius: lobe / 2,
+            backgroundColor: c,
+          }}
+        />
+        <View
+          style={{
+            position: 'absolute',
+            top: s * 0.24,
+            width: sq,
+            height: sq,
+            backgroundColor: c,
+            transform: [{ rotate: '45deg' }],
+          }}
+        />
+      </View>
+    );
+  };
+
+  if (filled) {
+    return (
+      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+        {renderShape(size * 0.92, color)}
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {renderShape(size * 0.94, color)}
+      <View style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}>
+        {renderShape(size * 0.72, bgColor)}
+      </View>
+    </View>
+  );
+};
+
+/** Crisp vector Download arrow into open tray */
+export const DownloadTrayIcon: React.FC<IconProps> = ({ size = 20, color = '#FFFFFF' }) => {
+  const stroke = Math.max(1.7, size * 0.09);
+  const head = size * 0.28;
+  const trayW = size * 0.72;
+  const trayH = size * 0.28;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {/* Arrow shaft */}
+      <View
+        style={{
+          width: stroke,
+          height: size * 0.46,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+          marginBottom: -head * 0.55,
+        }}
+      />
+      {/* Downward chevron */}
+      <View
+        style={{
+          width: head,
+          height: head,
+          borderRightWidth: stroke,
+          borderBottomWidth: stroke,
+          borderColor: color,
+          transform: [{ rotate: '45deg' }],
+          marginBottom: size * 0.08,
+        }}
+      />
+      {/* Tray */}
+      <View
+        style={{
+          width: trayW,
+          height: trayH,
+          borderLeftWidth: stroke,
+          borderRightWidth: stroke,
+          borderBottomWidth: stroke,
+          borderColor: color,
+          borderBottomLeftRadius: size * 0.12,
+          borderBottomRightRadius: size * 0.12,
+        }}
+      />
+    </View>
+  );
+};
+
+/** Sleek minimal thin-stroke angled Pencil/Edit vector icon */
+export const EditPencilIcon: React.FC<IconProps> = ({ size = 20, color = '#FFFFFF' }) => {
+  const stroke = Math.max(1.6, size * 0.085);
+  const bodyW = size * 0.28;
+  const bodyH = size * 0.62;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          alignItems: 'center',
+          transform: [{ rotate: '42deg' }],
+        }}>
+        {/* Pencil body */}
+        <View
+          style={{
+            width: bodyW,
+            height: bodyH,
+            borderWidth: stroke,
+            borderColor: color,
+            borderTopLeftRadius: bodyW * 0.4,
+            borderTopRightRadius: bodyW * 0.4,
+            borderBottomWidth: 0,
+          }}>
+          <View
+            style={{
+              position: 'absolute',
+              top: bodyH * 0.22,
+              left: 0,
+              right: 0,
+              height: stroke * 0.85,
+              backgroundColor: color,
+            }}
+          />
+        </View>
+        {/* Pencil tip */}
+        <View
+          style={{
+            width: 0,
+            height: 0,
+            borderLeftWidth: bodyW / 2,
+            borderRightWidth: bodyW / 2,
+            borderTopWidth: size * 0.2,
+            borderLeftColor: 'transparent',
+            borderRightColor: 'transparent',
+            borderTopColor: color,
+          }}
+        />
+      </View>
+    </View>
+  );
+};
+
+
 
 
 
