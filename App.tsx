@@ -48,7 +48,7 @@ import {
   searchYouTubeAPI,
 } from './src/services/youtube';
 import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, sanitizeDownloadedFilename } from './src/services/metadata';
-import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
+import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeBrowser, NativeOTA, NativeStorage } from './src/services/native';
 import {
   exchangePairingCode,
   loadCloudSession,
@@ -314,6 +314,15 @@ function AppInner() {
   const [editTrack, setEditTrack] = useState<Track | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingExternalDownloadRef = useRef<{
+    youtubeVideoId?: string;
+    externalURL?: string;
+    title?: string;
+    artist?: string;
+    artworkURL?: string;
+    duration?: number;
+    at: number;
+  } | null>(null);
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1247,22 +1256,29 @@ function AppInner() {
               String(ev?.title || 'Downloaded Media'),
               String(ev?.artist || ''),
             );
+            const pendingExt =
+              pendingExternalDownloadRef.current && Date.now() - pendingExternalDownloadRef.current.at < 10 * 60 * 1000
+                ? pendingExternalDownloadRef.current
+                : null;
+            pendingExternalDownloadRef.current = null;
             const ytVid =
-              typeof ev?.videoId === 'string' && ev.videoId
-                ? ev.videoId
-                : typeof ev?.url === 'string'
-                ? ev.url.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]
-                : undefined;
+              (typeof ev?.videoId === 'string' && ev.videoId ? ev.videoId : undefined) ||
+              (typeof ev?.url === 'string' ? ev.url.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1] : undefined) ||
+              pendingExt?.youtubeVideoId;
+            const resolvedExtURL =
+              (typeof ev?.url === 'string' && ev.url && !/(?:ytsave|workercdn)/i.test(ev.url) ? ev.url : undefined) ||
+              pendingExt?.externalURL;
             const newTrack: Track = {
               id,
               title: cleaned.title,
               artist: cleaned.artist,
               album: ar ? 'ملفاتي' : 'My Files',
-              duration: Number(ev?.duration || 0) || 0,
+              duration: Number(ev?.duration || 0) || pendingExt?.duration || 0,
               genre: isVid ? 'Video' : 'Audio',
-              artworkURL: typeof ev?.thumbnail === 'string' && ev.thumbnail ? ev.thumbnail : undefined,
+              artworkURL:
+                (typeof ev?.thumbnail === 'string' && ev.thumbnail ? ev.thumbnail : undefined) || pendingExt?.artworkURL,
               youtubeVideoId: ytVid,
-              externalURL: typeof ev?.url === 'string' && ev.url ? ev.url : undefined,
+              externalURL: resolvedExtURL,
               isDownloadable: true,
               source: 'local',
               localFileName: String(ev.localFileName),
@@ -1915,19 +1931,37 @@ function AppInner() {
           Clipboard.setString(sourceUrl);
         } catch {}
       }
+      pendingExternalDownloadRef.current = {
+        youtubeVideoId: ytId || undefined,
+        externalURL: sourceUrl || undefined,
+        title: resolved.title,
+        artist: resolved.artist,
+        artworkURL: resolved.artworkURL,
+        duration: resolved.duration || 0,
+        at: Date.now(),
+      };
       setContextMenuTrack(null);
-      if (insideModal) setActivePlaylist(null);
-      setLibrarySection('fetcher');
-      setTab('library');
-      showToast(
-        sourceUrl
-          ? isRTL
-            ? 'تم نسخ الرابط — الصقه للتحميل'
-            : 'Link copied — paste to download'
-          : isRTL
-          ? 'انتقل إلى تنزيل الموسيقى للتحميل'
-          : 'Switched to Download Music',
-      );
+      if (NativeBrowser.isAvailable) {
+        NativeBrowser.openBrowser('https://app.ytsave.to/en4/');
+        showToast(
+          isRTL
+            ? 'تم نسخ الرابط — الصقه وأكمل التحقق إن ظهر ثم اضغط Save file'
+            : 'Link copied — paste it, pass any check if shown, then tap Save file',
+        );
+      } else {
+        if (insideModal) setActivePlaylist(null);
+        setLibrarySection('fetcher');
+        setTab('library');
+        showToast(
+          sourceUrl
+            ? isRTL
+              ? 'تم نسخ الرابط — الصقه للتحميل'
+              : 'Link copied — paste to download'
+            : isRTL
+            ? 'انتقل إلى تنزيل الموسيقى للتحميل'
+            : 'Switched to Download Music',
+        );
+      }
     };
 
     const renderTile = (
