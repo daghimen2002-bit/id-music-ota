@@ -87,9 +87,6 @@ export const SpeedDialGrid: React.FC<Props> = ({
       {/* Header Row */}
       <View style={[styles.headerRow, { paddingHorizontal: hPad, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
         <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-          <Text style={[styles.kicker, { color: colors.textSecondary }]}>
-            {isRTL ? 'الاستماع السريع' : 'LISTEN AGAIN'}
-          </Text>
           <Text style={[styles.title, { color: colors.text }]}>
             {isRTL ? 'الاختيار السريع' : 'Speed Dial'}
           </Text>

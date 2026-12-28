@@ -351,3 +351,119 @@ export const TabSearchIcon: React.FC<TabIconProps> = ({ size = 22, color, active
   );
 };
 
+/** Clean outline Notification Bell icon for header */
+export const NotificationBellIcon: React.FC<IconProps> = ({ size = 22, color = '#FFFFFF' }) => {
+  const stroke = Math.max(1.6, size * 0.085);
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {/* Top knob */}
+      <View
+        style={{
+          width: size * 0.18,
+          height: size * 0.14,
+          borderTopLeftRadius: size * 0.09,
+          borderTopRightRadius: size * 0.09,
+          backgroundColor: color,
+          marginBottom: -1,
+        }}
+      />
+      {/* Bell dome */}
+      <View
+        style={{
+          width: size * 0.62,
+          height: size * 0.56,
+          borderTopLeftRadius: size * 0.31,
+          borderTopRightRadius: size * 0.31,
+          borderWidth: stroke,
+          borderBottomWidth: 0,
+          borderColor: color,
+        }}
+      />
+      {/* Bell flare base */}
+      <View
+        style={{
+          width: size * 0.78,
+          height: stroke,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+        }}
+      />
+      {/* Clapper */}
+      <View
+        style={{
+          width: size * 0.22,
+          height: size * 0.12,
+          borderBottomLeftRadius: size * 0.11,
+          borderBottomRightRadius: size * 0.11,
+          backgroundColor: color,
+          marginTop: 1,
+        }}
+      />
+    </View>
+  );
+};
+
+/** Compact 5-bar Haptics / Audio Waveform icon for NowPlayingModal */
+export const HapticsWaveIcon: React.FC<{ size?: number; color?: string; active?: boolean }> = ({
+  size = 20,
+  color = '#FFFFFF',
+  active = false,
+}) => {
+  const barW = Math.max(2.1, size * 0.11);
+  const gap = Math.max(2, size * 0.10);
+  const heights = active ? [0.42, 0.78, 1.0, 0.78, 0.42] : [0.34, 0.62, 0.88, 0.62, 0.34];
+  return (
+    <View style={{ width: size, height: size, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap }}>
+      {heights.map((ratio, idx) => (
+        <View
+          key={idx}
+          style={{
+            width: barW,
+            height: size * ratio,
+            borderRadius: barW / 2,
+            backgroundColor: color,
+            opacity: active ? 1 : 0.75,
+          }}
+        />
+      ))}
+    </View>
+  );
+};
+
+/** Crisp Crescent Moon icon for Sleep Timer button in NowPlayingModal */
+export const SleepMoonIcon: React.FC<{ size?: number; color?: string; bgColor?: string }> = ({
+  size = 20,
+  color = '#FFFFFF',
+  bgColor = '#141418',
+}) => {
+  const moon = size * 0.78;
+  const cutout = moon * 0.82;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          width: moon,
+          height: moon,
+          borderRadius: moon / 2,
+          backgroundColor: color,
+          overflow: 'hidden',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        <View
+          style={{
+            position: 'absolute',
+            top: -moon * 0.16,
+            right: -moon * 0.22,
+            width: cutout,
+            height: cutout,
+            borderRadius: cutout / 2,
+            backgroundColor: bgColor,
+          }}
+        />
+      </View>
+    </View>
+  );
+};
+
+

@@ -20,12 +20,12 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { NextIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
+import { NextIcon, NotificationBellIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
 import { AcrylicBackdrop } from './src/components/AcrylicBackdrop';
-import { MediaFetcherSection, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
+import { MediaFetcherSection, resolveYouTubeDirectStream, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
 import { getStrings } from './src/i18n';
 import {
   fetchArchiveAlbums,
@@ -69,7 +69,7 @@ import {
   loadPinnedTracks,
   savePinnedTracks,
 } from './src/services/ytmSpeedDial';
-import { ACCENT_PRESETS, ThemeProvider, applyThemePrefs, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
+import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
   GENRES,
@@ -235,12 +235,15 @@ function AppInner() {
   const [urlArtist, setUrlArtist] = useState('');
   const [urlSaveOffline, setUrlSaveOffline] = useState(true);
 
-  // Instant OTA state
+  // Instant OTA & Notifications state
   const [otaInfo, setOtaInfo] = useState<OTAInfo | null>(null);
   const [otaUpdate, setOtaUpdate] = useState<OTAManifest | null>(null);
   const [otaChecking, setOtaChecking] = useState(false);
   const [otaInstalling, setOtaInstalling] = useState(false);
   const [otaMsg, setOtaMsg] = useState<string | null>(null);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [otaDismissedVersion, setOtaDismissedVersion] = useState<number | null>(null);
+  const ytResolveSeqRef = useRef(0);
 
   // Google Sign-In & Cloud History Sync state
   const [cloudSession, setCloudSession] = useState<CloudSession | null>(null);
@@ -255,7 +258,7 @@ function AppInner() {
   const { width: winW } = useWindowDimensions();
   const isTablet = winW >= 768;
   const contentMaxW = isTablet ? 820 : undefined;
-  const { prefs: themePrefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setAccentKey } = useAppTheme();
+  const { prefs: themePrefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setAccentColor } = useAppTheme();
   const [showAccentPicker, setShowAccentPicker] = useState(false);
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const theme = useMemo(
@@ -501,24 +504,74 @@ function AppInner() {
   }, []);
 
   const playTrack = useCallback((track: Track, list?: Track[]) => {
-    if (track.source === 'youtube' && track.youtubeVideoId) {
+    const seq = ++ytResolveSeqRef.current;
+    const fresh = resolveTrack(track);
+
+    if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
+      // Show in NowPlaying immediately while resolving direct AVPlayer stream for background playback
+      if (list && list.length > 0) {
+        const mapped = list.map(resolveTrack);
+        const i = mapped.findIndex((x) => x.id === fresh.id);
+        const resolvedIdx = i >= 0 ? i : 0;
+        queueRef.current = mapped;
+        idxRef.current = resolvedIdx;
+        setQueue(mapped);
+        setCurrentIndex(resolvedIdx);
+      } else if (!queueRef.current.some((x) => x.id === fresh.id)) {
+        queueRef.current = [fresh];
+        idxRef.current = 0;
+        setQueue([fresh]);
+        setCurrentIndex(0);
+      }
+
+      setActiveYTTrack(null);
+      setYtExpanded(false);
       toggleGuardUntilRef.current = Date.now() + 550;
-      isPlayingRef.current = false;
-      setIsPlaying(false);
-      setShowNowPlaying(false);
+      durationRef.current = fresh.duration || 0;
+      currentTrackRef.current = fresh;
+      isPlayingRef.current = true;
+      setAudioDebug('');
+      setCurrentTrack(fresh);
+      setCurrentTime(0);
+      setDuration(fresh.duration || 0);
+      setIsBuffering(true);
+      setIsPlaying(true);
+      setShowNowPlaying(true);
       NativeAudio.pause();
-      setActiveYTTrack(track);
-      setYtExpanded(true);
+
+      recordTrackPlay(fresh).catch(() => {});
       persist((prev) => ({
         ...prev,
-        recentlyPlayed: [track, ...prev.recentlyPlayed.filter((x) => x.id !== track.id)].slice(0, 60),
+        recentlyPlayed: [fresh, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
       }));
+
+      resolveYouTubeDirectStream(fresh.youtubeVideoId).then((streamURL) => {
+        if (ytResolveSeqRef.current !== seq) return;
+        if (streamURL) {
+          NativeAudio.play(streamURL, {
+            id: fresh.id,
+            title: cleanTrackTitle(fresh.title),
+            artist: fresh.artist,
+            album: fresh.album,
+            duration: fresh.duration,
+            artworkURL: fresh.artworkURL || '',
+            bpm: fresh.bpm || 0,
+          });
+        } else {
+          // Fallback to official YouTube IFrame player if direct stream cannot be extracted
+          setIsBuffering(false);
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          setShowNowPlaying(false);
+          setActiveYTTrack(fresh);
+          setYtExpanded(true);
+        }
+      });
       return;
     }
 
     setActiveYTTrack(null);
     setYtExpanded(false);
-    const fresh = resolveTrack(track);
     const playURL = fresh.localPath || fresh.streamURL || fresh.downloadURL;
     if (!playURL) return;
 
@@ -1905,6 +1958,7 @@ function AppInner() {
   );
 
   const mb = (storageBytes / (1024 * 1024)).toFixed(1) + ' MB';
+  const unreadCount = otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? 1 : 0;
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
@@ -1912,37 +1966,76 @@ function AppInner() {
       <SafeAreaView style={{ backgroundColor: 'transparent' }}>
         <StatusBar barStyle={colors.statusBar} />
 
-        {/* Live OTA Update Banner */}
-        {otaUpdate && (
-          <View style={[styles.otaBanner, { backgroundColor: theme.accent }]}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.otaTitle}>
-                {s.otaBadge}: {otaUpdate.label}
-              </Text>
-              <Text numberOfLines={2} style={styles.otaSub}>
-                {isRTL ? otaUpdate.notesAr : otaUpdate.notesEn}
-              </Text>
-            </View>
-            <TouchableOpacity disabled={otaInstalling} onPress={handleInstallOTA} style={styles.otaBtn}>
-              <Text style={[styles.otaBtnTxt, { color: theme.accent }]}>
-                {otaInstalling ? '...' : s.updateNow}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
         {/* Top Header */}
         <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: isTablet ? 24 : 16 }]}>
-          <Text style={styles.headerTitle}>
-            {tab === 'home' ? s.tabHome : tab === 'browse' ? s.tabBrowse : tab === 'library' ? s.tabLibrary : s.tabSearch}
-          </Text>
-          <TouchableOpacity
-            onPress={() => setShowSettings(true)}
-            activeOpacity={0.7}
-            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-            style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
-            <SettingsGearIcon size={22} color={colors.text} bgColor={colors.bg} />
-          </TouchableOpacity>
+          {tab === 'home' ? (
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 9 }}>
+              <View
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 15,
+                  backgroundColor: theme.accent,
+                  borderWidth: colors.accentBtnBorder !== 'transparent' ? 1 : 0,
+                  borderColor: colors.accentBtnBorder,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}>
+                <PlayIcon size={12} color={colors.accentContrast} />
+              </View>
+              <Text style={[styles.headerTitle, { fontSize: 27, fontWeight: '900', letterSpacing: -0.6 }]}>
+                Music
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.headerTitle}>
+              {tab === 'browse' ? s.tabBrowse : tab === 'library' ? s.tabLibrary : s.tabSearch}
+            </Text>
+          )}
+
+          <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+            <TouchableOpacity
+              onPress={() => {
+                setShowNotifications(true);
+                handleCheckOTA();
+              }}
+              activeOpacity={0.7}
+              accessibilityLabel={isRTL ? 'الإشعارات' : 'Notifications'}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
+              <NotificationBellIcon size={22} color={colors.text} />
+              {unreadCount > 0 && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 1,
+                    right: 1,
+                    minWidth: 17,
+                    height: 17,
+                    borderRadius: 8.5,
+                    backgroundColor: '#FF3B30',
+                    paddingHorizontal: 4,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderWidth: 1.5,
+                    borderColor: colors.bg,
+                  }}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '900', lineHeight: 12 }}>
+                    {unreadCount}
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setShowSettings(true)}
+              activeOpacity={0.7}
+              accessibilityLabel={s.settings}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
+              <SettingsGearIcon size={22} color={colors.text} bgColor={colors.bg} />
+            </TouchableOpacity>
+          </View>
         </View>
       </SafeAreaView>
 
@@ -3071,8 +3164,19 @@ function AppInner() {
                   {state.hapticsEnabled && (
                     <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                       {(['light', 'medium', 'strong'] as HapticsIntensity[]).map((lv) => (
-                        <TouchableOpacity key={lv} onPress={() => persist((prev) => ({ ...prev, hapticsIntensity: lv }))} style={[styles.chip, { flex: 1, alignItems: 'center', backgroundColor: state.hapticsIntensity === lv ? theme.accent : colors.chipBg }]}>
-                          <Text style={{ color: state.hapticsIntensity === lv ? '#FFFFFF' : colors.text, fontWeight: '700' }}>{s[lv]}</Text>
+                        <TouchableOpacity
+                          key={lv}
+                          onPress={() => persist((prev) => ({ ...prev, hapticsIntensity: lv }))}
+                          style={[
+                            styles.chip,
+                            {
+                              flex: 1,
+                              alignItems: 'center',
+                              backgroundColor: state.hapticsIntensity === lv ? theme.accent : colors.chipBg,
+                              borderColor: state.hapticsIntensity === lv ? colors.accentBtnBorder || theme.accent : colors.border,
+                            },
+                          ]}>
+                          <Text style={{ color: state.hapticsIntensity === lv ? colors.accentContrast : colors.text, fontWeight: '700' }}>{s[lv]}</Text>
                         </TouchableOpacity>
                       ))}
                     </View>
@@ -3083,24 +3187,7 @@ function AppInner() {
               )}
             </View>
 
-            {/* Instant OTA Updates */}
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.otaSection}</Text>
-              <Text style={{ color: colors.textSecondary, fontSize: 13, marginBottom: 8 }}>
-                Binary v{otaInfo?.binaryVersion || '2.0.0'} · OTA #{otaInfo?.otaVersion || 1} {otaInfo?.isUsingOTA ? '(Active)' : '(Embedded)'}
-              </Text>
-              <TouchableOpacity onPress={handleCheckOTA} disabled={otaChecking} style={[styles.playAllBtn, { backgroundColor: theme.accent, width: '100%' }]}>
-                <Text style={{ color: '#FFF', fontWeight: '700' }}>{otaChecking ? '...' : s.checkOTA}</Text>
-              </TouchableOpacity>
-              {otaMsg && <Text style={{ color: theme.accent, fontSize: 13, marginTop: 6 }}>{otaMsg}</Text>}
-              {otaInfo?.isUsingOTA && (
-                <TouchableOpacity onPress={() => NativeOTA.rollback()} style={{ marginTop: 10, alignItems: 'center' }}>
-                  <Text style={{ color: '#FF9F0A', fontSize: 13 }}>{s.rollback}</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {/* Storage & Backup */}
+            {/* Storage & Downloads */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.storage}</Text>
               <View style={styles.setRow}>
@@ -3117,30 +3204,9 @@ function AppInner() {
                 <Text style={{ color: '#FF453A', fontWeight: '700' }}>{s.clearDownloads}</Text>
               </TouchableOpacity>
             </View>
-
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.backup}</Text>
-              <TouchableOpacity onPress={() => NativeStorage.exportBackupJSON(JSON.stringify(state, null, 2))} style={styles.setRow}>
-                <Text style={{ color: theme.accent, fontWeight: '600' }}>{s.exportBackup}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={async () => {
-                  const raw = await NativeStorage.importBackupJSON();
-                  if (!raw) return;
-                  try {
-                    const parsed = JSON.parse(raw);
-                    persist((prev) => ({ ...prev, ...parsed }));
-                  } catch {}
-                }}
-                style={styles.setRow}>
-                <Text style={{ color: theme.accent, fontWeight: '600' }}>{s.importBackup}</Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={{ color: colors.textMuted, fontSize: 12, textAlign: 'center', lineHeight: 18 }}>{s.legalNote}</Text>
           </ScrollView>
 
-          {/* Modern Accent Color Picker Sheet */}
+          {/* iOS-Style 12x10 Grid Color Picker Sheet */}
           {showAccentPicker && (
             <View style={[styles.sheetOverlayAbs, { justifyContent: 'flex-end', paddingHorizontal: 0 }]}>
               <TouchableOpacity
@@ -3151,7 +3217,7 @@ function AppInner() {
               <View
                 style={{
                   width: '100%',
-                  maxWidth: isTablet ? 540 : undefined,
+                  maxWidth: isTablet ? 480 : undefined,
                   alignSelf: 'center',
                   backgroundColor: colors.sheetBg,
                   borderTopLeftRadius: 26,
@@ -3162,79 +3228,203 @@ function AppInner() {
                   paddingTop: 16,
                   paddingBottom: 28,
                   paddingHorizontal: 18,
-                  maxHeight: '78%',
                 }}>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
                   <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
-                    <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: theme.accent }} />
+                    <View
+                      style={{
+                        width: 20,
+                        height: 20,
+                        borderRadius: 10,
+                        backgroundColor: theme.accent,
+                        borderWidth: 1,
+                        borderColor: colors.borderStrong,
+                      }}
+                    />
                     <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800' }}>
                       {isRTL ? 'اختر اللون المميز' : 'Choose Accent Color'}
                     </Text>
                   </View>
                   <TouchableOpacity
                     onPress={() => setShowAccentPicker(false)}
-                    style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: colors.chipBg }}>
-                    <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 13.5 }}>
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 6,
+                      borderRadius: 14,
+                      backgroundColor: theme.accent,
+                      borderWidth: colors.accentBtnBorder !== 'transparent' ? 1 : 0,
+                      borderColor: colors.accentBtnBorder,
+                    }}>
+                    <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13.5 }}>
                       {isRTL ? 'تم' : 'Done'}
                     </Text>
                   </TouchableOpacity>
                 </View>
 
-                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 10 }}>
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 10 }}>
-                    {ACCENT_PRESETS.map((preset) => {
-                      const active = themePrefs.accentKey === preset.key;
-                      return (
-                        <TouchableOpacity
-                          key={preset.key}
-                          activeOpacity={0.78}
-                          onPress={() => setAccentKey(preset.key)}
-                          style={{
-                            width: isTablet ? '31.5%' : '48%',
-                            flexDirection: isRTL ? 'row-reverse' : 'row',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            paddingHorizontal: 12,
-                            paddingVertical: 11,
-                            borderRadius: 16,
-                            backgroundColor: active ? preset.color + '24' : colors.card,
-                            borderWidth: active ? 1.6 : 1,
-                            borderColor: active ? preset.color : colors.border,
-                          }}>
-                          <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 9, flex: 1 }}>
-                            <View
-                              style={{
-                                width: 22,
-                                height: 22,
-                                borderRadius: 11,
-                                backgroundColor: preset.color,
-                                borderWidth: 1.5,
-                                borderColor: isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.15)',
-                              }}
-                            />
-                            <Text
-                              numberOfLines={1}
-                              style={{
-                                color: colors.text,
-                                fontSize: 13,
-                                fontWeight: active ? '800' : '600',
-                                flexShrink: 1,
-                              }}>
-                              {isRTL ? preset.labelAr : preset.labelEn}
-                            </Text>
-                          </View>
-                          {active && (
-                            <Text style={{ color: preset.color, fontSize: 15, fontWeight: '900' }}>✓</Text>
-                          )}
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
+                <View
+                  style={{
+                    borderRadius: 16,
+                    overflow: 'hidden',
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                  }}>
+                  {IOS_COLOR_GRID.map((row, rowIdx) => (
+                    <View key={`row-${rowIdx}`} style={{ flexDirection: 'row' }}>
+                      {row.map((hex) => {
+                        const selected = theme.accent.toUpperCase() === hex.toUpperCase();
+                        const lightCell = isLightColor(hex);
+                        return (
+                          <TouchableOpacity
+                            key={hex}
+                            activeOpacity={0.85}
+                            onPress={() => setAccentColor(hex)}
+                            accessibilityLabel={hex}
+                            style={{
+                              flex: 1,
+                              aspectRatio: 1,
+                              backgroundColor: hex,
+                              zIndex: selected ? 3 : 1,
+                            }}>
+                            {selected && (
+                              <View
+                                pointerEvents="none"
+                                style={{
+                                  ...StyleSheet.absoluteFillObject,
+                                  borderWidth: 2.5,
+                                  borderColor: '#FFFFFF',
+                                  borderRadius: 4,
+                                  shadowColor: '#000000',
+                                  shadowOpacity: 0.55,
+                                  shadowRadius: 2,
+                                  shadowOffset: { width: 0, height: 0 },
+                                }}>
+                                {lightCell && (
+                                  <View
+                                    style={{
+                                      ...StyleSheet.absoluteFillObject,
+                                      borderWidth: 1,
+                                      borderColor: 'rgba(0,0,0,0.45)',
+                                      borderRadius: 2,
+                                    }}
+                                  />
+                                )}
+                              </View>
+                            )}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ))}
+                </View>
               </View>
             </View>
           )}
         </SafeAreaView>
+      </Modal>
+
+      {/* Notification Center Modal (OTA Updates & Alerts) */}
+      <Modal
+        visible={showNotifications}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowNotifications(false)}>
+        <View style={[styles.sheetOverlay, { justifyContent: 'flex-start', paddingTop: isTablet ? 74 : 96 }]}>
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={() => setShowNotifications(false)}
+            style={StyleSheet.absoluteFillObject}
+          />
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 440,
+              backgroundColor: colors.sheetBg,
+              borderRadius: 24,
+              borderWidth: 1,
+              borderColor: colors.borderAccent,
+              padding: 18,
+              gap: 12,
+              shadowColor: '#000',
+              shadowOpacity: isDark ? 0.5 : 0.16,
+              shadowRadius: 20,
+              shadowOffset: { width: 0, height: 8 },
+              elevation: 12,
+            }}>
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                <NotificationBellIcon size={19} color={colors.text} />
+                <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800' }}>
+                  {isRTL ? 'الإشعارات والتحديثات' : 'Notifications'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setShowNotifications(false)}
+                style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: colors.chipBg }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
+                  {isRTL ? 'إغلاق' : 'Close'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? (
+              <View
+                style={{
+                  borderRadius: 18,
+                  padding: 14,
+                  backgroundColor: colors.card,
+                  borderWidth: 1,
+                  borderColor: colors.borderAccent,
+                  gap: 8,
+                }}>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '800' }}>
+                    {s.otaBadge} · {otaUpdate.label}
+                  </Text>
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#FF3B30' }} />
+                </View>
+                <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 19, textAlign: isRTL ? 'right' : 'left' }}>
+                  {isRTL ? otaUpdate.notesAr : otaUpdate.notesEn}
+                </Text>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginTop: 4 }}>
+                  <TouchableOpacity
+                    disabled={otaInstalling}
+                    onPress={handleInstallOTA}
+                    style={[
+                      styles.playAllBtn,
+                      {
+                        flex: 1,
+                        paddingVertical: 10,
+                        backgroundColor: theme.accent,
+                        borderWidth: colors.accentBtnBorder !== 'transparent' ? 1 : 0,
+                        borderColor: colors.accentBtnBorder,
+                      },
+                    ]}>
+                    <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13.5 }}>
+                      {otaInstalling ? '...' : s.updateNow}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setOtaDismissedVersion(otaUpdate.otaVersion ?? null)}
+                    style={[styles.playAllBtn, { paddingVertical: 10, paddingHorizontal: 14, backgroundColor: colors.chipBg }]}>
+                    <Text style={{ color: colors.textSecondary, fontWeight: '700', fontSize: 13 }}>
+                      {isRTL ? 'تحديد كمقروء' : 'Mark as read'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (
+              <View style={{ paddingVertical: 20, alignItems: 'center', gap: 6 }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '700' }}>
+                  {isRTL ? 'لا توجد إشعارات جديدة' : 'No new notifications'}
+                </Text>
+                <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+                  {isRTL ? `أنت على أحدث إصدار (OTA #${otaInfo?.otaVersion || 64})` : `You're up to date (OTA #${otaInfo?.otaVersion || 64})`}
+                </Text>
+                {otaChecking && <ActivityIndicator size="small" color={theme.accent} style={{ marginTop: 6 }} />}
+              </View>
+            )}
+          </View>
+        </View>
       </Modal>
     </View>
   );

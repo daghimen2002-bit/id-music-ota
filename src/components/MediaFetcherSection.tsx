@@ -382,6 +382,26 @@ async function extractYouTubeDirectOnDevice(
   return { errors };
 }
 
+const ytStreamCache = new Map<string, string>();
+
+export async function resolveYouTubeDirectStream(videoId: string): Promise<string | null> {
+  const cached = ytStreamCache.get(videoId);
+  if (cached) return cached;
+  try {
+    const { response } = await extractYouTubeDirectOnDevice(videoId);
+    const fmts = response?.formats || [];
+    const pick =
+      fmts.find((f) => f.ext === 'm4a' && f.id === '140') ||
+      fmts.find((f) => f.ext === 'm4a') ||
+      fmts.find((f) => f.ext === 'mp4');
+    if (pick?.download_url) {
+      ytStreamCache.set(videoId, pick.download_url);
+      return pick.download_url;
+    }
+  } catch {}
+  return null;
+}
+
 export const MediaFetcherSection: React.FC<Props> = ({
   offlineTracks,
   folders,

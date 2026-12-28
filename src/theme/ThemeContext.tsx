@@ -43,15 +43,63 @@ export const ACCENT_PRESETS: AccentPreset[] = [
   { key: 'slate', color: '#64748B', labelAr: 'الرمادي الأردوازي', labelEn: 'Slate' },
 ];
 
-export function hexToRgba(hex: string, alpha: number): string {
+function hslToHex(h: number, s: number, l: number): string {
+  const sn = s / 100;
+  const ln = l / 100;
+  const a = sn * Math.min(ln, 1 - ln);
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12;
+    const col = ln - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+    return Math.round(255 * col)
+      .toString(16)
+      .padStart(2, '0')
+      .toUpperCase();
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+// Native iOS 12 columns × 10 rows (120 swatches) color grid
+const SPECTRUM_HUES = [192, 212, 236, 268, 305, 344, 8, 24, 38, 52, 78, 132];
+const SPECTRUM_LIGHTNESS = [18, 26, 34, 42, 50, 58, 66, 74, 84];
+const SPECTRUM_SATURATION = [88, 90, 92, 94, 96, 94, 90, 86, 82];
+
+export const IOS_COLOR_GRID: string[][] = [
+  // Row 1: 12-step grayscale from pure white (#FFFFFF) to pure black (#000000)
+  ['#FFFFFF', '#EBEBEB', '#D6D6D6', '#C2C2C2', '#ADADAD', '#999999', '#858585', '#707070', '#5C5C5C', '#474747', '#2B2B2B', '#000000'],
+  // Rows 2-10: 12 hues stepping from deep dark shades to vibrant saturated to pale pastel
+  ...SPECTRUM_LIGHTNESS.map((l, rowIdx) =>
+    SPECTRUM_HUES.map((h) => hslToHex(h, SPECTRUM_SATURATION[rowIdx], l)),
+  ),
+];
+
+export function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace('#', '');
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
   const num = parseInt(full, 16);
-  if (Number.isNaN(num)) return `rgba(250,45,72,${alpha})`;
-  const r = (num >> 16) & 255;
-  const g = (num >> 8) & 255;
-  const b = num & 255;
+  if (Number.isNaN(num)) return { r: 250, g: 45, b: 72 };
+  return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const { r, g, b } = hexToRgb(hex);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function getRelativeLuminance(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function getContrastTextColor(bgHex: string): '#000000' | '#FFFFFF' {
+  return getRelativeLuminance(bgHex) > 0.42 ? '#000000' : '#FFFFFF';
+}
+
+export function isLightColor(hex: string): boolean {
+  return getRelativeLuminance(hex) > 0.65;
 }
 
 export interface ThemeColors {
@@ -62,6 +110,8 @@ export interface ThemeColors {
   borderStrong: string;
   borderAccent: string;
   accentTint: string;
+  accentContrast: '#000000' | '#FFFFFF';
+  accentBtnBorder: string;
   text: string;
   textSecondary: string;
   textMuted: string;
@@ -81,25 +131,34 @@ export interface ThemeColors {
 }
 
 export function buildThemeColors(isDark: boolean, accentColor: string): ThemeColors {
+  const accentContrast = getContrastTextColor(accentColor);
+  const lum = getRelativeLuminance(accentColor);
+  // If accent is nearly white in Light Mode or nearly black in Dark Mode, add a subtle border safeguard
+  const needsBtnBorder = (!isDark && lum > 0.78) || (isDark && lum < 0.08);
+
   if (!isDark) {
+    // In Light Mode, if user picks pure white or very pale pastel, ensure active tab icon remains visible
+    const safeTabActive = lum > 0.78 ? '#111111' : accentColor;
     return {
       bg: '#FFFFFF',
       card: '#F2F2F7',
       cardAlt: '#F7F7F7',
       border: 'rgba(0,0,0,0.09)',
       borderStrong: 'rgba(0,0,0,0.16)',
-      borderAccent: hexToRgba(accentColor, 0.20),
+      borderAccent: lum > 0.82 ? 'rgba(0,0,0,0.16)' : hexToRgba(accentColor, 0.22),
       accentTint: hexToRgba(accentColor, 0.06),
+      accentContrast,
+      accentBtnBorder: needsBtnBorder ? 'rgba(0,0,0,0.22)' : 'transparent',
       text: '#000000',
       textSecondary: '#555555',
       textMuted: '#666666',
       tabBar: 'rgba(250, 250, 253, 0.88)',
-      tabBarBorder: hexToRgba(accentColor, 0.18),
-      tabActivePill: hexToRgba(accentColor, 0.14),
-      tabIconActive: accentColor,
+      tabBarBorder: lum > 0.82 ? 'rgba(0,0,0,0.12)' : hexToRgba(accentColor, 0.18),
+      tabActivePill: lum > 0.82 ? 'rgba(0,0,0,0.08)' : hexToRgba(accentColor, 0.14),
+      tabIconActive: safeTabActive,
       tabIconInactive: 'rgba(0, 0, 0, 0.52)',
       miniBg: 'rgba(250, 250, 253, 0.88)',
-      miniBorder: hexToRgba(accentColor, 0.18),
+      miniBorder: lum > 0.82 ? 'rgba(0,0,0,0.12)' : hexToRgba(accentColor, 0.18),
       modalBg: '#FFFFFF',
       sheetBg: '#F7F7F9',
       chipBg: '#EAEAEF',
@@ -108,24 +167,29 @@ export function buildThemeColors(isDark: boolean, accentColor: string): ThemeCol
       statusBar: 'dark-content',
     };
   }
+
+  // In Dark Mode, if user picks pure black or very dark shade, ensure active tab icon remains visible
+  const safeTabActive = lum < 0.08 ? '#FFFFFF' : accentColor;
   return {
     bg: '#000000',
     card: '#141414',
     cardAlt: '#1C1C1E',
     border: 'rgba(255,255,255,0.12)',
     borderStrong: 'rgba(255,255,255,0.22)',
-    borderAccent: hexToRgba(accentColor, 0.24),
+    borderAccent: lum < 0.08 ? 'rgba(255,255,255,0.20)' : hexToRgba(accentColor, 0.24),
     accentTint: hexToRgba(accentColor, 0.09),
+    accentContrast,
+    accentBtnBorder: needsBtnBorder ? 'rgba(255,255,255,0.28)' : 'transparent',
     text: '#FFFFFF',
     textSecondary: '#A0A0A0',
     textMuted: '#8E8E93',
     tabBar: 'rgba(22, 22, 26, 0.88)',
-    tabBarBorder: hexToRgba(accentColor, 0.24),
-    tabActivePill: hexToRgba(accentColor, 0.22),
-    tabIconActive: accentColor,
+    tabBarBorder: lum < 0.08 ? 'rgba(255,255,255,0.18)' : hexToRgba(accentColor, 0.24),
+    tabActivePill: lum < 0.08 ? 'rgba(255,255,255,0.14)' : hexToRgba(accentColor, 0.22),
+    tabIconActive: safeTabActive,
     tabIconInactive: 'rgba(255, 255, 255, 0.58)',
     miniBg: 'rgba(22, 22, 26, 0.88)',
-    miniBorder: hexToRgba(accentColor, 0.24),
+    miniBorder: lum < 0.08 ? 'rgba(255,255,255,0.18)' : hexToRgba(accentColor, 0.24),
     modalBg: '#000000',
     sheetBg: '#141416',
     chipBg: '#1C1C1E',
@@ -142,6 +206,7 @@ export interface ThemePrefs {
   colorMode: ColorMode;
   oledBlack: boolean;
   accentKey: AccentKey;
+  accentHex?: string;
 }
 
 interface ThemeContextValue {
@@ -153,10 +218,11 @@ interface ThemeContextValue {
   setColorMode: (mode: ColorMode) => void;
   setOledBlack: (enabled: boolean) => void;
   setAccentKey: (key: AccentKey) => void;
+  setAccentColor: (hex: string) => void;
 }
 
 const STORAGE_KEY = 'idmusic_theme_prefs_v1';
-const DEFAULT_PREFS: ThemePrefs = { colorMode: 'dark', oledBlack: true, accentKey: 'red' };
+const DEFAULT_PREFS: ThemePrefs = { colorMode: 'dark', oledBlack: true, accentKey: 'red', accentHex: '#FA2D48' };
 
 const ThemeContext = createContext<ThemeContextValue>({
   prefs: DEFAULT_PREFS,
@@ -167,6 +233,7 @@ const ThemeContext = createContext<ThemeContextValue>({
   setColorMode: () => {},
   setOledBlack: () => {},
   setAccentKey: () => {},
+  setAccentColor: () => {},
 });
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -180,11 +247,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const parsed = JSON.parse(raw);
         const foundAccent = ACCENT_PRESETS.find((p) => p.key === parsed?.accentKey);
         const validAccent: AccentKey = foundAccent ? foundAccent.key : 'red';
+        const validHex =
+          typeof parsed?.accentHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(parsed.accentHex)
+            ? parsed.accentHex.toUpperCase()
+            : undefined;
         const validMode: ColorMode = parsed?.colorMode === 'light' ? 'light' : 'dark';
         setPrefs({
           colorMode: validMode,
           oledBlack: parsed?.oledBlack === undefined ? true : Boolean(parsed.oledBlack),
           accentKey: validAccent,
+          accentHex: validHex,
         });
       } catch {}
     })();
@@ -207,8 +279,23 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const setAccentKey = useCallback((key: AccentKey) => {
+    const preset = ACCENT_PRESETS.find((p) => p.key === key) || ACCENT_PRESETS[0];
     setPrefs((prev) => {
-      const next: ThemePrefs = { ...prev, accentKey: key };
+      const next: ThemePrefs = { ...prev, accentKey: key, accentHex: preset.color };
+      NativeStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const setAccentColor = useCallback((hex: string) => {
+    const normalized = hex.toUpperCase();
+    const matched = ACCENT_PRESETS.find((p) => p.color.toUpperCase() === normalized);
+    setPrefs((prev) => {
+      const next: ThemePrefs = {
+        ...prev,
+        accentKey: matched ? matched.key : prev.accentKey,
+        accentHex: normalized,
+      };
       NativeStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
       return next;
     });
@@ -216,10 +303,20 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isDark = prefs.colorMode !== 'light';
 
-  const activeAccentPreset = useMemo(
-    () => ACCENT_PRESETS.find((p) => p.key === prefs.accentKey) || ACCENT_PRESETS[0],
-    [prefs.accentKey],
-  );
+  const activeAccentPreset = useMemo(() => {
+    if (prefs.accentHex) {
+      const exact = ACCENT_PRESETS.find((p) => p.color.toUpperCase() === prefs.accentHex?.toUpperCase());
+      if (exact) return exact;
+      return {
+        key: prefs.accentKey,
+        color: prefs.accentHex,
+        labelAr: prefs.accentHex,
+        labelEn: prefs.accentHex,
+      };
+    }
+    return ACCENT_PRESETS.find((p) => p.key === prefs.accentKey) || ACCENT_PRESETS[0];
+  }, [prefs.accentKey, prefs.accentHex]);
+
   const accentColor = activeAccentPreset.color;
 
   const colors = useMemo(
@@ -228,8 +325,18 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const value = useMemo(
-    () => ({ prefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setOledBlack, setAccentKey }),
-    [prefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setOledBlack, setAccentKey],
+    () => ({
+      prefs,
+      isDark,
+      colors,
+      accentColor,
+      activeAccentPreset,
+      setColorMode,
+      setOledBlack,
+      setAccentKey,
+      setAccentColor,
+    }),
+    [prefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setOledBlack, setAccentKey, setAccentColor],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

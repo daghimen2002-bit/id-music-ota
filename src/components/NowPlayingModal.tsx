@@ -16,9 +16,10 @@ import {
 import { Artwork } from './Artwork';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { LyricsShareModal } from './LyricsShareModal';
-import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from './PlayerIcons';
+import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
+import { getContrastTextColor } from '../theme/ThemeContext';
 
 interface Props {
   visible: boolean;
@@ -700,40 +701,51 @@ export const NowPlayingModal: React.FC<Props> = ({
                 key={r}
                 onPress={() => onChangeSpeed(r)}
                 style={[styles.tinyPill, playbackSpeed === r && { backgroundColor: accent }]}>
-                <Text style={styles.tinyTxt}>{r}×</Text>
+                <Text style={[styles.tinyTxt, playbackSpeed === r && { color: getContrastTextColor(accent) }]}>{r}×</Text>
               </TouchableOpacity>
             ))}
           </View>
 
-          {/* Bottom Quick Mode Pills (duplicates removed; top switcher already handles Lyrics / Artwork / Queue) */}
+          {/* Bottom Compact Vector Icon Buttons (Haptics & Sleep Timer) */}
           <View style={styles.bottomBar}>
             {supportsHaptics && (
               <TouchableOpacity
                 onPress={onToggleHaptics}
-                activeOpacity={0.72}
+                activeOpacity={0.75}
+                accessibilityLabel={isRTL ? 'الاهتزاز' : 'Haptics'}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 style={[
-                  styles.modePill,
-                  hapticsEnabled && { backgroundColor: accent + '55', borderColor: accent },
+                  styles.iconCircleBtn,
+                  hapticsEnabled && { backgroundColor: accent + '33', borderColor: accent },
                 ]}>
-                <Text style={styles.modeTxt}>
-                  {isRTL ? '〰 الاهتزاز' : '〰 Haptics'}
-                </Text>
+                <HapticsWaveIcon
+                  size={20}
+                  color={hapticsEnabled ? accent : 'rgba(255,255,255,0.72)'}
+                  active={hapticsEnabled}
+                />
               </TouchableOpacity>
             )}
             <TouchableOpacity
               onPress={() => onSetSleep(sleepMinLeft > 0 ? 0 : 30)}
-              activeOpacity={0.72}
+              activeOpacity={0.75}
+              accessibilityLabel={isRTL ? 'مؤقت النوم' : 'Sleep Timer'}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               style={[
-                styles.modePill,
-                sleepMinLeft > 0 && { backgroundColor: accent + '55', borderColor: accent },
+                styles.iconCircleBtn,
+                sleepMinLeft > 0 && { backgroundColor: accent + '33', borderColor: accent },
               ]}>
-              <Text style={styles.modeTxt}>
-                {sleepMinLeft > 0
-                  ? (isRTL ? `☾ ${sleepMinLeft} د` : `☾ ${sleepMinLeft}m`)
-                  : (isRTL ? '☾ مؤقت النوم' : '☾ Sleep Timer')}
-              </Text>
+              <SleepMoonIcon
+                size={19}
+                color={sleepMinLeft > 0 ? accent : 'rgba(255,255,255,0.72)'}
+                bgColor={sleepMinLeft > 0 ? '#1A1A22' : '#141418'}
+              />
+              {sleepMinLeft > 0 && (
+                <View style={[styles.sleepBadge, { backgroundColor: accent }]}>
+                  <Text style={[styles.sleepBadgeTxt, { color: getContrastTextColor(accent) }]}>
+                    {isRTL ? `${sleepMinLeft}د` : `${sleepMinLeft}m`}
+                  </Text>
+                </View>
+              )}
             </TouchableOpacity>
           </View>
         </SafeAreaView>
@@ -857,7 +869,32 @@ const styles = StyleSheet.create({
   utilRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginBottom: 10 },
   tinyPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
   tinyTxt: { color: '#FFF', fontSize: 11.5, fontWeight: '700' },
-  bottomBar: { flexDirection: 'row', justifyContent: 'center', gap: 12, paddingTop: 2 },
+  bottomBar: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 18, paddingTop: 4 },
+  iconCircleBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.11)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.20)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sleepBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -8,
+    minWidth: 26,
+    height: 17,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sleepBadgeTxt: {
+    fontSize: 9.5,
+    fontWeight: '900',
+  },
   modePill: {
     flex: 1,
     maxWidth: 180,
