@@ -841,6 +841,10 @@ function AppInner() {
       setAudioDebug('');
       NativeAudio.resume();
     } else {
+      if (playCountTimerRef.current) {
+        clearTimeout(playCountTimerRef.current);
+        playCountTimerRef.current = null;
+      }
       NativeAudio.pause();
     }
   }, []);
@@ -856,6 +860,10 @@ function AppInner() {
       setCurrentIndex(0);
       playTrack(q[0], undefined, { silent: true });
     } else {
+      if (playCountTimerRef.current) {
+        clearTimeout(playCountTimerRef.current);
+        playCountTimerRef.current = null;
+      }
       NativeAudio.pause();
       setIsPlaying(false);
     }

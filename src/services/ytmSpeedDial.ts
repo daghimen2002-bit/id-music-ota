@@ -1,5 +1,6 @@
 import { cleanTrackTitle, type Playlist, type Track } from '../types';
 import { getTopTracks, isPreviewTrack, loadListeningStats, seedListeningStatsIfEmpty } from './listeningStats';
+import { hasMessyDownloadedTitle, isPlaceholderArtist } from './metadata';
 import { NativeStorage } from './native';
 
 const PINNED_KEY = 'idmusic_speed_dial_pinned_v1';
@@ -52,15 +53,24 @@ function normStr(raw?: string): string {
     .trim();
 }
 
+function normWords(raw?: string): string[] {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
 function normTitleKey(t: Track): string {
   return normStr(cleanTrackTitle(t.title || ''));
 }
 
-function normCoreTitleKey(t: Track): string {
+function normCoreWords(t: Track): string[] {
   const cleaned = cleanTrackTitle(t.title || '');
   const parts = cleaned.split(/\s+[-–—]\s+/).map((p) => p.trim()).filter(Boolean);
   const core = parts.length >= 2 ? parts.slice(1).join(' ') : cleaned;
-  return normStr(core);
+  return normWords(core);
 }
 
 export interface BuildSpeedDialInput {
@@ -118,14 +128,28 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     }
   }
 
+  const mergeCleanOffline = (off: Track, raw: Track): Track => {
+    const offTitleClean = cleanTrackTitle(off.title || '');
+    const rawTitleClean = cleanTrackTitle(raw.title || '');
+    const offIsWeak =
+      hasMessyDownloadedTitle(off.title) ||
+      (rawTitleClean.length > offTitleClean.length + 2 && offTitleClean.length < 14);
+    return {
+      ...off,
+      title: offIsWeak && rawTitleClean ? raw.title : off.title,
+      artist: isPlaceholderArtist(off.artist) && !isPlaceholderArtist(raw.artist) ? raw.artist : off.artist,
+      artworkURL: off.artworkURL || raw.artworkURL,
+    };
+  };
+
   const preferOffline = (t: Track): Track => {
     if (t.source === 'local' || t.localPath || t.localFileName) return t;
     if (t.youtubeVideoId && offlineByVid.has(t.youtubeVideoId)) {
-      return offlineByVid.get(t.youtubeVideoId)!;
+      return mergeCleanOffline(offlineByVid.get(t.youtubeVideoId)!, t);
     }
     const tk = normTitleKey(t);
     if (tk.length >= 4 && offlineByTitle.has(tk)) {
-      return offlineByTitle.get(tk)!;
+      return mergeCleanOffline(offlineByTitle.get(tk)!, t);
     }
     return t;
   };
@@ -164,15 +188,29 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
   const seenVids = new Set<string>();
   const seenPaths = new Set<string>();
   const seenFullTitles = new Set<string>();
-  const seenCoreTitles: string[] = [];
+  const seenMeta: Array<{ words: string[]; artistNorm: string; fullNorm: string }> = [];
 
-  const isFuzzyTitleDup = (core: string): boolean => {
+  const areArtistsCompatible = (a1: string, a2: string, full1: string, full2: string): boolean => {
+    if (!a1 || !a2) return true;
+    if (a1 === a2 || a1.includes(a2) || a2.includes(a1)) return true;
+    if (full1.includes(a2) || full2.includes(a1)) return true;
+    return false;
+  };
+
+  const isFuzzyTitleDup = (words: string[], artistNorm: string, fullNorm: string): boolean => {
+    const core = words.join('');
     if (core.length < 4) return false;
-    for (const prev of seenCoreTitles) {
-      if (prev === core) return true;
-      const shorter = prev.length <= core.length ? prev : core;
-      const longer = prev.length <= core.length ? core : prev;
-      if (shorter.length >= 5 && longer.endsWith(shorter)) return true;
+    for (const prev of seenMeta) {
+      const prevCore = prev.words.join('');
+      if (!areArtistsCompatible(artistNorm, prev.artistNorm, fullNorm, prev.fullNorm)) continue;
+      if (prevCore === core) return true;
+      const shorter = prev.words.length <= words.length ? prev.words : words;
+      const longer = prev.words.length <= words.length ? words : prev.words;
+      const shorterStr = shorter.join('');
+      if (shorterStr.length >= 5 && longer.length > shorter.length) {
+        const tail = longer.slice(longer.length - shorter.length).join(' ');
+        if (tail === shorter.join(' ')) return true;
+      }
     }
     return false;
   };
@@ -186,15 +224,16 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     if (pathKey && seenPaths.has(pathKey)) return;
 
     const full = normTitleKey(t);
-    const core = normCoreTitleKey(t);
+    const words = normCoreWords(t);
+    const artistNorm = isPlaceholderArtist(t.artist) ? '' : normStr(t.artist);
     if (full.length >= 3 && seenFullTitles.has(full)) return;
-    if (isFuzzyTitleDup(core)) return;
+    if (isFuzzyTitleDup(words, artistNorm, full)) return;
 
     seenIds.add(t.id);
     if (t.youtubeVideoId) seenVids.add(t.youtubeVideoId);
     if (pathKey) seenPaths.add(pathKey);
     if (full.length >= 3) seenFullTitles.add(full);
-    if (core.length >= 4) seenCoreTitles.push(core);
+    if (words.join('').length >= 4) seenMeta.push({ words, artistNorm, fullNorm: full });
     merged.push(t);
   };
 
