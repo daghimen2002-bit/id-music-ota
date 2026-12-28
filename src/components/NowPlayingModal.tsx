@@ -20,6 +20,7 @@ import { LyricsShareModal } from './LyricsShareModal';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getContrastTextColor } from '../theme/ThemeContext';
 
 interface Props {
@@ -29,7 +30,7 @@ interface Props {
   currentIndex: number;
   isPlaying: boolean;
   isBuffering: boolean;
-  currentTime: number;
+  currentTime?: number;
   duration: number;
   isShuffle: boolean;
   repeatMode: RepeatMode;
@@ -76,7 +77,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   currentIndex,
   isPlaying,
   isBuffering,
-  currentTime,
+  currentTime: propCurrentTime,
   duration,
   isShuffle,
   repeatMode,
@@ -272,6 +273,14 @@ export const NowPlayingModal: React.FC<Props> = ({
       alive = false;
     };
   }, [track?.id, track?.title, track?.artist, lyrics]);
+
+  const [liveTime, setLiveTime] = useState(() => propCurrentTime ?? getPlaybackTime());
+  useEffect(() => {
+    if (!visible) return;
+    setLiveTime(getPlaybackTime());
+    return subscribePlaybackTime(setLiveTime);
+  }, [visible]);
+  const currentTime = propCurrentTime !== undefined ? propCurrentTime : liveTime;
 
   const [smoothTime, setSmoothTime] = useState(currentTime);
   const anchorRef = useRef({ base: currentTime, at: Date.now() });

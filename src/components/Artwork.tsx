@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { isCleanArtworkURL } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
+import {
+  getCachedArtworkUri,
+  invalidateCachedArtwork,
+  queueArtworkCache,
+  subscribeArtworkCached,
+} from '../services/artworkCache';
 
 interface Props {
   uri?: string;
@@ -13,7 +19,7 @@ interface Props {
   iconSize?: number;
 }
 
-export const Artwork: React.FC<Props> = ({
+export const Artwork: React.FC<Props> = React.memo(({
   uri,
   size = 50,
   width,
@@ -24,9 +30,27 @@ export const Artwork: React.FC<Props> = ({
 }) => {
   const { colors } = useAppTheme();
   const [failed, setFailed] = useState(false);
+  const [localUri, setLocalUri] = useState<string | undefined>(() => getCachedArtworkUri(uri));
+
+  useEffect(() => {
+    setFailed(false);
+    const resolved = getCachedArtworkUri(uri);
+    setLocalUri(resolved);
+    if (!uri || !isCleanArtworkURL(uri)) return;
+    if (!resolved?.startsWith('file://')) {
+      queueArtworkCache(uri);
+      return subscribeArtworkCached(uri, (cachedPath) => {
+        setFailed(false);
+        setLocalUri(cachedPath);
+      });
+    }
+  }, [uri]);
+
   const w = width ?? size;
   const h = height ?? size;
-  const valid = !failed && isCleanArtworkURL(uri);
+  const activeUri = localUri || uri;
+  const isLocalFile = Boolean(activeUri?.startsWith('file://'));
+  const valid = !failed && isCleanArtworkURL(activeUri);
 
   return (
     <View
@@ -36,10 +60,18 @@ export const Artwork: React.FC<Props> = ({
       ]}>
       {valid ? (
         <Image
-          source={{ uri }}
+          source={{ uri: activeUri }}
           style={{ width: w, height: h }}
           resizeMode="cover"
-          onError={() => setFailed(true)}
+          fadeDuration={isLocalFile ? 0 : 120}
+          onError={() => {
+            if (isLocalFile && uri && activeUri !== uri) {
+              invalidateCachedArtwork(uri);
+              setLocalUri(uri);
+            } else {
+              setFailed(true);
+            }
+          }}
         />
       ) : (
         <View style={[styles.fallback, { backgroundColor: accent + '26' }]}>
@@ -48,7 +80,7 @@ export const Artwork: React.FC<Props> = ({
       )}
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   box: {

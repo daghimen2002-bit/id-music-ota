@@ -30,7 +30,7 @@ interface Props {
 const ITEMS_PER_PAGE = 9;
 const MAX_PAGES = 3;
 
-export const SpeedDialGrid: React.FC<Props> = ({
+export const SpeedDialGrid: React.FC<Props> = React.memo(({
   tracks,
   pinnedIds,
   downloadedIds,
@@ -163,7 +163,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
       )}
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   wrap: {

@@ -1,0 +1,187 @@
+import { InteractionManager } from 'react-native';
+import { isCleanArtworkURL } from '../types';
+import { NativeStorage } from './native';
+
+const ART_CACHE_KEY = 'idmusic_art_cache_v1';
+const MAX_ART_CACHE = 120;
+const MAX_CONCURRENT = 2;
+
+export interface ArtCacheEntry {
+  fileName: string;
+  ts: number;
+}
+
+let downloadsDir = '';
+let memMap: Record<string, ArtCacheEntry> = {};
+let initialized = false;
+let cacheEnabled = false;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+const inFlightByUrl = new Map<string, string>(); // remoteUrl -> artId
+const urlByArtId = new Map<string, string>(); // artId -> remoteUrl
+const pendingQueue: string[] = [];
+const listenersByUrl = new Map<string, Set<(localUri: string) => void>>();
+
+function hashUrl(url: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < url.length; i++) {
+    const c = url.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
+}
+
+function scheduleSave() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    NativeStorage.setItem(ART_CACHE_KEY, JSON.stringify(memMap)).catch(() => {});
+  }, 800);
+}
+
+function pruneOldestIfNeeded() {
+  const keys = Object.keys(memMap);
+  if (keys.length <= MAX_ART_CACHE) return;
+  keys.sort((a, b) => (memMap[a]?.ts || 0) - (memMap[b]?.ts || 0));
+  const toDrop = keys.slice(0, keys.length - MAX_ART_CACHE);
+  for (const k of toDrop) {
+    const fn = memMap[k]?.fileName;
+    delete memMap[k];
+    if (fn) NativeStorage.deleteFile(fn).catch(() => {});
+  }
+}
+
+export function initArtworkCacheSync(dlDir: string, snapshotMap?: Record<string, ArtCacheEntry>) {
+  downloadsDir = (dlDir || '').replace(/\/+$/, '');
+  if (snapshotMap && typeof snapshotMap === 'object') {
+    memMap = { ...snapshotMap, ...memMap };
+  }
+  initialized = true;
+}
+
+export async function hydrateArtworkCacheFromStorage(dlDir: string) {
+  downloadsDir = (dlDir || '').replace(/\/+$/, '');
+  if (!initialized) {
+    try {
+      const raw = await NativeStorage.getItem(ART_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          memMap = { ...parsed, ...memMap };
+        }
+      }
+    } catch {}
+    initialized = true;
+  }
+}
+
+export function enableArtworkCachingAfterBoot() {
+  if (cacheEnabled) return;
+  cacheEnabled = true;
+  InteractionManager.runAfterInteractions(() => {
+    pumpQueue();
+  });
+}
+
+export function exportArtworkCacheSnapshot(): Record<string, ArtCacheEntry> {
+  return memMap;
+}
+
+export function getCachedArtworkUri(remoteUri?: string): string | undefined {
+  if (!remoteUri || !isCleanArtworkURL(remoteUri)) return remoteUri;
+  if (!remoteUri.startsWith('http://') && !remoteUri.startsWith('https://')) return remoteUri;
+  const hit = memMap[remoteUri];
+  if (hit?.fileName && downloadsDir) {
+    return `file://${downloadsDir}/${hit.fileName}`;
+  }
+  return remoteUri;
+}
+
+export function invalidateCachedArtwork(remoteUri?: string) {
+  if (!remoteUri) return;
+  const hit = memMap[remoteUri];
+  if (!hit) return;
+  delete memMap[remoteUri];
+  if (hit.fileName) NativeStorage.deleteFile(hit.fileName).catch(() => {});
+  scheduleSave();
+}
+
+export function subscribeArtworkCached(remoteUri: string, cb: (localUri: string) => void): () => void {
+  let set = listenersByUrl.get(remoteUri);
+  if (!set) {
+    set = new Set();
+    listenersByUrl.set(remoteUri, set);
+  }
+  set.add(cb);
+  return () => {
+    const cur = listenersByUrl.get(remoteUri);
+    if (!cur) return;
+    cur.delete(cb);
+    if (cur.size === 0) listenersByUrl.delete(remoteUri);
+  };
+}
+
+function pumpQueue() {
+  if (!cacheEnabled || !downloadsDir) return;
+  while (inFlightByUrl.size < MAX_CONCURRENT && pendingQueue.length > 0) {
+    const url = pendingQueue.shift();
+    if (!url || memMap[url] || inFlightByUrl.has(url)) continue;
+    const artId = `artcache_${hashUrl(url)}`;
+    inFlightByUrl.set(url, artId);
+    urlByArtId.set(artId, url);
+    try {
+      NativeStorage.downloadTrack(artId, url, 'jpg');
+    } catch {
+      inFlightByUrl.delete(url);
+      urlByArtId.delete(artId);
+    }
+  }
+}
+
+export function queueArtworkCache(remoteUri?: string) {
+  if (!remoteUri || !isCleanArtworkURL(remoteUri)) return;
+  if (!remoteUri.startsWith('http://') && !remoteUri.startsWith('https://')) return;
+  if (memMap[remoteUri] || inFlightByUrl.has(remoteUri)) return;
+  if (!pendingQueue.includes(remoteUri)) {
+    pendingQueue.push(remoteUri);
+  }
+  if (cacheEnabled) pumpQueue();
+}
+
+export function isArtworkCacheDownloadId(id?: string): boolean {
+  return typeof id === 'string' && id.startsWith('artcache_');
+}
+
+export function handleArtworkDownloadComplete(artId: string, localFileName?: string) {
+  const url = urlByArtId.get(artId);
+  if (url) {
+    inFlightByUrl.delete(url);
+    urlByArtId.delete(artId);
+    if (localFileName) {
+      memMap[url] = { fileName: localFileName, ts: Date.now() };
+      pruneOldestIfNeeded();
+      scheduleSave();
+      if (downloadsDir) {
+        const localUri = `file://${downloadsDir}/${localFileName}`;
+        const cbs = listenersByUrl.get(url);
+        if (cbs) {
+          cbs.forEach((fn) => fn(localUri));
+        }
+      }
+    }
+  }
+  pumpQueue();
+}
+
+export function handleArtworkDownloadError(artId: string) {
+  const url = urlByArtId.get(artId);
+  if (url) {
+    inFlightByUrl.delete(url);
+    urlByArtId.delete(artId);
+  }
+  pumpQueue();
+}

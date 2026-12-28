@@ -4,6 +4,7 @@ import {
   Alert,
   AppState,
   Clipboard,
+  InteractionManager,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -49,6 +50,16 @@ import {
 } from './src/services/youtube';
 import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, sanitizeDownloadedFilename } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
+import {
+  enableArtworkCachingAfterBoot,
+  exportArtworkCacheSnapshot,
+  handleArtworkDownloadComplete,
+  handleArtworkDownloadError,
+  hydrateArtworkCacheFromStorage,
+  initArtworkCacheSync,
+  isArtworkCacheDownloadId,
+} from './src/services/artworkCache';
+import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
   loadCloudSession,
@@ -194,6 +205,23 @@ function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | und
   });
 }
 
+const BOOT_SNAPSHOT_KEY = 'idmusic_boot_snapshot_v1';
+
+function sameIdList<T extends { id: string }>(a: T[], b: T[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.id !== b[i]?.id) return false;
+  }
+  return true;
+}
+
+const MiniProgressBar: React.FC<{ duration: number; accent: string }> = React.memo(({ duration, accent }) => {
+  const [time, setTime] = useState(() => getPlaybackTime());
+  useEffect(() => subscribePlaybackTime(setTime), []);
+  const pct = Math.min(100, (time / Math.max(duration || 1, 1)) * 100);
+  return <View style={{ height: 2, backgroundColor: accent, width: `${pct}%` }} />;
+});
+
 export default function App() {
   return (
     <ThemeProvider>
@@ -213,7 +241,6 @@ function AppInner() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isShuffle, setIsShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
@@ -672,7 +699,7 @@ function AppInner() {
       isPlayingRef.current = true;
       setAudioDebug('');
       setCurrentTrack(fresh);
-      setCurrentTime(0);
+      emitPlaybackTime(0);
       setDuration(fresh.duration || 0);
       setIsBuffering(true);
       setIsPlaying(true);
@@ -767,7 +794,7 @@ function AppInner() {
     isPlayingRef.current = true;
     setAudioDebug('');
     setCurrentTrack(fresh);
-    setCurrentTime(0);
+    emitPlaybackTime(0);
     setDuration(fresh.duration || 0);
     setIsPlaying(true);
     if (!silent) setShowNowPlaying(true);
@@ -837,10 +864,10 @@ function AppInner() {
       seekGuardUntilRef.current = Date.now() + 700;
       lastTimeValRef.current = 0;
       lastTimeEmitRef.current = Date.now();
-      setCurrentTime(0);
+      emitPlaybackTime(0);
       NativeAudio.seek(0);
     };
-    if (currentTime > 3) {
+    if (getPlaybackTime() > 3) {
       restart();
       return;
     }
@@ -857,7 +884,7 @@ function AppInner() {
     } else {
       restart();
     }
-  }, [currentTime, playTrack]);
+  }, [playTrack]);
 
   useEffect(() => {
     playTrackRef.current = playTrack;
@@ -866,15 +893,34 @@ function AppInner() {
     persistRef.current = persist;
   }, [playTrack, playNext, playPrev, persist]);
 
-  // Initial hydrate + OTA auto-check + native listeners
+  const trendingTracksRef = useRef<Track[]>(trendingTracks);
+  trendingTracksRef.current = trendingTracks;
+
+  // Initial batched local-first hydrate + deferred background refresh (zero blocking network calls on boot)
   useEffect(() => {
+    let cancelled = false;
     (async () => {
-      const [raw, dlDir] = await Promise.all([
+      const [raw, snapRaw, dlDir, pins, cachedSD, ses] = await Promise.all([
         NativeStorage.getItem(STORE_KEY),
+        NativeStorage.getItem(BOOT_SNAPSHOT_KEY),
         NativeStorage.getDownloadsPath(),
+        loadPinnedTracks(),
+        loadCachedSpeedDial(),
+        loadCloudSession(),
       ]);
+      if (cancelled) return;
+
       const cleanDlDir = (dlDir || '').replace(/\/+$/, '');
       downloadsDirRef.current = cleanDlDir;
+
+      let snap: any = null;
+      if (snapRaw) {
+        try {
+          snap = JSON.parse(snapRaw);
+        } catch {}
+      }
+      initArtworkCacheSync(cleanDlDir, snap?.artCache);
+
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
@@ -918,26 +964,71 @@ function AppInner() {
           setState(mergedInit);
         } catch {}
       }
-      setHydrated(true);
-      const sup = await NativeAudio.supportsHaptics();
-      setSupportsHaptics(sup);
-      const bytes = await NativeStorage.getStorageUsage();
-      setStorageBytes(bytes);
-      const [yk, jc] = await Promise.all([loadYouTubeAPIKey(), loadJamendoClientId()]);
-      if (yk) { setYtApiKey(yk); setYtKeyDraft(yk); }
-      if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
-      const info = await NativeOTA.getInfo();
-      setOtaInfo(info);
-      const upd = await NativeOTA.checkForUpdate(`https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`);
-      if (upd?.available) setOtaUpdate(upd);
-      const ses = await loadCloudSession();
-      if (ses) {
-        setCloudSession(ses);
-        const fresh = (await refreshSession(ses)) || ses;
-        if (fresh !== ses) setCloudSession(fresh);
-        await reconcileAndSyncCloud(fresh, true);
+
+      const initPins = pins.length > 0 ? pins : Array.isArray(snap?.pins) ? snap.pins : [];
+      if (initPins.length > 0) {
+        setPinnedTracks(initPins);
+        pinnedTracksRef.current = initPins;
       }
+      const initSD = cachedSD.length > 0 ? cachedSD : Array.isArray(snap?.speedDial) ? snap.speedDial : [];
+      if (initSD.length > 0) setSpeedDialTracks(initSD);
+
+      if (Array.isArray(snap?.trendingTracks) && snap.trendingTracks.length > 0) {
+        setTrendingTracks(snap.trendingTracks);
+      }
+      if (Array.isArray(snap?.trendingPlaylists) && snap.trendingPlaylists.length > 0) {
+        setTrendingPlaylists(snap.trendingPlaylists);
+      }
+      if (Array.isArray(snap?.focusTracks) && snap.focusTracks.length > 0) {
+        setFocusTracks(snap.focusTracks);
+      }
+      if (ses) setCloudSession(ses);
+      setHydrated(true);
+
+      // Move all network calls & non-critical scans strictly after cached UI renders
+      InteractionManager.runAfterInteractions(() => {
+        if (cancelled) return;
+        (async () => {
+          await hydrateArtworkCacheFromStorage(cleanDlDir);
+          enableArtworkCachingAfterBoot();
+
+          const [sup, bytes, yk, jc, info] = await Promise.all([
+            NativeAudio.supportsHaptics(),
+            NativeStorage.getStorageUsage(),
+            loadYouTubeAPIKey(),
+            loadJamendoClientId(),
+            NativeOTA.getInfo(),
+          ]);
+          if (cancelled) return;
+          setSupportsHaptics(sup);
+          setStorageBytes(bytes);
+          if (yk) { setYtApiKey(yk); setYtKeyDraft(yk); }
+          if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
+          setOtaInfo(info);
+
+          // Silent background OTA check
+          NativeOTA.checkForUpdate(
+            `https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`,
+          )
+            .then((upd) => {
+              if (!cancelled && upd?.available) setOtaUpdate(upd);
+            })
+            .catch(() => {});
+
+          // Silent background Cloud sync
+          if (ses) {
+            try {
+              const fresh = (await refreshSession(ses)) || ses;
+              if (!cancelled && fresh !== ses) setCloudSession(fresh);
+              await reconcileAndSyncCloud(fresh, true);
+            } catch {}
+          }
+        })();
+      });
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [reconcileAndSyncCloud]);
 
   const completeGoogleCodeLogin = useCallback(
@@ -1018,23 +1109,32 @@ function AppInner() {
     NativeAudio.setHaptics(state.hapticsEnabled, INTENSITY_VAL[state.hapticsIntensity]);
   }, [hydrated, state.hapticsEnabled, state.hapticsIntensity]);
 
-  // Load Home & Browse feeds
+  // Load Home & Browse feeds (stale-while-revalidate: never clear cached UI or flash spinners)
   const loadHome = useCallback(async () => {
-    setLoadingHome(true);
-    const [tr, pls, foc, arch] = await Promise.all([
-      fetchTrendingTracks(20),
-      fetchTrendingPlaylists(10),
-      searchAudius('lofi study', 12),
-      fetchArchiveAlbums(undefined, 8),
-    ]);
-    setTrendingTracks(tr);
-    setTrendingPlaylists(pls);
-    setFocusTracks(foc);
-    setArchiveAlbums(arch);
-    setLoadingHome(false);
+    if (trendingTracksRef.current.length === 0) setLoadingHome(true);
+    try {
+      const [tr, pls, foc, arch] = await Promise.all([
+        fetchTrendingTracks(20).catch(() => [] as Track[]),
+        fetchTrendingPlaylists(10).catch(() => [] as Playlist[]),
+        searchAudius('lofi study', 12).catch(() => [] as Track[]),
+        fetchArchiveAlbums(undefined, 8).catch(() => [] as Playlist[]),
+      ]);
+      if (tr.length > 0) setTrendingTracks((prev) => (sameIdList(prev, tr) ? prev : tr));
+      if (pls.length > 0) setTrendingPlaylists((prev) => (sameIdList(prev, pls) ? prev : pls));
+      if (foc.length > 0) setFocusTracks((prev) => (sameIdList(prev, foc) ? prev : foc));
+      if (arch.length > 0) setArchiveAlbums((prev) => (sameIdList(prev, arch) ? prev : arch));
+    } finally {
+      setLoadingHome(false);
+    }
   }, []);
 
-  useEffect(() => { loadHome(); }, [loadHome]);
+  useEffect(() => {
+    if (!hydrated) return;
+    const task = InteractionManager.runAfterInteractions(() => {
+      loadHome();
+    });
+    return () => task.cancel();
+  }, [hydrated, loadHome]);
 
   // Native Audio & Download event subscriptions
   useEffect(() => {
@@ -1125,7 +1225,7 @@ function AppInner() {
             if (jumped || now - lastTimeEmitRef.current >= minGap) {
               lastTimeEmitRef.current = now;
               lastTimeValRef.current = ev.currentTime;
-              setCurrentTime(ev.currentTime);
+              emitPlaybackTime(ev.currentTime);
             }
           }
         }),
@@ -1164,6 +1264,7 @@ function AppInner() {
         DownloadEvents.addListener('onDownloadProgress', (ev: any) => {
           const pct = Number(ev.progress || 0);
           const id = String(ev.id || '');
+          if (isArtworkCacheDownloadId(id)) return;
           const now = Date.now();
           const prevMeta = dlEmitRef.current[id];
           const intPct = Math.round(pct * 100);
@@ -1193,6 +1294,10 @@ function AppInner() {
           }
         }),
         DownloadEvents.addListener('onDownloadComplete', async (ev: any) => {
+          if (isArtworkCacheDownloadId(ev?.id)) {
+            handleArtworkDownloadComplete(String(ev.id), ev?.localFileName);
+            return;
+          }
           delete dlSpeedRef.current[ev.id];
           delete dlEmitRef.current[ev.id];
           setDlProgress((prev) => {
@@ -1223,6 +1328,10 @@ function AppInner() {
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
         DownloadEvents.addListener('onDownloadError', (ev: any) => {
+          if (isArtworkCacheDownloadId(ev?.id)) {
+            handleArtworkDownloadError(String(ev.id));
+            return;
+          }
           const srcInfo = pendingDlSourceRef.current[ev.id];
           delete pendingDlSourceRef.current[ev.id];
           delete dlSpeedRef.current[ev.id];
@@ -1910,27 +2019,43 @@ function AppInner() {
         trendingTracks,
         fetchRemote,
       });
-      setSpeedDialTracks(list);
+      if (list.length > 0) {
+        setSpeedDialTracks((prev) => (sameIdList(prev, list) ? prev : list));
+      }
     } finally {
       setSpeedDialRefreshing(false);
     }
   }, [trendingTracks]);
 
-  // Instant Speed Dial startup load from cache + pinned tracks
-  useEffect(() => {
-    (async () => {
-      const [pins, cached] = await Promise.all([loadPinnedTracks(), loadCachedSpeedDial()]);
-      setPinnedTracks(pins);
-      pinnedTracksRef.current = pins;
-      if (cached.length > 0) setSpeedDialTracks(cached);
-    })();
-  }, []);
+  const onPlaySpeedDialTrack = useCallback((t: Track, list: Track[]) => {
+    playTrack(t, list);
+  }, [playTrack]);
 
-  // Silent background refresh once library/trending hydrate
+  // Silent background refresh strictly after interactions settle
   useEffect(() => {
     if (!hydrated) return;
-    refreshSpeedDial(true);
+    const task = InteractionManager.runAfterInteractions(() => {
+      refreshSpeedDial(true);
+    });
+    return () => task.cancel();
   }, [hydrated, trendingTracks.length, state.recentlyPlayed.length, state.favorites.length, state.offlineTracks.length, refreshSpeedDial]);
+
+  // Debounced background boot snapshot persistence (~900ms)
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = setTimeout(() => {
+      const snap = {
+        speedDial: speedDialTracks.slice(0, 18),
+        pins: pinnedTracks,
+        trendingTracks: trendingTracks.slice(0, 12),
+        trendingPlaylists: trendingPlaylists.slice(0, 8),
+        focusTracks: focusTracks.slice(0, 10),
+        artCache: exportArtworkCacheSnapshot(),
+      };
+      NativeStorage.setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snap)).catch(() => {});
+    }, 900);
+    return () => clearTimeout(t);
+  }, [hydrated, speedDialTracks, pinnedTracks, trendingTracks, trendingPlaylists, focusTracks]);
 
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const handlePullToRefresh = useCallback(async () => {
@@ -2296,7 +2421,7 @@ function AppInner() {
 
       {/* Main Content (extends edge-to-edge to bottom: 0 behind floating bars) */}
       <View style={{ flex: 1 }}>
-        {tab === 'home' && (
+        <View style={{ flex: 1, display: tab === 'home' ? 'flex' : 'none' }}>
           <ScrollView
             ref={homeScrollRef}
             refreshControl={
@@ -2315,7 +2440,7 @@ function AppInner() {
               isTrackDownloaded={isTrackDownloaded}
               accent={theme.accent}
               isRTL={isRTL}
-              onPlayTrack={(t, list) => playTrack(t, list)}
+              onPlayTrack={onPlaySpeedDialTrack}
               onTogglePin={handleTogglePinTrack}
               onOpenMenu={openTrackMenu}
             />
@@ -2409,9 +2534,9 @@ function AppInner() {
               </View>
             )}
           </ScrollView>
-        )}
+        </View>
 
-        {tab === 'browse' && (
+        <View style={{ flex: 1, display: tab === 'browse' ? 'flex' : 'none' }}>
           <ScrollView
             ref={browseScrollRef}
             refreshControl={
@@ -2501,9 +2626,9 @@ function AppInner() {
               </View>
             )}
           </ScrollView>
-        )}
+        </View>
 
-        {tab === 'library' && (
+        <View style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
           <ScrollView
             ref={libraryScrollRef}
             contentContainerStyle={{
@@ -2773,9 +2898,9 @@ function AppInner() {
             {librarySection === 'favorites' && renderTrackList(state.favorites)}
             {librarySection === 'songs' && renderTrackList(allLibraryTracks)}
           </ScrollView>
-        )}
+        </View>
 
-        {tab === 'search' && (
+        <View style={{ flex: 1, display: tab === 'search' ? 'flex' : 'none' }}>
           <SafeAreaView style={{ flex: 1, paddingTop: Platform.OS === 'ios' ? 4 : 12 }}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
               {/* YouTube Music–style Search Pill Bar */}
@@ -3068,7 +3193,7 @@ function AppInner() {
               </ScrollView>
             </KeyboardAvoidingView>
           </SafeAreaView>
-        )}
+        </View>
       </View>
 
       {/* True Floating Bottom Overlay (transparent, content scrolls edge-to-edge behind pills) */}
@@ -3101,7 +3226,7 @@ function AppInner() {
               <NextIcon size={18} color={colors.text} />
             </TouchableOpacity>
             <View style={styles.miniProgressTrack}>
-              <View style={{ height: 2, backgroundColor: theme.accent, width: `${Math.min(100, (currentTime / Math.max(duration || 1, 1)) * 100)}%` }} />
+              <MiniProgressBar duration={duration} accent={theme.accent} />
             </View>
           </TouchableOpacity>
         )}
@@ -3168,7 +3293,6 @@ function AppInner() {
         currentIndex={currentIndex}
         isPlaying={isPlaying}
         isBuffering={isBuffering}
-        currentTime={currentTime}
         duration={duration}
         isShuffle={isShuffle}
         repeatMode={repeatMode}
@@ -3216,7 +3340,7 @@ function AppInner() {
           seekGuardUntilRef.current = now + 700;
           lastTimeValRef.current = target;
           lastTimeEmitRef.current = now;
-          setCurrentTime(target);
+          emitPlaybackTime(target);
           NativeAudio.seek(target);
         }}
         onToggleShuffle={() => setIsShuffle((v) => !v)}
