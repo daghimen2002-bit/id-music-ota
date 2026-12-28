@@ -138,8 +138,9 @@ async function searchYouTubeInnerTube(
             vr.lengthText?.runs?.[0]?.text ||
             '';
           const thumbs = Array.isArray(vr.thumbnail?.thumbnails) ? vr.thumbnail.thumbnails : [];
-          const bestThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : '';
-          const art = bestThumb ? String(bestThumb) : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+          const rawThumb = thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '').trim() : '';
+          const bestThumb = rawThumb.startsWith('//') ? `https:${rawThumb}` : rawThumb;
+          const art = bestThumb || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
 
           tracks.push({
             id: `yt-${vid}`,
