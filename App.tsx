@@ -53,6 +53,7 @@ import {
   loadCloudSession,
   pullLibraryFromCloud,
   pushLibraryToCloud,
+  refreshSession,
   saveCloudSession,
   SYNC_BASE_URL,
   type CloudSession,
@@ -246,6 +247,9 @@ function AppInner() {
   const [pairingCode, setPairingCode] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudMsg, setCloudMsg] = useState<string | null>(null);
+  const [awaitingGoogleAuth, setAwaitingGoogleAuth] = useState(false);
+  const lastTriedCodeRef = useRef('');
+  const cloudAuthBusyRef = useRef(false);
   const syncTimerRef = useRef<any>(null);
 
   const { width: winW } = useWindowDimensions();
@@ -736,10 +740,73 @@ function AppInner() {
       const ses = await loadCloudSession();
       if (ses) {
         setCloudSession(ses);
-        await reconcileAndSyncCloud(ses, true);
+        const fresh = (await refreshSession(ses)) || ses;
+        if (fresh !== ses) setCloudSession(fresh);
+        await reconcileAndSyncCloud(fresh, true);
       }
     })();
   }, [reconcileAndSyncCloud]);
+
+  const completeGoogleCodeLogin = useCallback(
+    async (rawCode: string) => {
+      const clean = rawCode.replace(/\D/g, '');
+      if (clean.length !== 6 || cloudAuthBusyRef.current) return;
+      cloudAuthBusyRef.current = true;
+      setCloudBusy(true);
+      setCloudMsg(null);
+      try {
+        const ses = await exchangePairingCode(clean);
+        setCloudSession(ses);
+        setPairingCode('');
+        setAwaitingGoogleAuth(false);
+        const synced = await reconcileAndSyncCloud(ses, true);
+        setCloudMsg(
+          synced && synced.queuedCount > 0
+            ? isRTL
+              ? `تم ربط حساب Google — جاري تنزيل ${synced.queuedCount} أغنية محلياً ✓`
+              : `Signed in — downloading ${synced.queuedCount} track(s) locally ✓`
+            : isRTL
+            ? 'تم تسجيل الدخول بحساب Google ✓'
+            : 'Signed in with Google ✓',
+        );
+      } catch (e: any) {
+        setCloudMsg(e?.message || (isRTL ? 'الرمز غير صالح أو منتهي الصلاحية' : 'Invalid or expired code'));
+      } finally {
+        cloudAuthBusyRef.current = false;
+        setCloudBusy(false);
+      }
+    },
+    [isRTL, reconcileAndSyncCloud],
+  );
+
+  // Auto-detect 6-digit verification code from clipboard when returning from Google Sign-In
+  useEffect(() => {
+    if (!awaitingGoogleAuth || cloudSession) return;
+    let cancelled = false;
+    const tryClipboard = async () => {
+      if (cancelled || cloudAuthBusyRef.current) return;
+      try {
+        const clip = await Clipboard.getString();
+        const m = clip ? /^\s*(\d{6})\s*$/.exec(clip) || /\b(\d{6})\b/.exec(clip) : null;
+        const code = m?.[1];
+        if (code && code !== lastTriedCodeRef.current) {
+          lastTriedCodeRef.current = code;
+          setPairingCode(code);
+          await completeGoogleCodeLogin(code);
+        }
+      } catch {}
+    };
+    tryClipboard();
+    const timer = setInterval(tryClipboard, 1200);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') tryClipboard();
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [awaitingGoogleAuth, cloudSession, completeGoogleCodeLogin]);
 
   // Auto-pull & download newly added tracks from other devices when app comes to foreground
   useEffect(() => {
@@ -2823,59 +2890,77 @@ function AppInner() {
                 </>
               ) : (
                 <>
-                  <Text style={{ color: colors.textSecondary, fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
-                    {isRTL
-                      ? 'سجّل دخولك بحساب Google لمزامنة التنزيلات والمجلدات والمفضلة والقوائم تلقائياً بين الآيفون والآيباد.'
-                      : 'Sign in with Google to automatically sync downloads, folders, favorites, and playlists across iPhone & iPad.'}
-                  </Text>
                   <TouchableOpacity
-                    onPress={() => NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`)}
-                    style={[styles.playAllBtn, { backgroundColor: isDark ? '#FFFFFF' : '#111111', width: '100%', marginTop: 8 }]}>
+                    disabled={cloudBusy}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      setCloudMsg(null);
+                      lastTriedCodeRef.current = '';
+                      setAwaitingGoogleAuth(true);
+                      NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`);
+                    }}
+                    style={[
+                      styles.playAllBtn,
+                      {
+                        backgroundColor: isDark ? '#FFFFFF' : '#111111',
+                        width: '100%',
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        justifyContent: 'center',
+                        gap: 10,
+                      },
+                    ]}>
+                    {cloudBusy ? (
+                      <ActivityIndicator size="small" color={isDark ? '#111111' : '#FFFFFF'} />
+                    ) : (
+                      <Text style={{ color: '#4285F4', fontWeight: '900', fontSize: 16 }}>G</Text>
+                    )}
                     <Text style={{ color: isDark ? '#111111' : '#FFFFFF', fontWeight: '800', fontSize: 15 }}>
-                      {isRTL ? 'تسجيل الدخول بحساب Google' : 'Sign in with Google'}
+                      {cloudBusy
+                        ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
+                        : isRTL ? 'متابعة بحساب Google' : 'Continue with Google'}
                     </Text>
                   </TouchableOpacity>
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginTop: 8 }}>
-                    <TextInput
-                      value={pairingCode}
-                      onChangeText={setPairingCode}
-                      placeholder={isRTL ? 'رمز الربط (6 أرقام)' : '6-digit pairing code'}
-                      placeholderTextColor={colors.placeholder}
-                      keyboardType="number-pad"
-                      maxLength={6}
-                      style={[styles.input, { flex: 1, backgroundColor: colors.inputBg, color: colors.text, textAlign: 'center', letterSpacing: 4, fontWeight: '700' }]}
-                    />
-                    <TouchableOpacity
-                      disabled={cloudBusy || pairingCode.replace(/\D/g, '').length !== 6}
-                      onPress={async () => {
-                        setCloudBusy(true);
-                        setCloudMsg(null);
-                        try {
-                          const ses = await exchangePairingCode(pairingCode);
-                          setCloudSession(ses);
-                          setPairingCode('');
-                          const synced = await reconcileAndSyncCloud(ses, true);
-                          setCloudMsg(
-                            synced && synced.queuedCount > 0
-                              ? isRTL
-                                ? `تم الربط — جاري تنزيل ${synced.queuedCount} أغنية محلياً تلقائياً ✓`
-                                : `Linked — auto-downloading ${synced.queuedCount} track(s) locally ✓`
-                              : isRTL
-                              ? 'تم ربط حساب Google ومزامنة مكتبتك ✓'
-                              : 'Google account linked & synced ✓',
-                          );
-                        } catch (e: any) {
-                          setCloudMsg(e?.message || 'Error');
-                        }
-                        setCloudBusy(false);
-                      }}
-                      style={[styles.addBtn, { backgroundColor: theme.accent }]}>
-                      <Text style={{ color: '#FFF', fontWeight: '700' }}>{cloudBusy ? '...' : (isRTL ? 'ربط' : 'Link')}</Text>
-                    </TouchableOpacity>
-                  </View>
+
+                  {awaitingGoogleAuth && !cloudBusy && (
+                    <View style={{ marginTop: 10, gap: 8 }}>
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                        <ActivityIndicator size="small" color={theme.accent} />
+                        <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                          {isRTL ? 'انسخ الرمز للاتصال تلقائياً أو أدخله هنا' : 'Copy the code to connect automatically or enter it below'}
+                        </Text>
+                      </View>
+                      <TextInput
+                        value={pairingCode}
+                        onChangeText={(txt) => {
+                          const digits = txt.replace(/\D/g, '').slice(0, 6);
+                          setPairingCode(digits);
+                          if (digits.length === 6) {
+                            lastTriedCodeRef.current = digits;
+                            completeGoogleCodeLogin(digits);
+                          }
+                        }}
+                        placeholder="• • • • • •"
+                        placeholderTextColor={colors.placeholder}
+                        keyboardType="number-pad"
+                        textContentType="oneTimeCode"
+                        maxLength={6}
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: colors.inputBg,
+                            color: colors.text,
+                            textAlign: 'center',
+                            letterSpacing: 6,
+                            fontSize: 17,
+                            fontWeight: '800',
+                          },
+                        ]}
+                      />
+                    </View>
+                  )}
                 </>
               )}
-              {cloudMsg && <Text style={{ color: isDark ? '#4ADE80' : '#16A34A', fontSize: 12.5, marginTop: 6, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
+              {cloudMsg && <Text style={{ color: isDark ? '#4ADE80' : '#16A34A', fontSize: 12.5, marginTop: 8, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
             </View>
 
             {/* Theme: المظهر والألوان (Light Mode / Dark Mode + Custom Accent Colors) */}

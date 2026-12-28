@@ -53,7 +53,7 @@ export async function exchangePairingCode(code: string): Promise<CloudSession> {
   return session;
 }
 
-async function refreshSession(session: CloudSession): Promise<CloudSession | null> {
+export async function refreshSession(session: CloudSession): Promise<CloudSession | null> {
   if (!session.refreshToken) return null;
   try {
     const res = await fetch(`${SYNC_BASE_URL}/api/refresh`, {
