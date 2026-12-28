@@ -23,7 +23,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -354,6 +354,8 @@ function AppInner() {
   );
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
+  const [filesSelectMode, setFilesSelectMode] = useState(false);
+  const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
   const [editTrack, setEditTrack] = useState<Track | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1919,6 +1921,188 @@ function AppInner() {
     );
   }, [resolveTrack]);
 
+  useEffect(() => {
+    if (tab !== 'library' || librarySection !== 'fetcher') {
+      if (filesSelectMode) {
+        setFilesSelectMode(false);
+        setSelectedFileIds([]);
+      }
+    }
+  }, [tab, librarySection, filesSelectMode]);
+
+  useEffect(() => {
+    if (!filesSelectMode) return;
+    const validIds = new Set(state.offlineTracks.map((x) => x.id));
+    setSelectedFileIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [state.offlineTracks, filesSelectMode]);
+
+  const handleToggleSelectFile = useCallback((trackId: string) => {
+    setSelectedFileIds((prev) =>
+      prev.includes(trackId) ? prev.filter((id) => id !== trackId) : [...prev, trackId],
+    );
+  }, []);
+
+  const handleSelectAllVisibleFiles = useCallback((visibleIds: string[]) => {
+    setSelectedFileIds((prev) => {
+      const prevSet = new Set(prev);
+      const allSelected = visibleIds.length > 0 && visibleIds.every((id) => prevSet.has(id));
+      if (allSelected) {
+        const visSet = new Set(visibleIds);
+        return prev.filter((id) => !visSet.has(id));
+      }
+      const merged = new Set(prev);
+      visibleIds.forEach((id) => merged.add(id));
+      return Array.from(merged);
+    });
+  }, []);
+
+  const handleCancelFilesSelectMode = useCallback(() => {
+    setFilesSelectMode(false);
+    setSelectedFileIds([]);
+  }, []);
+
+  const handleBatchShareFiles = useCallback(async () => {
+    const ar = stateRef.current.language === 'ar';
+    const idSet = new Set(selectedFileIds);
+    const targets = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+    if (targets.length === 0) return;
+
+    let cleanDir = downloadsDirRef.current;
+    if (!cleanDir) {
+      const fetched = await NativeStorage.getDownloadsPath();
+      cleanDir = (fetched || '').replace(/\/+$/, '');
+      if (cleanDir) downloadsDirRef.current = cleanDir;
+    }
+
+    const fileEntries: Array<{ url: string; title: string }> = [];
+    for (const tr of targets) {
+      let rawLocalPath = tr.localPath || '';
+      if (tr.localFileName && cleanDir) {
+        rawLocalPath = `${cleanDir}/${tr.localFileName}`;
+      }
+      if (!rawLocalPath) continue;
+      const stripped = rawLocalPath.replace(/^file:\/\//i, '');
+      const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
+      fileEntries.push({
+        url: `file://${encodeURI(normalized)}`,
+        title: cleanTrackTitle(tr.title),
+      });
+    }
+
+    if (fileEntries.length === 0) {
+      Alert.alert(
+        'iD Music',
+        ar
+          ? 'لم يتم العثور على ملفات صوتية محلية صالحة للمشاركة.'
+          : 'No valid local audio files found to share.',
+      );
+      return;
+    }
+
+    for (let i = 0; i < fileEntries.length; i++) {
+      if (fileEntries.length > 1) {
+        showToast(
+          ar
+            ? `مشاركة الملف ${i + 1} من ${fileEntries.length}...`
+            : `Sharing file ${i + 1} of ${fileEntries.length}...`,
+        );
+      }
+      try {
+        await Share.share({ url: fileEntries[i].url, title: fileEntries[i].title });
+      } catch {}
+    }
+  }, [selectedFileIds, showToast]);
+
+  const handleBatchFavoriteFiles = useCallback(() => {
+    const ar = stateRef.current.language === 'ar';
+    const idSet = new Set(selectedFileIds);
+    const targets = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+    if (targets.length === 0) return;
+
+    const favIds = new Set(stateRef.current.favorites.map((x) => x.id));
+    const allFaved = targets.every((t) => favIds.has(t.id));
+
+    if (allFaved) {
+      persist((prev) => ({
+        ...prev,
+        favorites: prev.favorites.filter((x) => !idSet.has(x.id)),
+      }));
+      showToast(
+        ar
+          ? `تمت إزالة ${targets.length} من المفضلة`
+          : `Removed ${targets.length} from Favorites`,
+      );
+    } else {
+      persist((prev) => {
+        const existing = new Set(prev.favorites.map((x) => x.id));
+        const toAdd = targets.filter((t) => !existing.has(t.id));
+        return { ...prev, favorites: [...toAdd, ...prev.favorites] };
+      });
+      showToast(
+        ar
+          ? `تمت إضافة ${targets.length} إلى المفضلة`
+          : `Added ${targets.length} to Favorites`,
+      );
+    }
+  }, [selectedFileIds, persist, showToast]);
+
+  const handleBatchDeleteFiles = useCallback(() => {
+    const ar = stateRef.current.language === 'ar';
+    const idSet = new Set(selectedFileIds);
+    const targets = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+    if (targets.length === 0) return;
+
+    const count = targets.length;
+    Alert.alert(
+      ar ? `حذف ${count} ${count === 1 ? 'أغنية' : 'أغاني'}؟` : `Delete ${count} ${count === 1 ? 'song' : 'songs'}?`,
+      ar
+        ? 'سيتم حذف الملفات الصوتية المحددة نهائياً من التخزين على هذا الجهاز.'
+        : 'The selected audio files will be permanently deleted from offline storage on this device.',
+      [
+        { text: ar ? 'إلغاء' : 'Cancel', style: 'cancel' },
+        {
+          text: ar ? 'حذف' : 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            for (const tr of targets) {
+              if (tr.localFileName) {
+                try {
+                  await NativeStorage.deleteFile(tr.localFileName);
+                } catch {}
+              }
+            }
+            const cur = currentTrackRef.current;
+            if (cur && idSet.has(cur.id)) {
+              NativeAudio.pause();
+              isPlayingRef.current = false;
+              currentTrackRef.current = null;
+              setIsPlaying(false);
+              setCurrentTrack(null);
+              setShowNowPlaying(false);
+              emitPlaybackTime(0);
+              setDuration(0);
+            }
+            persist((prev) => ({
+              ...prev,
+              offlineTracks: prev.offlineTracks.filter((x) => !idSet.has(x.id)),
+            }));
+            setStorageBytes(await NativeStorage.getStorageUsage());
+            setFilesSelectMode(false);
+            setSelectedFileIds([]);
+            showToast(
+              ar
+                ? `تم حذف ${count} ${count === 1 ? 'أغنية' : 'أغاني'}`
+                : `Deleted ${count} ${count === 1 ? 'song' : 'songs'}`,
+            );
+          },
+        },
+      ],
+    );
+  }, [selectedFileIds, persist, showToast]);
+
   const handleAddToQueue = useCallback((tr: Track) => {
     const resolved = resolveTrack(tr);
     const cur = currentTrackRef.current;
@@ -2222,13 +2406,14 @@ function AppInner() {
             )}
           </View>
 
-          {/* Row 2: Copy Link (online) or Delete (downloaded) + Play Original (when YouTube source exists) + Edit */}
+          {/* Row 2: Copy Link (online) or Delete (downloaded) + Select (in My Files) + Play Original + Edit */}
           {(() => {
             const origYTId =
               resolved.youtubeVideoId ||
               (resolved.externalURL && resolved.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
               '';
             const showPlayOriginal = Boolean(downloaded && origYTId);
+            const showSelectTile = Boolean(downloaded && tab === 'library' && librarySection === 'fetcher');
             return (
               <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 12 }}>
                 {downloaded
@@ -2246,6 +2431,17 @@ function AppInner() {
                       <CopyLinkIcon size={20} color={ink} />,
                       handleCopyLinkTilePress,
                     )}
+                {showSelectTile &&
+                  renderTile(
+                    'select',
+                    isRTL ? 'تحديد' : 'Select',
+                    <SelectCheckIcon size={19} color="#22C55E" />,
+                    () => {
+                      setContextMenuTrack(null);
+                      setFilesSelectMode(true);
+                      setSelectedFileIds([resolved.id]);
+                    },
+                  )}
                 {showPlayOriginal &&
                   renderTile(
                     'play_original',
@@ -2850,6 +3046,11 @@ function AppInner() {
                 }}
                 onPlayTrack={(t, list) => playTrack(t, list)}
                 onLongPressTrack={openTrackMenu}
+                selectMode={filesSelectMode}
+                selectedIds={selectedFileIds}
+                onToggleSelectTrack={handleToggleSelectFile}
+                onSelectAllVisible={handleSelectAllVisibleFiles}
+                onCancelSelectMode={handleCancelFilesSelectMode}
                 onRenameTrack={(id, newTitle) => {
                   persist((prev) => ({
                     ...prev,
@@ -3212,6 +3413,71 @@ function AppInner() {
 
       {/* True Floating Bottom Overlay (transparent, content scrolls edge-to-edge behind pills) */}
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { justifyContent: 'flex-end', backgroundColor: 'transparent', zIndex: 30 }]}>
+        {/* Floating Batch Action Bar for My Files Multi-Select (stacks above Mini-Player & Tab Bar) */}
+        {tab === 'library' && librarySection === 'fetcher' && filesSelectMode && (() => {
+          const disabled = selectedFileIds.length === 0;
+          const delColor = isDark ? '#EF4444' : '#DC2626';
+          return (
+            <View
+              style={[
+                isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
+                {
+                  marginHorizontal: 14,
+                  marginBottom: 8,
+                  borderRadius: 20,
+                  backgroundColor: colors.miniBg,
+                  borderWidth: 1,
+                  borderColor: colors.miniBorder,
+                  borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
+                  paddingVertical: 10,
+                  paddingHorizontal: 12,
+                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-around',
+                  gap: 8,
+                  shadowColor: '#000',
+                  shadowOpacity: isDark ? 0.45 : 0.14,
+                  shadowRadius: 14,
+                  shadowOffset: { width: 0, height: 6 },
+                },
+              ]}>
+              <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]} />
+              <TouchableOpacity
+                disabled={disabled}
+                onPress={handleBatchShareFiles}
+                activeOpacity={0.75}
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                <ShareTrayIcon size={18} color={colors.text} />
+                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
+                  {isRTL ? 'مشاركة' : 'Share'}
+                </Text>
+              </TouchableOpacity>
+              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
+              <TouchableOpacity
+                disabled={disabled}
+                onPress={handleBatchFavoriteFiles}
+                activeOpacity={0.75}
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                <HeartVectorIcon size={18} color="#EF4444" filled bgColor={colors.miniBg} />
+                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
+                  {isRTL ? 'المفضلة' : 'Favorite'}
+                </Text>
+              </TouchableOpacity>
+              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
+              <TouchableOpacity
+                disabled={disabled}
+                onPress={handleBatchDeleteFiles}
+                activeOpacity={0.75}
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                <TrashIcon size={18} color={delColor} />
+                <Text numberOfLines={1} style={{ color: delColor, fontSize: 13.5, fontWeight: '700' }}>
+                  {isRTL ? 'حذف' : 'Delete'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })()}
+
         {/* Floating Mini-Player Pill */}
         {currentTrack && !activeYTTrack && (
           <TouchableOpacity

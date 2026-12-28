@@ -1154,3 +1154,32 @@ export const SeekForward10Icon: React.FC<IconProps> = ({ size = 26, color = '#FF
   );
 };
 
+/** Crisp pure-View Multi-Select / Check-Circle icon */
+export const SelectCheckIcon: React.FC<IconProps> = ({ size = 20, color = '#FFFFFF' }) => {
+  const stroke = Math.max(1.7, size * 0.095);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size * 0.28,
+        borderWidth: stroke,
+        borderColor: color,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}>
+      <View
+        style={{
+          width: size * 0.44,
+          height: size * 0.24,
+          borderLeftWidth: stroke,
+          borderBottomWidth: stroke,
+          borderColor: color,
+          transform: [{ rotate: '-45deg' }, { translateY: -size * 0.04 }],
+        }}
+      />
+    </View>
+  );
+};
+
+

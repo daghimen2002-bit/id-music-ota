@@ -64,6 +64,11 @@ interface Props {
   onCancelDownload: (id: string) => void;
   onPlayTrack: (track: Track, list: Track[]) => void;
   onLongPressTrack?: (track: Track) => void;
+  selectMode?: boolean;
+  selectedIds?: string[];
+  onToggleSelectTrack?: (trackId: string) => void;
+  onSelectAllVisible?: (visibleIds: string[]) => void;
+  onCancelSelectMode?: () => void;
   onRenameTrack: (id: string, newTitle: string) => void;
   onDeleteTrack: (track: Track) => void;
   onImportFiles: () => void;
@@ -453,6 +458,11 @@ export const MediaFetcherSection: React.FC<Props> = ({
   onCancelDownload,
   onPlayTrack,
   onLongPressTrack,
+  selectMode = false,
+  selectedIds = [],
+  onToggleSelectTrack,
+  onSelectAllVisible,
+  onCancelSelectMode,
   onRenameTrack,
   onDeleteTrack,
   onImportFiles,
@@ -1114,6 +1124,50 @@ export const MediaFetcherSection: React.FC<Props> = ({
           </View>
         )}
 
+        {selectMode && (
+          <View
+            style={{
+              flexDirection: isRTL ? 'row-reverse' : 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingVertical: 8,
+              paddingHorizontal: 10,
+              borderRadius: 12,
+              backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
+              borderWidth: 1,
+              borderColor: 'rgba(34,197,94,0.35)',
+              gap: 8,
+            }}>
+            <Text style={{ color: '#22C55E', fontSize: 13.5, fontWeight: '800' }}>
+              {isRTL ? `${selectedIds.length} محدد` : `${selectedIds.length} selected`}
+            </Text>
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+              {filteredTracks.length > 0 && (() => {
+                const selectedSet = new Set(selectedIds);
+                const allVisibleSelected = filteredTracks.every((t) => selectedSet.has(t.id));
+                return (
+                  <TouchableOpacity
+                    onPress={() => onSelectAllVisible?.(filteredTracks.map((t) => t.id))}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                    <Text style={{ color: accent, fontSize: 13, fontWeight: '700' }}>
+                      {allVisibleSelected
+                        ? isRTL ? 'إلغاء تحديد الكل' : 'Deselect All'
+                        : isRTL ? 'تحديد الكل' : 'Select All'}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })()}
+              <TouchableOpacity
+                onPress={() => onCancelSelectMode?.()}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
+                  {isRTL ? 'إلغاء' : 'Cancel'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
         {filteredTracks.length === 0 ? (
           <Text style={[styles.emptyTxt, { textAlign: isRTL ? 'right' : 'left' }]}>
             {offlineTracks.length === 0
@@ -1125,34 +1179,65 @@ export const MediaFetcherSection: React.FC<Props> = ({
               : 'No files match this folder or filter.'}
           </Text>
         ) : (
-          filteredTracks.map((t) => (
-            <View key={t.id} style={[styles.fileRow, { borderTopColor: borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={() => onPlayTrack(t, filteredTracks)}
-                onLongPress={() => onLongPressTrack?.(t)}
-                delayLongPress={320}
-                style={[styles.fileMain, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <Artwork uri={t.artworkURL} size={46} radius={10} accent={accent} iconSize={18} />
-                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                  <Text numberOfLines={1} style={[styles.fileTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
-                    {cleanTrackTitle(t.title)}
-                  </Text>
-                  <Text numberOfLines={1} style={styles.fileSub}>
-                    {t.artist}
-                    {t.duration > 0 ? ` · ${fmtTime(t.duration)}` : ''}
-                    {t.folderId && folderNameMap[t.folderId] ? ` · ${folderNameMap[t.folderId]}` : ''}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-              {folders.length > 0 && (
-                <TouchableOpacity onPress={() => setMoveTarget(t)} style={[styles.smallAction, { borderColor }]}>
-                  <Text style={{ color: '#E5E5EA', fontSize: 12.5, fontWeight: '700' }}>▤</Text>
+          filteredTracks.map((t) => {
+            const isSelected = selectMode && selectedIds.includes(t.id);
+            return (
+              <View key={t.id} style={[styles.fileRow, { borderTopColor: borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => (selectMode ? onToggleSelectTrack?.(t.id) : onPlayTrack(t, filteredTracks))}
+                  onLongPress={() => !selectMode && onLongPressTrack?.(t)}
+                  delayLongPress={320}
+                  style={[styles.fileMain, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  {selectMode && (
+                    <View
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 11,
+                        borderWidth: isSelected ? 0 : 1.8,
+                        borderColor: isSelected ? '#22C55E' : colors.textSecondary,
+                        backgroundColor: isSelected ? '#22C55E' : 'transparent',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}>
+                      {isSelected && (
+                        <View
+                          style={{
+                            width: 10,
+                            height: 5.5,
+                            borderLeftWidth: 2.2,
+                            borderBottomWidth: 2.2,
+                            borderColor: '#FFFFFF',
+                            transform: [{ rotate: '-45deg' }, { translateY: -1 }],
+                          }}
+                        />
+                      )}
+                    </View>
+                  )}
+                  <Artwork uri={t.artworkURL} size={46} radius={10} accent={accent} iconSize={18} />
+                  <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                    <Text numberOfLines={1} style={[styles.fileTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                      {cleanTrackTitle(t.title)}
+                    </Text>
+                    <Text numberOfLines={1} style={styles.fileSub}>
+                      {t.artist}
+                      {t.duration > 0 ? ` · ${fmtTime(t.duration)}` : ''}
+                      {t.folderId && folderNameMap[t.folderId] ? ` · ${folderNameMap[t.folderId]}` : ''}
+                    </Text>
+                  </View>
                 </TouchableOpacity>
-              )}
-            </View>
-          ))
+                {!selectMode && folders.length > 0 && (
+                  <TouchableOpacity onPress={() => setMoveTarget(t)} style={[styles.smallAction, { borderColor }]}>
+                    <Text style={{ color: '#E5E5EA', fontSize: 12.5, fontWeight: '700' }}>▤</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            );
+          })
         )}
+        {selectMode && <View style={{ height: 84 }} />}
       </View>
 
       {/* Quality Picker Sheet */}
