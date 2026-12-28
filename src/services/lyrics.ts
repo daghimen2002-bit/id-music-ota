@@ -17,7 +17,16 @@ export interface LyricLine {
 export interface LyricsResult {
   synced: LyricLine[];
   plain: string;
-  source: 'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'recognized-lrclib' | 'ai-transcribed' | 'none';
+  source:
+    | 'lrclib'
+    | 'kugou'
+    | 'lyricsovh'
+    | 'custom'
+    | 'shazam-lrclib'
+    | 'shazam-plain'
+    | 'recognized-lrclib'
+    | 'ai-transcribed'
+    | 'none';
 }
 
 const CACHE_KEY = 'idmusic_lrc_cache_v6';
@@ -84,7 +93,10 @@ async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: s
   const hasSynced = Boolean(entry.rawSynced && entry.rawSynced.trim().length > 20);
   const hasListenedPlain =
     Boolean(entry.plain && entry.plain.trim().length > 15) &&
-    (entry.src === 'recognized-lrclib' || entry.src === 'ai-transcribed');
+    (entry.src === 'shazam-lrclib' ||
+      entry.src === 'shazam-plain' ||
+      entry.src === 'recognized-lrclib' ||
+      entry.src === 'ai-transcribed');
   if (!hasSynced && !hasListenedPlain) return;
   const cache = await loadCache();
   cache[id] = { ...entry, ts: Date.now() };
@@ -628,7 +640,12 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     hit &&
     hit.sig === sig &&
     ((hit.rawSynced && hit.rawSynced.trim().length > 20) ||
-      ((hit.src === 'ai-transcribed' || hit.src === 'recognized-lrclib') && hit.plain && hit.plain.trim().length > 15))
+      ((hit.src === 'shazam-lrclib' ||
+        hit.src === 'shazam-plain' ||
+        hit.src === 'ai-transcribed' ||
+        hit.src === 'recognized-lrclib') &&
+        hit.plain &&
+        hit.plain.trim().length > 15))
   ) {
     return {
       synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
@@ -947,16 +964,18 @@ export async function searchLRCLIBManual(titleQuery: string, artistQuery = ''): 
 
 export interface ListenLyricsResponse {
   ok: boolean;
+  noLyrics?: boolean;
   result?: LyricsResult;
-  identified?: { title: string; artist: string; album?: string | null } | null;
+  identified?: { title: string; artist: string; coverUrl?: string | null } | null;
   error?: string;
-  missing?: string[];
-  message?: string;
+  detail?: string;
 }
 
+const VERCEL_SAFE_UPLOAD_BYTES = 3_800_000;
+
 /**
- * Sends a local audio sample (FormData) or online track ID/URL to media-api POST /lyrics/listen
- * for 2-stage audio fingerprinting (Stage 1 -> LRCLIB) and AI Whisper transcription (Stage 2).
+ * Sends a local audio sample (FormData, <=3.8MB direct or ~1.85MB MP3 slice) or online track ID/URL
+ * to media-api POST /lyrics/listen for keyless Shazam recognition + LRCLIB/lyrics.ovh lookup.
  */
 export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResponse> {
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
@@ -964,7 +983,7 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
   const timer = setTimeout(() => ctrl.abort(), 32000);
   try {
     const localUriRaw = track.localPath || (track.streamURL?.startsWith('file://') ? track.streamURL : '');
-    let res: Response;
+    let res: Response | null = null;
 
     if (localUriRaw) {
       const uri = localUriRaw.startsWith('file://') ? localUriRaw : `file://${localUriRaw}`;
@@ -973,23 +992,71 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
       const mime =
         ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : 'audio/mp4';
 
-      const form = new FormData();
-      form.append('file', { uri, name: `sample.${ext}`, type: mime } as any);
-      form.append('track_id', track.id);
-      if (track.duration) form.append('duration', String(Math.round(track.duration)));
+      let fileSize = 0;
+      let blobRef: Blob | null = null;
+      try {
+        const probe = await fetch(uri);
+        blobRef = await probe.blob();
+        fileSize = blobRef?.size || 0;
+      } catch {
+        fileSize = 0;
+      }
 
-      res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
-        method: 'POST',
-        body: form,
-        signal: ctrl.signal,
-      });
+      if (fileSize > VERCEL_SAFE_UPLOAD_BYTES) {
+        // Large offline file (>3.8MB):
+        if (ext === 'mp3' && blobRef && typeof blobRef.slice === 'function') {
+          const start = Math.floor(fileSize * 0.18);
+          const end = Math.min(fileSize, start + 1_850_000);
+          const sliceBlob = blobRef.slice(start, end, 'audio/mpeg');
+          const form = new FormData();
+          form.append('file', sliceBlob as any);
+          form.append('track_id', track.id);
+          if (track.duration) form.append('duration', String(Math.round(track.duration)));
+          res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
+            method: 'POST',
+            body: form,
+            signal: ctrl.signal,
+          });
+        } else if (track.youtubeVideoId || (track.externalURL && /^https?:\/\//i.test(track.externalURL))) {
+          // Safe fallback for large M4A/MP4 downloaded from online: sample stream server-side without breaking container
+          res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              url: track.externalURL || '',
+              track_id: track.youtubeVideoId || track.id,
+              duration: track.duration || 0,
+            }),
+            signal: ctrl.signal,
+          });
+        } else {
+          return {
+            ok: false,
+            error: 'file_too_large',
+            detail: 'Large M4A/AAC file exceeds 3.8MB serverless upload limit.',
+          };
+        }
+      }
+
+      if (!res) {
+        const form = new FormData();
+        form.append('file', { uri, name: `sample.${ext}`, type: mime } as any);
+        form.append('track_id', track.id);
+        if (track.duration) form.append('duration', String(Math.round(track.duration)));
+
+        res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
+          method: 'POST',
+          body: form,
+          signal: ctrl.signal,
+        });
+      }
     } else {
       res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          url: track.streamURL || '',
-          track_id: track.id,
+          url: track.streamURL || track.externalURL || '',
+          track_id: track.youtubeVideoId || track.id,
           duration: track.duration || 0,
         }),
         signal: ctrl.signal,
@@ -997,24 +1064,37 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
     }
 
     if (res.status === 413) {
-      return { ok: false, error: 'file_too_large', message: 'Audio file exceeds 4.2MB upload limit.' };
+      return { ok: false, error: 'file_too_large', detail: 'Audio sample exceeds 4.2MB server limit.' };
     }
 
     const data = await res.json().catch(() => null);
     if (!data || !data.ok) {
       return {
         ok: false,
-        error: data?.error || 'failed',
-        missing: Array.isArray(data?.missing) ? data.missing : undefined,
+        error: data?.error || 'not_recognized',
         identified: data?.identified || null,
-        message: data?.message,
+        detail: data?.detail || data?.message,
+      };
+    }
+
+    if (data.source === 'shazam-no-lyrics') {
+      return {
+        ok: true,
+        noLyrics: true,
+        identified: data.identified || null,
       };
     }
 
     const rawSynced = typeof data.syncedLyrics === 'string' ? data.syncedLyrics.trim() : '';
     const plain = typeof data.plainLyrics === 'string' ? data.plainLyrics.trim() : '';
     const src: LyricsResult['source'] =
-      data.source === 'recognized-lrclib' ? 'recognized-lrclib' : 'ai-transcribed';
+      data.source === 'shazam-lrclib'
+        ? 'shazam-lrclib'
+        : data.source === 'shazam-plain'
+        ? 'shazam-plain'
+        : data.source === 'ai-transcribed'
+        ? 'ai-transcribed'
+        : 'recognized-lrclib';
 
     await saveCacheEntry(track.id, { rawSynced, plain, src, sig });
     return {
@@ -1031,7 +1111,7 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
     return {
       ok: false,
       error: isAbort ? 'timeout' : 'network_error',
-      message: isAbort ? 'Listening request timed out.' : String(err?.message || 'Network error'),
+      detail: isAbort ? 'Recognition request timed out.' : String(err?.message || 'Network error'),
     };
   } finally {
     clearTimeout(timer);

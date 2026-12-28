@@ -127,16 +127,24 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   const [listeningAudio, setListeningAudio] = useState(false);
   const [listenStatusMsg, setListenStatusMsg] = useState('');
+  const [identifiedTrack, setIdentifiedTrack] = useState<{ title: string; artist: string } | null>(null);
 
-  const openLyricsEditor = (initialText: string) => {
+  const openLyricsEditor = (initialText: string, prefill?: { title: string; artist: string }) => {
     setDraft(initialText);
-    setLrcSearchTitle(track ? cleanTrackTitle(track.title) : '');
-    setLrcSearchArtist(track?.artist ? track.artist.trim() : '');
+    setLrcSearchTitle(prefill?.title || (track ? cleanTrackTitle(track.title) : ''));
+    setLrcSearchArtist(prefill?.artist || (track?.artist ? track.artist.trim() : ''));
     setLrcResults([]);
     setLrcSearchedOnce(false);
-    setShowLrcSearch(false);
+    setShowLrcSearch(Boolean(prefill));
     setListenStatusMsg('');
     setEditingLyrics(true);
+    if (prefill && (prefill.title.trim() || prefill.artist.trim())) {
+      setLrcSearching(true);
+      setLrcSearchedOnce(true);
+      searchLRCLIBManual(prefill.title, prefill.artist)
+        .then((res) => setLrcResults(res))
+        .finally(() => setLrcSearching(false));
+    }
   };
 
   const runLrcSearch = async () => {
@@ -155,6 +163,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     if (!track || listeningAudio) return;
     setListeningAudio(true);
     setListenStatusMsg('');
+    setIdentifiedTrack(null);
     try {
       const resp = await listenAndGetLyrics(track);
       if (resp.ok && resp.result) {
@@ -163,28 +172,30 @@ export const NowPlayingModal: React.FC<Props> = ({
         setLyricsSource(resp.result.source);
         setShowLrcSearch(false);
         setEditingLyrics(false);
-      } else if (resp.error === 'missing_config') {
-        const missingList = resp.missing?.length ? resp.missing.join(', ') : 'AUDD_API_TOKEN / GROQ_API_KEY';
+      } else if (resp.ok && resp.noLyrics && resp.identified) {
+        setIdentifiedTrack({ title: resp.identified.title, artist: resp.identified.artist });
         setListenStatusMsg(
           isRTL
-            ? `يلزم إضافة مفاتيح الخادم أولاً: ${missingList}`
-            : `Missing server API key(s): ${missingList}`,
+            ? `تم التعرّف على: ${resp.identified.title} — ${resp.identified.artist}`
+            : `Identified: "${resp.identified.title}" by ${resp.identified.artist}`,
         );
       } else if (resp.error === 'file_too_large') {
         setListenStatusMsg(
           isRTL
-            ? 'حجم الملف المحلي يتجاوز حد الرفع للخادم (4.2 MB)'
-            : 'Local file exceeds server 4.2 MB upload limit',
+            ? 'حجم الملف يتجاوز حد الرفع للخادم'
+            : 'Audio file exceeds server upload limit',
         );
-      } else if (resp.identified?.title && resp.identified?.artist) {
+      } else if (resp.error === 'shazam_blocked') {
         setListenStatusMsg(
-          isRTL
-            ? `تم التعرف على: ${resp.identified.title} — ${resp.identified.artist}، لكن لا تتوفر كلمات بعد`
-            : `Recognized "${resp.identified.title}" by ${resp.identified.artist}, but no lyrics found`,
+          isRTL ? 'خدمة Shazam مزدحمة مؤقتاً، حاول مجدداً' : 'Shazam temporarily busy, please try again',
+        );
+      } else if (resp.error === 'timeout') {
+        setListenStatusMsg(
+          isRTL ? 'انتهت مهلة الاتصال، حاول مرة أخرى' : 'Request timed out, please try again',
         );
       } else {
         setListenStatusMsg(
-          isRTL ? 'تعذر استخراج الكلمات من الصوت حالياً' : 'Could not extract lyrics from audio',
+          isRTL ? 'لم يتمكن Shazam من التعرّف على المقطع الصوتي' : 'Shazam could not recognize this audio',
         );
       }
     } finally {
@@ -227,6 +238,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     setEditingLyrics(false);
     setShowLrcSearch(false);
     setListenStatusMsg('');
+    setIdentifiedTrack(null);
     setLyricOffsetSec(0);
     setScrubPreview(null);
     scrubTargetRef.current = null;
@@ -447,6 +459,8 @@ export const NowPlayingModal: React.FC<Props> = ({
                         ? `كلمات متزامنة ● ${
                             lyricsSource === 'kugou'
                               ? '(Kugou)'
+                              : lyricsSource === 'shazam-lrclib'
+                              ? '(Shazam · LRCLIB)'
                               : lyricsSource === 'recognized-lrclib'
                               ? '(تم التعرف)'
                               : lyricsSource === 'lrclib'
@@ -456,6 +470,8 @@ export const NowPlayingModal: React.FC<Props> = ({
                         : `● Synced ${
                             lyricsSource === 'kugou'
                               ? '(Kugou)'
+                              : lyricsSource === 'shazam-lrclib'
+                              ? '(Shazam · LRCLIB)'
                               : lyricsSource === 'recognized-lrclib'
                               ? '(Recognized)'
                               : lyricsSource === 'lrclib'
@@ -464,6 +480,10 @@ export const NowPlayingModal: React.FC<Props> = ({
                           }`.trim()
                       : lyricsSource === 'custom'
                       ? isRTL ? 'كلمات محفوظة' : 'Saved Lyrics'
+                      : lyricsSource === 'shazam-lrclib' && plainLyrics
+                      ? 'Shazam · LRCLIB'
+                      : lyricsSource === 'shazam-plain' && plainLyrics
+                      ? 'Shazam · Plain'
                       : lyricsSource === 'ai-transcribed' && plainLyrics
                       ? isRTL ? 'كلمات · AI Transcribed' : 'Lyrics · AI Transcribed'
                       : lyricsSource === 'recognized-lrclib' && plainLyrics
@@ -473,7 +493,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                       : lyricsSource === 'kugou' && plainLyrics
                       ? isRTL ? 'كلمات · Kugou' : 'Lyrics · Kugou'
                       : listeningAudio
-                      ? isRTL ? 'جاري الاستماع للأغنية...' : 'Listening to audio...'
+                      ? isRTL ? 'جاري التعرّف عبر Shazam...' : 'Recognizing with Shazam...'
                       : loadingLyrics
                       ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
                       : s.lyrics}
@@ -755,13 +775,31 @@ export const NowPlayingModal: React.FC<Props> = ({
                   <Text style={{ fontSize: 38, color: 'rgba(255,255,255,0.28)' }}>❞</Text>
                   <Text style={styles.emptyTxt}>
                     {listeningAudio
-                      ? isRTL ? 'جاري الاستماع للأغنية...' : 'Listening to audio...'
+                      ? isRTL ? 'جاري التعرّف عبر Shazam...' : 'Recognizing with Shazam...'
                       : isRTL ? 'لم يتم العثور على كلمات مطابقة' : 'No matching lyrics found'}
                   </Text>
                   {listenStatusMsg ? (
-                    <Text style={{ color: '#FFBF69', fontSize: 12.5, textAlign: 'center', paddingHorizontal: 14 }}>
+                    <Text style={{ color: identifiedTrack ? '#FFFFFFDD' : '#FFBF69', fontSize: 12.5, textAlign: 'center', paddingHorizontal: 14 }}>
                       {listenStatusMsg}
                     </Text>
+                  ) : null}
+                  {identifiedTrack ? (
+                    <TouchableOpacity
+                      onPress={() => openLyricsEditor(lyrics || '', identifiedTrack)}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          marginTop: 6,
+                          paddingHorizontal: 18,
+                          paddingVertical: 10,
+                          backgroundColor: accent,
+                          borderColor: accent,
+                        },
+                      ]}>
+                      <Text style={[styles.pillTxt, { fontSize: 13, color: getContrastTextColor(accent) }]}>
+                        {isRTL ? 'ابحث في LRCLIB عن هذه الأغنية' : 'Search LRCLIB for this song'}
+                      </Text>
+                    </TouchableOpacity>
                   ) : null}
                   <TouchableOpacity
                     onPress={handleListenForLyrics}
@@ -772,7 +810,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                         marginTop: 8,
                         paddingHorizontal: 20,
                         paddingVertical: 11,
-                        backgroundColor: accent,
+                        backgroundColor: identifiedTrack ? 'rgba(255,255,255,0.12)' : accent,
                         borderColor: accent,
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -782,9 +820,13 @@ export const NowPlayingModal: React.FC<Props> = ({
                     {listeningAudio ? (
                       <ActivityIndicator size="small" color={getContrastTextColor(accent)} />
                     ) : null}
-                    <Text style={[styles.pillTxt, { fontSize: 13.5, color: getContrastTextColor(accent) }]}>
+                    <Text
+                      style={[
+                        styles.pillTxt,
+                        { fontSize: 13.5, color: identifiedTrack ? '#FFFFFF' : getContrastTextColor(accent) },
+                      ]}>
                       {listeningAudio
-                        ? isRTL ? 'جاري الاستماع للأغنية...' : 'Listening to audio...'
+                        ? isRTL ? 'جاري التعرّف عبر Shazam...' : 'Recognizing with Shazam...'
                         : isRTL ? 'اسمع الأغنية وجيب الكلمات' : 'Listen & Get Lyrics'}
                     </Text>
                   </TouchableOpacity>

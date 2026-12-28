@@ -466,26 +466,22 @@ export const SleepMoonIcon: React.FC<{ size?: number; color?: string; bgColor?: 
   );
 };
 
-/** Crisp always-emerald-green circular downloaded badge with a sharp white vector checkmark */
-export const DownloadedCheckBadge: React.FC<{ size?: number }> = ({ size = 19 }) => {
-  const stroke = Math.max(1.8, size * 0.125);
-  const checkW = size * 0.28;
-  const checkH = size * 0.50;
+/** Crisp bare emerald-green vector checkmark (no circle, no border ring) with subtle dark shadow */
+export const DownloadedCheckBadge: React.FC<{ size?: number }> = ({ size = 14 }) => {
+  const stroke = Math.max(2.4, size * 0.22);
+  const checkW = size * 0.42;
+  const checkH = size * 0.78;
   return (
     <View
       pointerEvents="none"
       style={{
         width: size,
         height: size,
-        borderRadius: size / 2,
-        backgroundColor: '#22C55E',
-        borderWidth: 1.4,
-        borderColor: 'rgba(255,255,255,0.94)',
         alignItems: 'center',
         justifyContent: 'center',
         shadowColor: '#000000',
-        shadowOpacity: 0.36,
-        shadowRadius: 3,
+        shadowOpacity: 0.75,
+        shadowRadius: 2.5,
         shadowOffset: { width: 0, height: 1 },
         elevation: 3,
       }}>
@@ -495,9 +491,9 @@ export const DownloadedCheckBadge: React.FC<{ size?: number }> = ({ size = 19 })
           height: checkH,
           borderRightWidth: stroke,
           borderBottomWidth: stroke,
-          borderColor: '#FFFFFF',
+          borderColor: '#22C55E',
           borderBottomRightRadius: 1,
-          marginTop: -size * 0.08,
+          marginTop: -size * 0.14,
           transform: [{ rotate: '42deg' }],
         }}
       />

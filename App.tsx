@@ -107,6 +107,76 @@ const INTENSITY_VAL: Record<HapticsIntensity, number> = {
   strong: 1.0,
 };
 
+function extractYTIdFromTrack(t: Track): string | null {
+  if (t.youtubeVideoId) return t.youtubeVideoId;
+  const candidates = [t.id, t.externalURL || '', t.streamURL || ''];
+  for (const c of candidates) {
+    const m = String(c).match(/(?:v=|youtu\.be\/|^yt-)([0-9A-Za-z_-]{11})(?:$|[&?/])/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+function normMatchStr(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|hd|4k|hq|live|offline|online)[^)]*\)/gi, ' ')
+    .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | undefined {
+  if (!offlineTracks.length) return undefined;
+  const valid = offlineTracks.filter((x) => Boolean(x.localFileName || x.localPath));
+  if (!valid.length) return undefined;
+
+  // 1. Exact ID or local file path/name
+  const byExact = valid.find(
+    (x) =>
+      x.id === t.id ||
+      (t.localPath && x.localPath === t.localPath) ||
+      (t.localFileName && x.localFileName === t.localFileName),
+  );
+  if (byExact) return byExact;
+
+  // 2. Shared YouTube ID or original external/download URL
+  const tYt = extractYTIdFromTrack(t);
+  const tExt = (t.externalURL || t.downloadURL || '').trim();
+  const bySource = valid.find((x) => {
+    const xYt = extractYTIdFromTrack(x);
+    if (tYt && xYt && tYt === xYt) return true;
+    const xExt = (x.externalURL || x.downloadURL || '').trim();
+    if (tExt && xExt && tExt === xExt) return true;
+    return false;
+  });
+  if (bySource) return bySource;
+
+  // 3. Fallback heuristic: normalized title + artist, OR normalized artist + duration (within 3s) for cross-script titles
+  const tt = normMatchStr(cleanTrackTitle(t.title));
+  const ta = normMatchStr(t.artist);
+  if (!ta || ta.length < 2) return undefined;
+
+  return valid.find((x) => {
+    const xa = normMatchStr(x.artist);
+    if (!xa || xa.length < 2) return false;
+    const artistMatch = xa === ta || (xa.length >= 4 && ta.length >= 4 && (xa.includes(ta) || ta.includes(xa)));
+    if (!artistMatch) return false;
+
+    const xt = normMatchStr(cleanTrackTitle(x.title));
+    if (tt && xt && tt === xt) return true;
+
+    if (t.duration > 20 && x.duration > 20 && Math.abs(t.duration - x.duration) <= 3) {
+      return true;
+    }
+    return false;
+  });
+}
+
 export default function App() {
   return (
     <ThemeProvider>
@@ -488,9 +558,7 @@ function AppInner() {
   const downloadsDirRef = useRef('');
 
   const resolveTrack = useCallback((t: Track): Track => {
-    const off = stateRef.current.offlineTracks.find(
-      (x) => x.id === t.id && Boolean(x.localFileName || x.localPath),
-    );
+    const off = findMatchingOfflineTrack(t, stateRef.current.offlineTracks);
     if (off) {
       const { filePath: _fp, ...merged } = { ...t, ...off } as Track & { filePath?: string };
       if (merged.localFileName && downloadsDirRef.current) {
@@ -1154,6 +1222,12 @@ function AppInner() {
               String(ev?.title || 'Downloaded Media'),
               String(ev?.artist || ''),
             );
+            const ytVid =
+              typeof ev?.videoId === 'string' && ev.videoId
+                ? ev.videoId
+                : typeof ev?.url === 'string'
+                ? ev.url.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]
+                : undefined;
             const newTrack: Track = {
               id,
               title: cleaned.title,
@@ -1162,6 +1236,8 @@ function AppInner() {
               duration: Number(ev?.duration || 0) || 0,
               genre: isVid ? 'Video' : 'Audio',
               artworkURL: typeof ev?.thumbnail === 'string' && ev.thumbnail ? ev.thumbnail : undefined,
+              youtubeVideoId: ytVid,
+              externalURL: typeof ev?.url === 'string' && ev.url ? ev.url : undefined,
               isDownloadable: true,
               source: 'local',
               localFileName: String(ev.localFileName),
@@ -1488,9 +1564,9 @@ function AppInner() {
       if (t.youtubeVideoId && (downloadedIdSet.has(t.youtubeVideoId) || downloadedIdSet.has(`yt-${t.youtubeVideoId}`))) {
         return true;
       }
-      return false;
+      return Boolean(findMatchingOfflineTrack(t, state.offlineTracks));
     },
-    [downloadedIdSet],
+    [downloadedIdSet, state.offlineTracks],
   );
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1978,7 +2054,7 @@ function AppInner() {
               <Artwork uri={t.artworkURL} size={144} radius={12} accent={theme.accent} iconSize={30} />
               {isTrackDownloaded(t) && (
                 <View style={styles.cardCheckBadge} pointerEvents="none">
-                  <DownloadedCheckBadge size={19} />
+                  <DownloadedCheckBadge size={14} />
                 </View>
               )}
             </View>
@@ -2090,6 +2166,7 @@ function AppInner() {
               tracks={speedDialTracks}
               pinnedIds={pinnedIdSet}
               downloadedIds={downloadedIdSet}
+              isTrackDownloaded={isTrackDownloaded}
               accent={theme.accent}
               isRTL={isRTL}
               onPlayTrack={(t, list) => playTrack(t, list)}
@@ -2112,7 +2189,7 @@ function AppInner() {
                           <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
                           {isTrackDownloaded(t) && (
                             <View style={styles.cardCheckBadge} pointerEvents="none">
-                              <DownloadedCheckBadge size={19} />
+                              <DownloadedCheckBadge size={14} />
                             </View>
                           )}
                         </View>
@@ -2147,8 +2224,8 @@ function AppInner() {
                       style={styles.heroCard}>
                       <Artwork uri={t.artworkURL} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
                       {isTrackDownloaded(t) && (
-                        <View style={[styles.cardCheckBadge, { top: 8, right: 8 }]} pointerEvents="none">
-                          <DownloadedCheckBadge size={20} />
+                        <View style={[styles.cardCheckBadge, { bottom: 8, right: 8 }]} pointerEvents="none">
+                          <DownloadedCheckBadge size={15} />
                         </View>
                       )}
                       <View style={styles.heroOverlay}>
@@ -3483,7 +3560,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   secTitle: { fontSize: 21, fontWeight: '800', color: colors.text, paddingHorizontal: 16, marginBottom: 12 },
   cardTitle: { color: colors.text, fontWeight: '600', fontSize: 13.5, marginTop: 6 },
   cardSub: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-  cardCheckBadge: { position: 'absolute', top: 6, right: 6 },
+  cardCheckBadge: { position: 'absolute', bottom: 6, right: 6 },
   heroCard: {
     width: 220,
     height: 240,

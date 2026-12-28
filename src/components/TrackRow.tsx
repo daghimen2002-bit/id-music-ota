@@ -87,8 +87,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
         <View style={{ position: 'relative' }}>
           <Artwork uri={track.artworkURL} size={50} radius={8} accent={accent} iconSize={20} />
           {isDownloaded && (
-            <View style={{ position: 'absolute', top: -4, right: -4 }} pointerEvents="none">
-              <DownloadedCheckBadge size={15} />
+            <View style={{ position: 'absolute', bottom: 3, right: 3 }} pointerEvents="none">
+              <DownloadedCheckBadge size={12} />
             </View>
           )}
         </View>
@@ -107,7 +107,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
           {cleanTrackTitle(track.title)}
         </Text>
         <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={14} />}
+          {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={12} />}
           <View style={[styles.badge, { backgroundColor: badgeColor + '2B' }]}>
             <Text style={[styles.badgeTxt, { color: badgeColor }]}>{badgeLabel}</Text>
           </View>

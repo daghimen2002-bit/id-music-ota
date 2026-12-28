@@ -17,6 +17,7 @@ interface Props {
   tracks: Track[];
   pinnedIds: Set<string>;
   downloadedIds?: Set<string>;
+  isTrackDownloaded?: (track: Track) => boolean;
   accent: string;
   isRTL: boolean;
   refreshing?: boolean;
@@ -33,6 +34,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
   tracks,
   pinnedIds,
   downloadedIds,
+  isTrackDownloaded,
   accent,
   isRTL,
   onPlayTrack,
@@ -112,12 +114,14 @@ export const SpeedDialGrid: React.FC<Props> = ({
             <View style={[styles.grid, { gap }]}>
               {pageTracks.map((t) => {
                 const isPinned = pinnedIds.has(t.id);
-                const isDownloaded = Boolean(
-                  t.localPath ||
-                    t.localFileName ||
-                    downloadedIds?.has(t.id) ||
-                    (t.youtubeVideoId && (downloadedIds?.has(t.youtubeVideoId) || downloadedIds?.has(`yt-${t.youtubeVideoId}`))),
-                );
+                const isDownloaded = isTrackDownloaded
+                  ? isTrackDownloaded(t)
+                  : Boolean(
+                      t.localPath ||
+                        t.localFileName ||
+                        downloadedIds?.has(t.id) ||
+                        (t.youtubeVideoId && (downloadedIds?.has(t.youtubeVideoId) || downloadedIds?.has(`yt-${t.youtubeVideoId}`))),
+                    );
                 return (
                   <TouchableOpacity
                     key={t.id}
@@ -135,23 +139,25 @@ export const SpeedDialGrid: React.FC<Props> = ({
                     />
                     {/* Subtle bottom dark gradient scrim */}
                     <View style={styles.tileScrim} pointerEvents="none" />
-                    {/* Top-right Pin and/or Downloaded green checkmark (side-by-side, zero overlap) */}
-                    {(isPinned || isDownloaded) && (
-                      <View style={styles.topRightBadges} pointerEvents="none">
-                        {isPinned && (
-                          <View style={styles.pinBadge}>
-                            <Text style={styles.pinIcon}>📌</Text>
-                          </View>
-                        )}
-                        {isDownloaded && <DownloadedCheckBadge size={19} />}
+                    {/* Top-right Pin badge alone when pinned */}
+                    {isPinned && (
+                      <View style={styles.pinBadge} pointerEvents="none">
+                        <Text style={styles.pinIcon}>📌</Text>
                       </View>
                     )}
-                    {/* 1-line bold white track title */}
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.tileTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
-                      {cleanTrackTitle(t.title)}
-                    </Text>
+                    {/* Bottom row: 1-line title + bare green checkmark strictly on visual right */}
+                    <View style={styles.bottomRow} pointerEvents="none">
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.tileTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                        {cleanTrackTitle(t.title)}
+                      </Text>
+                      {isDownloaded && (
+                        <View style={{ flexShrink: 0 }}>
+                          <DownloadedCheckBadge size={13} />
+                        </View>
+                      )}
+                    </View>
                   </TouchableOpacity>
                 );
               })}
@@ -239,15 +245,10 @@ const styles = StyleSheet.create({
     height: 38,
     backgroundColor: 'rgba(0, 0, 0, 0.62)',
   },
-  topRightBadges: {
+  pinBadge: {
     position: 'absolute',
     top: 6,
     right: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  pinBadge: {
     width: 22,
     height: 22,
     borderRadius: 11,
@@ -259,11 +260,18 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#FFFFFF',
   },
-  tileTitle: {
+  bottomRow: {
     position: 'absolute',
     left: 7,
-    right: 7,
+    right: 6,
     bottom: 6,
+    flexDirection: 'row',
+    direction: 'ltr',
+    alignItems: 'center',
+    gap: 4,
+  },
+  tileTitle: {
+    flex: 1,
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '800',
