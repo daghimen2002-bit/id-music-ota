@@ -501,5 +501,120 @@ export const DownloadedCheckBadge: React.FC<{ size?: number }> = ({ size = 14 })
   );
 };
 
+/** Minimalist history clock icon for Recent searches rows */
+export const HistoryClockIcon: React.FC<IconProps> = ({ size = 18, color = '#8E8E93' }) => {
+  const stroke = Math.max(1.5, size * 0.1);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        borderWidth: stroke,
+        borderColor: color,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}>
+      <View
+        style={{
+          position: 'absolute',
+          top: size * 0.22,
+          width: stroke,
+          height: size * 0.28,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+        }}
+      />
+      <View
+        style={{
+          position: 'absolute',
+          top: size * 0.45,
+          left: size * 0.45,
+          width: size * 0.24,
+          height: stroke,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+        }}
+      />
+    </View>
+  );
+};
+
+/** Diagonal fill-in arrow (↖ in LTR, ↗ in RTL) for search query autofill */
+export const DiagonalFillArrowIcon: React.FC<IconProps & { isRTL?: boolean }> = ({
+  size = 16,
+  color = '#8E8E93',
+  isRTL = false,
+}) => {
+  const stroke = Math.max(1.6, size * 0.11);
+  const head = size * 0.42;
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+        transform: [{ scaleX: isRTL ? -1 : 1 }],
+      }}>
+      <View
+        style={{
+          width: head,
+          height: head,
+          borderTopWidth: stroke,
+          borderLeftWidth: stroke,
+          borderColor: color,
+          position: 'absolute',
+          top: size * 0.18,
+          left: size * 0.18,
+        }}
+      />
+      <View
+        style={{
+          width: size * 0.68,
+          height: stroke,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+          transform: [{ rotate: '45deg' }],
+        }}
+      />
+    </View>
+  );
+};
+
+/** Clean back chevron (< in LTR, > in RTL) */
+export const BackChevronIcon: React.FC<IconProps & { isRTL?: boolean }> = ({
+  size = 18,
+  color = '#FFFFFF',
+  isRTL = false,
+}) => {
+  const stroke = Math.max(2, size * 0.13);
+  const arm = size * 0.48;
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+        transform: [{ scaleX: isRTL ? -1 : 1 }],
+      }}>
+      <View
+        style={{
+          width: arm,
+          height: arm,
+          borderLeftWidth: stroke,
+          borderBottomWidth: stroke,
+          borderColor: color,
+          borderBottomLeftRadius: 1,
+          marginLeft: size * 0.16,
+          transform: [{ rotate: '45deg' }],
+        }}
+      />
+    </View>
+  );
+};
+
+
 
 

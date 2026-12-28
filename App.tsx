@@ -4,6 +4,7 @@ import {
   Alert,
   AppState,
   Clipboard,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   RefreshControl,
@@ -20,7 +21,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { DownloadedCheckBadge, NextIcon, NotificationBellIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -93,6 +94,7 @@ const DEFAULT_STATE: PersistedState = {
   playlists: [],
   recentlyPlayed: [],
   recentSearches: [],
+  recentSearchTracks: [],
   offlineTracks: [],
   customLyrics: {},
   themeStyle: 'appleMusic',
@@ -255,10 +257,26 @@ function AppInner() {
   const [activePlaylistTracks, setActivePlaylistTracks] = useState<Track[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
   const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('menu');
+  const prevTabRef = useRef<'home' | 'browse' | 'library' | 'search'>('home');
+  const searchInputRef = useRef<TextInput>(null);
+  const shouldFocusSearchRef = useRef(false);
+
+  useEffect(() => {
+    if (tab === 'search' && shouldFocusSearchRef.current) {
+      shouldFocusSearchRef.current = false;
+      const t = setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 90);
+      return () => clearTimeout(t);
+    }
+  }, [tab]);
 
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search') => {
       const sameTab = tab === targetTab;
+      if (!sameTab && targetTab === 'search' && tab !== 'search') {
+        prevTabRef.current = tab;
+      }
       if (targetTab === 'home') {
         homeScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'browse') {
@@ -1332,6 +1350,38 @@ function AppInner() {
     });
   }, [persist]);
 
+  const recordSearchQuery = useCallback(
+    (rawQuery: string) => {
+      const q = (rawQuery || '').trim();
+      if (q.length < 2) return;
+      persist((prev) => ({
+        ...prev,
+        recentSearches: [q, ...prev.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 20),
+      }));
+    },
+    [persist],
+  );
+
+  const recordSearchResultTap = useCallback(
+    (track: Track, activeQuery?: string) => {
+      const q = (activeQuery || '').trim();
+      persist((prev) => {
+        const nextQueries =
+          q.length >= 2
+            ? [q, ...prev.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 20)
+            : prev.recentSearches;
+        const prevTracks = prev.recentSearchTracks || [];
+        const nextTracks = [track, ...prevTracks.filter((x) => x.id !== track.id)].slice(0, 15);
+        return {
+          ...prev,
+          recentSearches: nextQueries,
+          recentSearchTracks: nextTracks,
+        };
+      });
+    },
+    [persist],
+  );
+
   const runSearch = useCallback(async (qOverride?: string, fOverride?: SearchFilter, saveHistory = true) => {
     const q = (qOverride ?? query).trim();
     const f = fOverride ?? searchFilter;
@@ -1343,10 +1393,7 @@ function AppInner() {
     setYtSearchErr(null);
     setSearchResults([]);
     if (saveHistory) {
-      persist((prev) => ({
-        ...prev,
-        recentSearches: [q, ...prev.recentSearches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 12),
-      }));
+      recordSearchQuery(q);
     }
 
     if (f === 'youtube') {
@@ -2012,7 +2059,7 @@ function AppInner() {
     );
   };
 
-  const renderTrackList = (tracks: Track[], numbered = false, allowDelete = false) =>
+  const renderTrackList = (tracks: Track[], numbered = false, allowDelete = false, onBeforePlay?: (tr: Track) => void) =>
     tracks.map((tr, i) => (
       <TrackRow
         key={tr.id}
@@ -2024,7 +2071,10 @@ function AppInner() {
         accent={theme.accent}
         isRTL={isRTL}
         indexNumber={numbered ? i + 1 : undefined}
-        onPress={() => playTrack(tr, tracks)}
+        onPress={() => {
+          onBeforePlay?.(tr);
+          playTrack(tr, tracks);
+        }}
         onLongPress={() => openTrackMenu(tr)}
         onDownload={() => startDownload(tr)}
         onFavorite={() => toggleFavorite(tr)}
@@ -2075,7 +2125,8 @@ function AppInner() {
       <SafeAreaView style={{ backgroundColor: 'transparent' }}>
         <StatusBar barStyle={colors.statusBar} />
 
-        {/* Top Header */}
+        {/* Top Header (hidden on Search tab so Search pill bar sits cleanly at top) */}
+        {tab !== 'search' && (
         <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: isTablet ? 24 : 16 }]}>
           {tab === 'home' ? (
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 9 }}>
@@ -2098,11 +2149,25 @@ function AppInner() {
             </View>
           ) : (
             <Text style={styles.headerTitle}>
-              {tab === 'browse' ? s.tabBrowse : tab === 'library' ? s.tabLibrary : s.tabSearch}
+              {tab === 'browse' ? s.tabBrowse : s.tabLibrary}
             </Text>
           )}
 
           <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+            {tab === 'home' && (
+              <TouchableOpacity
+                onPress={() => {
+                  prevTabRef.current = tab;
+                  shouldFocusSearchRef.current = true;
+                  handleTabPress('search');
+                }}
+                activeOpacity={0.7}
+                accessibilityLabel={s.tabSearch}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
+                <TabSearchIcon size={21} color={colors.text} active={false} />
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               onPress={() => {
                 setShowNotifications(true);
@@ -2146,6 +2211,7 @@ function AppInner() {
             </TouchableOpacity>
           </View>
         </View>
+        )}
       </SafeAreaView>
 
       {/* Main Content (extends edge-to-edge to bottom: 0 behind floating bars) */}
@@ -2630,125 +2696,298 @@ function AppInner() {
         )}
 
         {tab === 'search' && (
-          <ScrollView
-            ref={searchScrollRef}
-            contentContainerStyle={{
-              paddingBottom: currentTrack || activeYTTrack ? 170 : 105,
-              width: '100%',
-              maxWidth: contentMaxW,
-              alignSelf: 'center',
-            }}>
-            <View style={{ paddingHorizontal: 16, marginBottom: 10 }}>
-              <TextInput
-                value={query}
-                onChangeText={(t) => {
-                  setQuery(t);
-                  if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-                  const trimmed = t.trim();
-                  if (!trimmed) {
-                    setHasSearched(false);
-                    setSearchResults([]);
-                    setYtSearchErr(null);
-                    return;
-                  }
-                  if (trimmed.length >= 2) {
-                    searchDebounceRef.current = setTimeout(() => {
-                      runSearch(trimmed, searchFilter, false);
-                    }, 350);
-                  }
-                }}
-                onSubmitEditing={() => {
-                  if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-                  runSearch(undefined, undefined, true);
-                }}
-                returnKeyType="search"
-                placeholder={s.searchPlaceholder}
-                placeholderTextColor="#71717A"
-                style={[styles.input, { backgroundColor: theme.card, color: colors.text, textAlign: isRTL ? 'right' : 'left' }]}
-              />
-            </View>
-
-            {ytSearchErr && ytSearchErr !== 'missing_key' && ytSearchErr !== 'youtube_proxy_not_configured' && (
-              <View style={{ marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#261416', gap: 6 }}>
-                <Text style={{ color: '#FF99A2', fontSize: 12.5, textAlign: isRTL ? 'right' : 'left', lineHeight: 18 }}>
-                  {ytSearchErr}
-                </Text>
-              </View>
-            )}
-
-            {copiedTrackId && (
-              <View style={{ marginHorizontal: 16, marginBottom: 10, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 10, backgroundColor: '#30D15826', alignSelf: 'center' }}>
-                <Text style={{ color: '#30D158', fontSize: 12.5, fontWeight: '700' }}>
-                  {isRTL ? 'تم نسخ رابط الأغنية ✓' : 'Link copied to clipboard ✓'}
-                </Text>
-              </View>
-            )}
-
-            {searching && searchResults.length === 0 ? (
-              <ActivityIndicator color={theme.accent} style={{ marginVertical: 40 }} />
-            ) : hasSearched ? (
-              searchResults.length === 0 && !loadingArch ? (
-                <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
-                  <Text style={{ color: colors.textSecondary, textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
+          <SafeAreaView style={{ flex: 1, paddingTop: Platform.OS === 'ios' ? 4 : 12 }}>
+            <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+              {/* YouTube Music–style Search Pill Bar */}
+              <View
+                style={{
+                  paddingHorizontal: 16,
+                  paddingTop: 6,
+                  paddingBottom: 10,
+                  width: '100%',
+                  maxWidth: contentMaxW,
+                  alignSelf: 'center',
+                }}>
+                <View
+                  style={{
+                    flexDirection: isRTL ? 'row-reverse' : 'row',
+                    alignItems: 'center',
+                    height: 46,
+                    borderRadius: 23,
+                    backgroundColor: theme.card,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    paddingHorizontal: 10,
+                    gap: 6,
+                  }}>
                   <TouchableOpacity
-                    onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
-                    style={[styles.actionBtn, { backgroundColor: theme.card, paddingHorizontal: 20 }]}>
-                    <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
-                      {isRTL ? '▶ فتح في YouTube Music (داخل التطبيق)' : '▶ Open in YouTube Music (In-App)'}
-                    </Text>
+                    onPress={() => handleTabPress(prevTabRef.current === 'search' ? 'home' : prevTabRef.current)}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    accessibilityLabel={isRTL ? 'رجوع' : 'Back'}
+                    style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+                    <BackChevronIcon size={18} color={colors.text} isRTL={isRTL} />
                   </TouchableOpacity>
+                  <TextInput
+                    ref={searchInputRef}
+                    value={query}
+                    onChangeText={(t) => {
+                      setQuery(t);
+                      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                      const trimmed = t.trim();
+                      if (!trimmed) {
+                        setHasSearched(false);
+                        setSearchResults([]);
+                        setYtSearchErr(null);
+                        return;
+                      }
+                      if (trimmed.length >= 2) {
+                        searchDebounceRef.current = setTimeout(() => {
+                          runSearch(trimmed, searchFilter, false);
+                        }, 350);
+                      }
+                    }}
+                    onSubmitEditing={() => {
+                      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                      runSearch(undefined, undefined, true);
+                    }}
+                    returnKeyType="search"
+                    autoCorrect={false}
+                    placeholder={isRTL ? 'اكتب للبحث' : 'Type to search'}
+                    placeholderTextColor={colors.textMuted}
+                    style={{
+                      flex: 1,
+                      fontSize: 15.5,
+                      color: colors.text,
+                      textAlign: isRTL ? 'right' : 'left',
+                      paddingVertical: 6,
+                    }}
+                  />
+                  {query.length > 0 && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                        setQuery('');
+                        setHasSearched(false);
+                        setSearchResults([]);
+                        setYtSearchErr(null);
+                        searchInputRef.current?.focus();
+                      }}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      accessibilityLabel={isRTL ? 'مسح' : 'Clear'}
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 14,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)',
+                      }}>
+                      <Text style={{ color: colors.textSecondary, fontSize: 16, fontWeight: '600', lineHeight: 18 }}>×</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
-              ) : (
-                <>
-                  {loadingArch && (
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 }}>
-                      <ActivityIndicator size="small" color={theme.accent} />
-                      <Text style={{ color: colors.textSecondary, fontSize: 12 }}>{s.loadingArchive}</Text>
-                    </View>
-                  )}
-                  <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
-                    {renderTrackList(searchResults)}
-                  </View>
-                  {searchFilter !== 'youtube' && (
-                    <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>
-                      <TouchableOpacity
-                        onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
-                        style={[styles.actionBtn, { backgroundColor: theme.card }]}>
-                        <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
-                          {isRTL ? '▶ فتح البحث في YouTube Music (داخل التطبيق)' : '▶ Open Search in YouTube Music (In-App)'}
-                        </Text>
-                      </TouchableOpacity>
-                      <Text style={{ color: colors.textMuted, fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
-                        {isRTL
-                          ? 'ملاحظة: يفتح YouTube Music الآن داخل التطبيق مباشرة عبر متصفح مدمج آمن يدعم تسجيل الدخول بـ Google، بينما المقاطع القابلة للتنزيل والكلمات المتزامنة تعمل من Archive وAudius وملفاتك.'
-                          : 'YouTube Music now opens right inside the app via the built-in secure browser (supporting Google sign-in), while full downloads & synced lyrics work from Archive, Audius, and your Files.'}
-                      </Text>
-                    </View>
-                  )}
-                </>
-              )
-            ) : (
-              <>
-                {state.recentSearches.length > 0 && (
-                  <View style={styles.section}>
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between', paddingHorizontal: 16, marginBottom: 8 }}>
-                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>{s.recentSearches}</Text>
-                      <TouchableOpacity onPress={() => persist((prev) => ({ ...prev, recentSearches: [] }))}>
-                        <Text style={{ color: theme.accent, fontSize: 13 }}>{s.clear}</Text>
-                      </TouchableOpacity>
-                    </View>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}>
-                      {state.recentSearches.map((r) => (
-                        <TouchableOpacity key={r} onPress={() => { setQuery(r); runSearch(r); }} style={[styles.chip, { backgroundColor: theme.card }]}>
-                          <Text style={{ color: colors.text, fontSize: 13 }}>{r}</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
+              </View>
+
+              <ScrollView
+                ref={searchScrollRef}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+                contentContainerStyle={{
+                  paddingBottom: currentTrack || activeYTTrack ? 170 : 105,
+                  width: '100%',
+                  maxWidth: contentMaxW,
+                  alignSelf: 'center',
+                }}>
+                {ytSearchErr && ytSearchErr !== 'missing_key' && ytSearchErr !== 'youtube_proxy_not_configured' && (
+                  <View style={{ marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#261416', gap: 6 }}>
+                    <Text style={{ color: '#FF99A2', fontSize: 12.5, textAlign: isRTL ? 'right' : 'left', lineHeight: 18 }}>
+                      {ytSearchErr}
+                    </Text>
                   </View>
                 )}
-              </>
-            )}
-          </ScrollView>
+
+                {copiedTrackId && (
+                  <View style={{ marginHorizontal: 16, marginBottom: 10, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 10, backgroundColor: '#30D15826', alignSelf: 'center' }}>
+                    <Text style={{ color: '#30D158', fontSize: 12.5, fontWeight: '700' }}>
+                      {isRTL ? 'تم نسخ رابط الأغنية ✓' : 'Link copied to clipboard ✓'}
+                    </Text>
+                  </View>
+                )}
+
+                {searching && searchResults.length === 0 ? (
+                  <ActivityIndicator color={theme.accent} style={{ marginVertical: 40 }} />
+                ) : hasSearched ? (
+                  searchResults.length === 0 && !loadingArch ? (
+                    <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
+                      <Text style={{ color: colors.textSecondary, textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
+                      <TouchableOpacity
+                        onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
+                        style={[styles.actionBtn, { backgroundColor: theme.card, paddingHorizontal: 20 }]}>
+                        <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
+                          {isRTL ? '▶ فتح في YouTube Music (داخل التطبيق)' : '▶ Open in YouTube Music (In-App)'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <>
+                      {loadingArch && (
+                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 }}>
+                          <ActivityIndicator size="small" color={theme.accent} />
+                          <Text style={{ color: colors.textSecondary, fontSize: 12 }}>{s.loadingArchive}</Text>
+                        </View>
+                      )}
+                      <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
+                        {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query))}
+                      </View>
+                      {searchFilter !== 'youtube' && (
+                        <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>
+                          <TouchableOpacity
+                            onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
+                            style={[styles.actionBtn, { backgroundColor: theme.card }]}>
+                            <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
+                              {isRTL ? '▶ فتح البحث في YouTube Music (داخل التطبيق)' : '▶ Open Search in YouTube Music (In-App)'}
+                            </Text>
+                          </TouchableOpacity>
+                          <Text style={{ color: colors.textMuted, fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
+                            {isRTL
+                              ? 'ملاحظة: يفتح YouTube Music الآن داخل التطبيق مباشرة عبر متصفح مدمج آمن يدعم تسجيل الدخول بـ Google، بينما المقاطع القابلة للتنزيل والكلمات المتزامنة تعمل من Archive وAudius وملفاتك.'
+                              : 'YouTube Music now opens right inside the app via the built-in secure browser (supporting Google sign-in), while full downloads & synced lyrics work from Archive, Audius, and your Files.'}
+                          </Text>
+                        </View>
+                      )}
+                    </>
+                  )
+                ) : (state.recentSearchTracks?.length || 0) > 0 || state.recentSearches.length > 0 ? (
+                  <View style={{ paddingTop: 4 }}>
+                    {/* Header: Recent searches + Clear */}
+                    <View
+                      style={{
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingHorizontal: 16,
+                        marginBottom: 12,
+                      }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>
+                        {isRTL ? 'عمليات البحث الأخيرة' : 'Recent searches'}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => persist((prev) => ({ ...prev, recentSearches: [], recentSearchTracks: [] }))}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                        <Text style={{ color: theme.accent, fontSize: 13.5, fontWeight: '600' }}>
+                          {isRTL ? 'مسح السجل' : 'Clear'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* 1. Horizontal Thumbnail Row (Recently Opened Search Results) */}
+                    {(state.recentSearchTracks?.length || 0) > 0 && (
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        keyboardShouldPersistTaps="handled"
+                        contentContainerStyle={{ paddingHorizontal: 16, gap: 12, marginBottom: 14 }}>
+                        {(state.recentSearchTracks || []).slice(0, 15).map((t) => (
+                          <TouchableOpacity
+                            key={`rst-${t.id}`}
+                            activeOpacity={0.8}
+                            onPress={() => playTrack(t, state.recentSearchTracks || [])}
+                            onLongPress={() => openTrackMenu(t)}
+                            delayLongPress={320}
+                            style={{ width: 110 }}>
+                            <View style={{ position: 'relative' }}>
+                              <Artwork uri={t.artworkURL} size={110} radius={10} accent={theme.accent} iconSize={26} />
+                              {isTrackDownloaded(t) && (
+                                <View style={{ position: 'absolute', bottom: 5, right: 5 }} pointerEvents="none">
+                                  <DownloadedCheckBadge size={13} />
+                                </View>
+                              )}
+                            </View>
+                            <Text
+                              numberOfLines={1}
+                              style={{
+                                color: colors.text,
+                                fontSize: 12.5,
+                                fontWeight: '600',
+                                marginTop: 6,
+                                textAlign: isRTL ? 'right' : 'left',
+                              }}>
+                              {cleanTrackTitle(t.title)}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
+                    )}
+
+                    {/* 2. Vertical List of Recent Text Search Queries */}
+                    {state.recentSearches.map((r) => (
+                      <TouchableOpacity
+                        key={`rsq-${r}`}
+                        activeOpacity={0.65}
+                        onPress={() => {
+                          setQuery(r);
+                          runSearch(r, searchFilter, true);
+                        }}
+                        onLongPress={() => {
+                          Alert.alert(
+                            r,
+                            isRTL ? 'حذف من سجل البحث؟' : 'Remove from search history?',
+                            [
+                              { text: s.cancel, style: 'cancel' },
+                              {
+                                text: isRTL ? 'حذف' : 'Remove',
+                                style: 'destructive',
+                                onPress: () =>
+                                  persist((prev) => ({
+                                    ...prev,
+                                    recentSearches: prev.recentSearches.filter((x) => x !== r),
+                                  })),
+                              },
+                            ],
+                          );
+                        }}
+                        style={{
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          paddingHorizontal: 16,
+                          paddingVertical: 11,
+                          gap: 14,
+                        }}>
+                        <HistoryClockIcon size={18} color={colors.textMuted} />
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            flex: 1,
+                            color: colors.text,
+                            fontSize: 15,
+                            fontWeight: '500',
+                            textAlign: isRTL ? 'right' : 'left',
+                          }}>
+                          {r}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => {
+                            setQuery(r);
+                            searchInputRef.current?.focus();
+                          }}
+                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                          accessibilityLabel={isRTL ? 'تعبئة البحث' : 'Fill search'}
+                          style={{ padding: 4 }}>
+                          <DiagonalFillArrowIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                        </TouchableOpacity>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : (
+                  <View style={{ paddingTop: 64, paddingHorizontal: 24, alignItems: 'center' }}>
+                    <Text style={{ color: colors.textMuted, fontSize: 14.5, textAlign: 'center' }}>
+                      {isRTL ? 'لا يوجد سجل بحث بعد' : 'No recent searches yet'}
+                    </Text>
+                  </View>
+                )}
+              </ScrollView>
+            </KeyboardAvoidingView>
+          </SafeAreaView>
         )}
       </View>
 

@@ -50,6 +50,7 @@ export interface PersistedState {
   fileFolders?: FileFolder[];
   recentlyPlayed: Track[];
   recentSearches: string[];
+  recentSearchTracks?: Track[];
   offlineTracks: Track[];
   customLyrics: Record<string, string>;
   themeStyle: ThemeStyle;
