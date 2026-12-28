@@ -64,17 +64,46 @@ export interface YouTubeSearchResponse {
   error?: string;
 }
 
+const YT_CACHE_TTL_MS = 5 * 60 * 1000;
+const YT_CACHE_MAX = 40;
+const ytSearchCache = new Map<string, { tracks: Track[]; ts: number }>();
+let ytCooldownUntil = 0;
+
+export function isYouTubeRateLimited(): boolean {
+  return Date.now() < ytCooldownUntil;
+}
+
 /**
  * YouTube search returning playable tracks for the built-in official YouTube IFrame Player API.
  * By default fetches metadata from `${API_BASE_URL}/search?q=...` (and preserves `item.url` for copy-link).
  * Never extracts direct YouTube audio streams; tapping a result opens the built-in official player.
  */
-export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 16): Promise<YouTubeSearchResponse> {
+export async function searchYouTubeAPI(
+  query: string,
+  apiKey = '',
+  maxResults = 16,
+  options?: { signal?: AbortSignal; isBackground?: boolean },
+): Promise<YouTubeSearchResponse> {
   const q = query.trim();
   const key = apiKey.trim();
   if (!q) return { tracks: [] };
 
+  const cacheKey = `${key ? 'g' : 'p'}|${q.toLowerCase()}`;
+  const cached = ytSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < YT_CACHE_TTL_MS) {
+    return { tracks: cached.tracks.slice(0, maxResults) };
+  }
+
+  if (options?.isBackground && isYouTubeRateLimited()) {
+    return { tracks: [], error: 'HTTP 429: Rate limit cooldown' };
+  }
+
   const ctrl = new AbortController();
+  const onExternalAbort = () => ctrl.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) return { tracks: [] };
+    options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
     if (!key) {
@@ -85,8 +114,11 @@ export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 
       );
       const pData = await pRes.json().catch(() => null);
       if (!pRes.ok) {
-        const msg = pData?.detail || pData?.error || `HTTP ${pRes.status}`;
-        return { tracks: [], error: String(msg) };
+        const msg = String(pData?.detail || pData?.error || `HTTP ${pRes.status}`);
+        if (pRes.status === 429 || /429|too many requests/i.test(msg)) {
+          ytCooldownUntil = Date.now() + 90_000;
+        }
+        return { tracks: [], error: msg };
       }
       const rawResults: any[] = Array.isArray(pData?.results) ? pData.results : [];
       const tracks: Track[] = [];
@@ -109,9 +141,15 @@ export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 
           source: 'youtube' as const,
           notes: '',
         });
-        if (tracks.length >= maxResults) break;
       }
-      return { tracks };
+      if (tracks.length > 0) {
+        if (ytSearchCache.size >= YT_CACHE_MAX) {
+          const oldest = ytSearchCache.keys().next().value;
+          if (oldest !== undefined) ytSearchCache.delete(oldest);
+        }
+        ytSearchCache.set(cacheKey, { tracks, ts: Date.now() });
+      }
+      return { tracks: tracks.slice(0, maxResults) };
     }
 
     const searchURL =
@@ -122,6 +160,7 @@ export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 
     const data = await res.json();
     if (!res.ok) {
       const msg = data?.error?.message || `HTTP ${res.status}`;
+      if (res.status === 429) ytCooldownUntil = Date.now() + 90_000;
       return { tracks: [], error: msg };
     }
     const items: any[] = Array.isArray(data?.items) ? data.items : [];
@@ -170,11 +209,22 @@ export async function searchYouTubeAPI(query: string, apiKey = '', maxResults = 
         };
       });
 
+    if (tracks.length > 0) {
+      if (ytSearchCache.size >= YT_CACHE_MAX) {
+        const oldest = ytSearchCache.keys().next().value;
+        if (oldest !== undefined) ytSearchCache.delete(oldest);
+      }
+      ytSearchCache.set(cacheKey, { tracks, ts: Date.now() });
+    }
     return { tracks };
   } catch (e: any) {
+    if (e?.name === 'AbortError') return { tracks: [] };
     return { tracks: [], error: e?.message || 'Network error' };
   } finally {
     clearTimeout(timer);
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 

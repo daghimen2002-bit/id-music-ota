@@ -49,7 +49,7 @@ import {
   searchJamendoAPI,
   searchYouTubeAPI,
 } from './src/services/youtube';
-import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, sanitizeDownloadedFilename } from './src/services/metadata';
+import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   enableArtworkCachingAfterBoot,
@@ -276,6 +276,7 @@ function AppInner() {
   const [hasSearched, setHasSearched] = useState(false);
   const searchTokenRef = useRef(0);
   const searchDebounceRef = useRef<any>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
   const [ytApiKey, setYtApiKey] = useState('');
   const [ytKeyDraft, setYtKeyDraft] = useState('');
   const [jamendoClientId, setJamendoClientId] = useState('');
@@ -1548,10 +1549,25 @@ function AppInner() {
     [persist],
   );
 
+  const formatYtSearchError = useCallback((err?: string): string | null => {
+    if (!err) return null;
+    if (/429|too many requests|rate limit/i.test(err)) {
+      return stateRef.current.language === 'ar'
+        ? 'تم الوصول للحد المؤقت لبحث YouTube (429). انتظر لحظة ثم أعد المحاولة — النتائج الأخرى متاحة بالأسفل.'
+        : 'YouTube search is temporarily rate-limited (429). Please retry in a moment — other results are shown below.';
+    }
+    return err;
+  }, []);
+
   const runSearch = useCallback(async (qOverride?: string, fOverride?: SearchFilter, saveHistory = true) => {
     const q = (qOverride ?? query).trim();
     const f = fOverride ?? searchFilter;
     if (!q) return;
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const ac = new AbortController();
+    searchAbortRef.current = ac;
     const tok = ++searchTokenRef.current;
     setHasSearched(true);
     setSearching(true);
@@ -1563,9 +1579,9 @@ function AppInner() {
     }
 
     if (f === 'youtube') {
-      const res = await searchYouTubeAPI(q, ytApiKey, 18);
+      const res = await searchYouTubeAPI(q, ytApiKey, 18, { signal: ac.signal, isBackground: false });
       if (searchTokenRef.current !== tok) return;
-      if (res.error) setYtSearchErr(res.error);
+      if (res.error) setYtSearchErr(formatYtSearchError(res.error));
       setSearchResults(res.tracks);
       setSearching(false);
       return;
@@ -1580,7 +1596,9 @@ function AppInner() {
       return;
     }
 
-    const ytPromise = f === 'all' ? searchYouTubeAPI(q, ytApiKey, 10) : Promise.resolve({ tracks: [] as Track[], error: undefined });
+    const ytPromise = f === 'all'
+      ? searchYouTubeAPI(q, ytApiKey, 10, { signal: ac.signal, isBackground: false })
+      : Promise.resolve({ tracks: [] as Track[], error: undefined });
     const jamPromise = f === 'all' && jamendoClientId ? searchJamendoAPI(q, jamendoClientId, 8) : Promise.resolve({ tracks: [] as Track[], error: undefined });
 
     const [{ tracks: fast, expansionHints }, ytRes, jamRes] = await Promise.all([
@@ -1590,7 +1608,7 @@ function AppInner() {
     ]);
     if (searchTokenRef.current !== tok) return;
     if (ytRes.error && f === 'all' && ytRes.error !== 'youtube_proxy_not_configured') {
-      setYtSearchErr(ytRes.error);
+      setYtSearchErr(formatYtSearchError(ytRes.error));
     }
 
     const combined = [...ytRes.tracks, ...jamRes.tracks, ...fast];
@@ -1615,7 +1633,7 @@ function AppInner() {
       }
       setLoadingArch(false);
     }
-  }, [jamendoClientId, persist, query, searchFilter, ytApiKey]);
+  }, [formatYtSearchError, jamendoClientId, persist, query, searchFilter, ytApiKey]);
 
   const openPlaylist = useCallback(async (pl: Playlist) => {
     setActivePlaylist(pl);
@@ -1635,21 +1653,25 @@ function AppInner() {
   const triedEnrichRef = useRef<Set<string>>(new Set());
 
   const enrichLocalBatch = useCallback(async (tracks: Track[]): Promise<Record<string, Partial<Track>>> => {
+    const persistedAttempted = await loadEnrichAttemptedIds();
     const candidates = tracks.filter(
       (t) =>
         t.source === 'local' &&
         !isTaglessUUIDTrack(t) &&
         (!t.artworkURL || isPlaceholderArtist(t.artist) || hasMessyDownloadedTitle(t.title)) &&
-        !triedEnrichRef.current.has(t.id),
+        !triedEnrichRef.current.has(t.id) &&
+        !persistedAttempted.has(t.id),
     );
     if (candidates.length === 0) return {};
 
     const patchMap: Record<string, Partial<Track>> = {};
-    for (const tr of candidates.slice(0, 20)) {
+    for (const tr of candidates.slice(0, 10)) {
       triedEnrichRef.current.add(tr.id);
+      persistedAttempted.add(tr.id);
       const patch = await enrichLocalTrack(tr);
       if (patch) patchMap[tr.id] = patch;
     }
+    await saveEnrichAttemptedIds(persistedAttempted);
     const ids = Object.keys(patchMap);
     if (ids.length === 0) return {};
 
@@ -3216,7 +3238,7 @@ function AppInner() {
                       if (trimmed.length >= 2) {
                         searchDebounceRef.current = setTimeout(() => {
                           runSearch(trimmed, searchFilter, false);
-                        }, 350);
+                        }, 500);
                       }
                     }}
                     onSubmitEditing={() => {
