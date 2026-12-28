@@ -49,7 +49,7 @@ import {
   searchJamendoAPI,
   searchYouTubeAPI,
 } from './src/services/youtube';
-import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
+import { clearEnrichAttemptedId, enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   enableArtworkCachingAfterBoot,
@@ -1667,8 +1667,13 @@ function AppInner() {
     const patchMap: Record<string, Partial<Track>> = {};
     for (const tr of candidates.slice(0, 10)) {
       triedEnrichRef.current.add(tr.id);
-      persistedAttempted.add(tr.id);
-      const patch = await enrichLocalTrack(tr);
+      let transientFail = false;
+      const patch = await enrichLocalTrack(tr, () => {
+        transientFail = true;
+      });
+      if (!transientFail) {
+        persistedAttempted.add(tr.id);
+      }
       if (patch) patchMap[tr.id] = patch;
     }
     await saveEnrichAttemptedIds(persistedAttempted);
@@ -2253,6 +2258,13 @@ function AppInner() {
         artworkURL: merged.artworkURL || '',
       });
     }
+    triedEnrichRef.current.delete(trackId);
+    clearEnrichAttemptedId(trackId).then(() => {
+      const updated = stateRef.current.offlineTracks.find((x) => x.id === trackId);
+      if (updated && !updated.artworkURL) {
+        enrichLocalBatchRef.current?.([updated]);
+      }
+    }).catch(() => {});
   }, [persist]);
 
   const pinnedTracksRef = useRef<Track[]>(pinnedTracks);

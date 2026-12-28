@@ -349,7 +349,10 @@ export async function clearEnrichAttemptedId(trackId: string): Promise<void> {
  * Enriches an imported/downloaded local track with cleaned title/artist and high-res cover art
  * when artwork is missing, artist is a placeholder/domain, or filename has downloader junk.
  */
-export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | null> {
+export async function enrichLocalTrack(
+  track: Track,
+  onTransientFailure?: () => void,
+): Promise<Partial<Track> | null> {
   if (isTaglessUUIDTrack(track)) return null;
   const needsArt = !track.artworkURL;
   const needsArtist = isPlaceholderArtist(track.artist);
@@ -400,29 +403,40 @@ export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | n
 
   // 2. Secondary fallback (severely throttled): YouTube search only when iTunes/Deezer found nothing
   const q = `${lookupArtist} ${lookupTitle}`.trim();
-  if (q.length >= 3 && !isYouTubeRateLimited() && bgYoutubeCallsUsed < BG_YT_SESSION_CAP) {
-    const waitMs = BG_YT_MIN_INTERVAL_MS - (Date.now() - lastBgYoutubeCallAt);
-    if (waitMs > 0) {
-      await new Promise((r) => setTimeout(r, waitMs));
-    }
-    if (!isYouTubeRateLimited() && bgYoutubeCallsUsed < BG_YT_SESSION_CAP) {
-      bgYoutubeCallsUsed += 1;
-      lastBgYoutubeCallAt = Date.now();
-      try {
-        const yt = await searchYouTubeAPI(q, '', 3, { isBackground: true });
-        const hit = yt.tracks.find((x) => Boolean(x.artworkURL)) || yt.tracks[0];
-        if (hit) {
-          if (needsArt && hit.artworkURL) patch.artworkURL = hit.artworkURL;
-          if (needsArtist && hit.artist && !isPlaceholderArtist(hit.artist)) patch.artist = hit.artist;
-          if (needsTitle && hit.title) {
-            const cleanYt = sanitizeDownloadedFilename(hit.title, hit.artist);
-            if (cleanYt.title) patch.title = cleanYt.title;
+  if (q.length >= 3) {
+    if (isYouTubeRateLimited() || bgYoutubeCallsUsed >= BG_YT_SESSION_CAP) {
+      onTransientFailure?.();
+    } else {
+      const waitMs = BG_YT_MIN_INTERVAL_MS - (Date.now() - lastBgYoutubeCallAt);
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      if (isYouTubeRateLimited() || bgYoutubeCallsUsed >= BG_YT_SESSION_CAP) {
+        onTransientFailure?.();
+      } else {
+        bgYoutubeCallsUsed += 1;
+        lastBgYoutubeCallAt = Date.now();
+        try {
+          const yt = await searchYouTubeAPI(q, '', 3, { isBackground: true });
+          if (yt.error) {
+            onTransientFailure?.();
           }
-          if (hit.youtubeVideoId && !track.youtubeVideoId) {
-            patch.youtubeVideoId = hit.youtubeVideoId;
+          const hit = yt.tracks.find((x) => Boolean(x.artworkURL)) || yt.tracks[0];
+          if (hit) {
+            if (needsArt && hit.artworkURL) patch.artworkURL = hit.artworkURL;
+            if (needsArtist && hit.artist && !isPlaceholderArtist(hit.artist)) patch.artist = hit.artist;
+            if (needsTitle && hit.title) {
+              const cleanYt = sanitizeDownloadedFilename(hit.title, hit.artist);
+              if (cleanYt.title) patch.title = cleanYt.title;
+            }
+            if (hit.youtubeVideoId && !track.youtubeVideoId) {
+              patch.youtubeVideoId = hit.youtubeVideoId;
+            }
           }
+        } catch {
+          onTransientFailure?.();
         }
-      } catch {}
+      }
     }
   }
 
