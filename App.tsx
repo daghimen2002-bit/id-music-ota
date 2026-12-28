@@ -69,7 +69,7 @@ import {
   loadPinnedTracks,
   savePinnedTracks,
 } from './src/services/ytmSpeedDial';
-import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
+import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, getColorName, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
   GENRES,
@@ -282,7 +282,7 @@ function AppInner() {
   const trackStartedAtRef = useRef(0);
   const lastTrackEndRef = useRef(0);
   const currentTrackRef = useRef<Track | null>(currentTrack);
-  const playTrackRef = useRef<((t: Track, list?: Track[]) => void) | null>(null);
+  const playTrackRef = useRef<((t: Track, list?: Track[], options?: { silent?: boolean }) => void) | null>(null);
   const enrichLocalBatchRef = useRef<((tracks: Track[]) => Promise<void>) | null>(null);
   const playNextRef = useRef<(() => void) | null>(null);
   const playPrevRef = useRef<(() => void) | null>(null);
@@ -503,9 +503,10 @@ function AppInner() {
     return { ...onlineOnly, isOffline: false };
   }, []);
 
-  const playTrack = useCallback((track: Track, list?: Track[]) => {
+  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean }) => {
     const seq = ++ytResolveSeqRef.current;
     const fresh = resolveTrack(track);
+    const silent = Boolean(options?.silent);
 
     if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
       // Show in NowPlaying immediately while resolving direct AVPlayer stream for background playback
@@ -536,7 +537,7 @@ function AppInner() {
       setDuration(fresh.duration || 0);
       setIsBuffering(true);
       setIsPlaying(true);
-      setShowNowPlaying(true);
+      if (!silent) setShowNowPlaying(true);
       NativeAudio.pause();
 
       recordTrackPlay(fresh).catch(() => {});
@@ -562,9 +563,9 @@ function AppInner() {
           setIsBuffering(false);
           isPlayingRef.current = false;
           setIsPlaying(false);
-          setShowNowPlaying(false);
+          if (!silent) setShowNowPlaying(false);
           setActiveYTTrack(fresh);
-          setYtExpanded(true);
+          if (!silent) setYtExpanded(true);
         }
       });
       return;
@@ -630,7 +631,7 @@ function AppInner() {
     setCurrentTime(0);
     setDuration(fresh.duration || 0);
     setIsPlaying(true);
-    setShowNowPlaying(true);
+    if (!silent) setShowNowPlaying(true);
 
     NativeAudio.play(playURL, {
       id: fresh.id,
@@ -680,10 +681,10 @@ function AppInner() {
     if (idxRef.current + 1 < q.length) {
       const ni = idxRef.current + 1;
       setCurrentIndex(ni);
-      playTrack(q[ni]);
+      playTrack(q[ni], undefined, { silent: true });
     } else if (repeatRef.current === 'all') {
       setCurrentIndex(0);
-      playTrack(q[0]);
+      playTrack(q[0], undefined, { silent: true });
     } else {
       NativeAudio.pause();
       setIsPlaying(false);
@@ -709,11 +710,11 @@ function AppInner() {
     if (idxRef.current - 1 >= 0) {
       const pi = idxRef.current - 1;
       setCurrentIndex(pi);
-      playTrack(q[pi]);
+      playTrack(q[pi], undefined, { silent: true });
     } else if (repeatRef.current === 'all') {
       const last = q.length - 1;
       setCurrentIndex(last);
-      playTrack(q[last]);
+      playTrack(q[last], undefined, { silent: true });
     } else {
       restart();
     }
@@ -1004,7 +1005,7 @@ function AppInner() {
           lastTrackEndRef.current = now;
           const ct = currentTrackRef.current;
           if (repeatRef.current === 'one' && ct) {
-            playTrackRef.current?.(ct);
+            playTrackRef.current?.(ct, undefined, { silent: true });
           } else {
             playNextRef.current?.();
           }
@@ -2707,10 +2708,10 @@ function AppInner() {
                     styles.tabItem,
                     active && { backgroundColor: colors.tabActivePill },
                   ]}>
-                  {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
-                  {id === 'browse' && <TabExploreIcon size={21} color={iconColor} active={active} />}
-                  {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
-                  {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
+                  {id === 'home' && <TabHomeIcon size={25} color={iconColor} active={active} bgColor={colors.bg} />}
+                  {id === 'browse' && <TabExploreIcon size={24} color={iconColor} active={active} />}
+                  {id === 'library' && <TabLibraryIcon size={25} color={iconColor} active={active} bgColor={colors.bg} />}
+                  {id === 'search' && <TabSearchIcon size={25} color={iconColor} active={active} />}
                 </TouchableOpacity>
               );
             })}
@@ -2734,6 +2735,11 @@ function AppInner() {
         isFavorite={currentTrack ? isFav(currentTrack.id) : false}
         isDownloaded={currentTrack ? isDl(currentTrack.id) : false}
         hapticsEnabled={state.hapticsEnabled}
+        hapticsIntensity={state.hapticsIntensity}
+        onChangeHapticsIntensity={(lv) => {
+          persist((prev) => ({ ...prev, hapticsEnabled: true, hapticsIntensity: lv }));
+          NativeAudio.setHaptics(true, INTENSITY_VAL[lv]);
+        }}
         supportsHaptics={supportsHaptics}
         hapticsState={hapticsState}
         outputLatency={outputLatency}
@@ -2926,10 +2932,10 @@ function AppInner() {
           </View>
 
           <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 60, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
-            {/* Google Account & Cloud History Sync */}
+            {/* iD Music Account & Cloud Sync */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
-                {isRTL ? 'حساب Google والمزامنة السحابية' : 'Google Account & Cloud Sync'}
+              <Text style={[styles.setHead, { textTransform: 'none', textAlign: isRTL ? 'right' : 'left' }]}>
+                iD MUSIC ACCOUNT
               </Text>
               {cloudSession ? (
                 <>
@@ -2939,11 +2945,6 @@ function AppInner() {
                   <Text style={{ color: colors.textSecondary, fontSize: 13, textAlign: isRTL ? 'right' : 'left' }}>
                     {cloudSession.email}
                   </Text>
-                  {cloudSession.lastSyncedAt && (
-                    <Text style={{ color: '#4ADE80', fontSize: 11.5, marginTop: 2, textAlign: isRTL ? 'right' : 'left' }}>
-                      {isRTL ? 'آخر مزامنة: ' : 'Last synced: '}{cloudSession.lastSyncedAt.slice(0, 19).replace('T', ' ')}
-                    </Text>
-                  )}
                   <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
                     <TouchableOpacity
                       disabled={cloudBusy}
@@ -2967,8 +2968,16 @@ function AppInner() {
                           setCloudMsg(isRTL ? 'فشلت المزامنة — أعد المحاولة.' : 'Sync failed — retry.');
                         }
                       }}
-                      style={[styles.playAllBtn, { backgroundColor: theme.accent, flex: 1 }]}>
-                      <Text style={{ color: '#FFF', fontWeight: '700' }}>{cloudBusy ? '...' : (isRTL ? 'مزامنة الآن' : 'Sync Now')}</Text>
+                      style={[
+                        styles.playAllBtn,
+                        {
+                          backgroundColor: theme.accent,
+                          borderWidth: colors.accentBtnBorder !== 'transparent' ? 1 : 0,
+                          borderColor: colors.accentBtnBorder,
+                          flex: 1,
+                        },
+                      ]}>
+                      <Text style={{ color: colors.accentContrast, fontWeight: '700' }}>{cloudBusy ? '...' : (isRTL ? 'مزامنة الآن' : 'Sync Now')}</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={async () => {
@@ -3010,7 +3019,7 @@ function AppInner() {
                     <Text style={{ color: isDark ? '#111111' : '#FFFFFF', fontWeight: '800', fontSize: 15 }}>
                       {cloudBusy
                         ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
-                        : isRTL ? 'متابعة بحساب Google' : 'Continue with Google'}
+                        : isRTL ? 'تسجيل الدخول عبر Google' : 'Log in by Google'}
                     </Text>
                   </TouchableOpacity>
 
@@ -3128,10 +3137,10 @@ function AppInner() {
                   />
                   <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                     <Text style={{ color: colors.text, fontSize: 14.5, fontWeight: '700' }}>
-                      {isRTL ? 'اللون المميز' : 'Accent Color'}
+                      iD Colour
                     </Text>
                     <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
-                      {isRTL ? activeAccentPreset.labelAr : activeAccentPreset.labelEn}
+                      {getColorName(theme.accent, isRTL)}
                     </Text>
                   </View>
                 </View>
@@ -3150,41 +3159,6 @@ function AppInner() {
                   <Text style={{ color: state.language === l ? theme.accent : '#666', fontSize: 18 }}>{state.language === l ? '✓' : ''}</Text>
                 </TouchableOpacity>
               ))}
-            </View>
-
-            {/* Music Haptics */}
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>Haptic Music</Text>
-              {supportsHaptics ? (
-                <>
-                  <View style={styles.setRow}>
-                    <Text style={{ color: colors.text, fontSize: 15 }}>Haptic Music</Text>
-                    <Switch value={state.hapticsEnabled} onValueChange={(v) => persist((prev) => ({ ...prev, hapticsEnabled: v }))} trackColor={{ true: theme.accent }} />
-                  </View>
-                  {state.hapticsEnabled && (
-                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                      {(['light', 'medium', 'strong'] as HapticsIntensity[]).map((lv) => (
-                        <TouchableOpacity
-                          key={lv}
-                          onPress={() => persist((prev) => ({ ...prev, hapticsIntensity: lv }))}
-                          style={[
-                            styles.chip,
-                            {
-                              flex: 1,
-                              alignItems: 'center',
-                              backgroundColor: state.hapticsIntensity === lv ? theme.accent : colors.chipBg,
-                              borderColor: state.hapticsIntensity === lv ? colors.accentBtnBorder || theme.accent : colors.border,
-                            },
-                          ]}>
-                          <Text style={{ color: state.hapticsIntensity === lv ? colors.accentContrast : colors.text, fontWeight: '700' }}>{s[lv]}</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  )}
-                </>
-              ) : (
-                <Text style={{ color: colors.textMuted, fontSize: 13 }}>{s.hapticsUnsupported}</Text>
-              )}
             </View>
 
             {/* Storage & Downloads */}
@@ -3242,7 +3216,7 @@ function AppInner() {
                       }}
                     />
                     <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800' }}>
-                      {isRTL ? 'اختر اللون المميز' : 'Choose Accent Color'}
+                      iD Colour
                     </Text>
                   </View>
                   <TouchableOpacity

@@ -388,6 +388,7 @@ export async function resolveYouTubeDirectStream(videoId: string): Promise<strin
   const cached = ytStreamCache.get(videoId);
   if (cached) return cached;
   try {
+    // 1. Try on-device InnerTube extraction and verify it is playable WITHOUT custom headers (since IDAudioModule AVURLAsset uses options:nil)
     const { response } = await extractYouTubeDirectOnDevice(videoId);
     const fmts = response?.formats || [];
     const pick =
@@ -395,8 +396,44 @@ export async function resolveYouTubeDirectStream(videoId: string): Promise<strin
       fmts.find((f) => f.ext === 'm4a') ||
       fmts.find((f) => f.ext === 'mp4');
     if (pick?.download_url) {
-      ytStreamCache.set(videoId, pick.download_url);
-      return pick.download_url;
+      const headerlessProbe = await probeStreamReachable(pick.download_url, undefined, pick.filesize);
+      if (headerlessProbe.ok) {
+        ytStreamCache.set(videoId, pick.download_url);
+        return pick.download_url;
+      }
+    }
+
+    // 2. Fallback to backend /extract (if configured) and verify headerless AVPlayer reachability
+    const base = normalizeBase(API_BASE_URL);
+    if (!isPlaceholderBase(base)) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
+      try {
+        const res = await fetch(`${base}/extract`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ url: `https://www.youtube.com/watch?v=${videoId}` }),
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data: ExtractResponse = await res.json();
+          const apiFmts = Array.isArray(data?.formats) ? data.formats : [];
+          const apiPick =
+            apiFmts.find((f) => f.ext === 'm4a') ||
+            apiFmts.find((f) => f.ext === 'mp3') ||
+            apiFmts.find((f) => f.ext === 'mp4');
+          if (apiPick?.download_url) {
+            const probe = await probeStreamReachable(apiPick.download_url, undefined, apiPick.filesize);
+            if (probe.ok) {
+              ytStreamCache.set(videoId, apiPick.download_url);
+              return apiPick.download_url;
+            }
+          }
+        }
+      } catch {
+        clearTimeout(timer);
+      }
     }
   } catch {}
   return null;

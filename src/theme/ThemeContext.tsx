@@ -102,6 +102,83 @@ export function isLightColor(hex: string): boolean {
   return getRelativeLuminance(hex) > 0.65;
 }
 
+export function getColorName(hex: string, isRTL: boolean): string {
+  const { r, g, b } = hexToRgb(hex);
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = ((max + min) / 2) * 100;
+
+  let s = 0;
+  let h = 0;
+  if (d > 0) {
+    s = (d / (1 - Math.abs(2 * (l / 100) - 1))) * 100;
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+    else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+    else h = ((rn - gn) / d + 4) * 60;
+  }
+
+  const pick = (ar: string, en: string) => (isRTL ? ar : en);
+
+  if (s < 12) {
+    if (l >= 96) return pick('أبيض', 'White');
+    if (l >= 76) return pick('رمادي فاتح', 'Light Gray');
+    if (l >= 48) return pick('رمادي', 'Gray');
+    if (l >= 24) return pick('فحمي', 'Charcoal');
+    if (l >= 6) return pick('رمادي داكن', 'Dark Charcoal');
+    return pick('أسود', 'Black');
+  }
+
+  if (h >= 340 || h < 14) {
+    if (l < 30) return pick('عنابي', 'Burgundy');
+    if (l > 68) return pick('وردي ناعم', 'Soft Rose');
+    return pick('أحمر قرمزي', 'Crimson');
+  }
+  if (h < 30) {
+    if (l > 65) return pick('خوخي', 'Peach');
+    return pick('مرجاني', 'Coral');
+  }
+  if (h < 45) {
+    if (l < 32) return pick('برونزي', 'Bronze');
+    return pick('كهرماني', 'Amber');
+  }
+  if (h < 62) {
+    if (l > 68) return pick('ذهبي فاتح', 'Light Gold');
+    return pick('ذهبي', 'Gold');
+  }
+  if (h < 95) return pick('ليموني', 'Lime');
+  if (h < 150) {
+    if (l < 32) return pick('أخضر داكن', 'Forest Green');
+    if (l > 66) return pick('أخضر نعناعي', 'Mint');
+    return pick('أخضر زمردي', 'Emerald');
+  }
+  if (h < 200) {
+    if (l > 68) return pick('أزرق مائي', 'Aqua');
+    return pick('فيروزي', 'Teal');
+  }
+  if (h < 225) {
+    if (l > 62) return pick('أزرق سماوي', 'Sky Blue');
+    if (l < 30) return pick('كحلي', 'Navy Blue');
+    return pick('أزرق ملكي', 'Royal Blue');
+  }
+  if (h < 252) {
+    if (l < 32) return pick('نيلي داكن', 'Deep Indigo');
+    return pick('نيلي', 'Indigo');
+  }
+  if (h < 285) {
+    if (l > 66) return pick('لافندر', 'Lavender');
+    return pick('بنفسجي', 'Purple');
+  }
+  if (h < 325) {
+    if (l > 68) return pick('أوركيد', 'Orchid');
+    return pick('أرجواني', 'Magenta');
+  }
+  return pick('وردي', 'Rose');
+}
+
 export interface ThemeColors {
   bg: string;
   card: string;

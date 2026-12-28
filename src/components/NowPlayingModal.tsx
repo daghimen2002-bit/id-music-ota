@@ -11,6 +11,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  Vibration,
   View,
 } from 'react-native';
 import { Artwork } from './Artwork';
@@ -36,6 +37,7 @@ interface Props {
   isFavorite: boolean;
   isDownloaded: boolean;
   hapticsEnabled: boolean;
+  hapticsIntensity?: 'light' | 'medium' | 'strong';
   supportsHaptics: boolean;
   hapticsState?: 'idle' | 'analyzing' | 'synced' | 'apple';
   outputLatency?: number;
@@ -53,6 +55,7 @@ interface Props {
   onCycleRepeat: () => void;
   onToggleFavorite: () => void;
   onToggleHaptics: () => void;
+  onChangeHapticsIntensity?: (level: 'light' | 'medium' | 'strong') => void;
   onChangeSpeed: (rate: number) => void;
   onDownload: () => void;
   onSelectTrack: (t: Track) => void;
@@ -81,6 +84,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   isFavorite,
   isDownloaded,
   hapticsEnabled,
+  hapticsIntensity = 'medium',
   supportsHaptics,
   hapticsState = 'idle',
   outputLatency = 0,
@@ -98,6 +102,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   onCycleRepeat,
   onToggleFavorite,
   onToggleHaptics,
+  onChangeHapticsIntensity,
   onChangeSpeed,
   onDownload,
   onSelectTrack,
@@ -111,6 +116,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [panel, setPanel] = useState<'lyrics' | 'art' | 'queue'>('lyrics');
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [showShareLyrics, setShowShareLyrics] = useState(false);
+  const [showHapticPicker, setShowHapticPicker] = useState(false);
   const [draft, setDraft] = useState('');
   const ambientFade = useRef(new Animated.Value(1)).current;
 
@@ -711,6 +717,8 @@ export const NowPlayingModal: React.FC<Props> = ({
             {supportsHaptics && (
               <TouchableOpacity
                 onPress={onToggleHaptics}
+                onLongPress={() => setShowHapticPicker(true)}
+                delayLongPress={280}
                 activeOpacity={0.75}
                 accessibilityLabel={isRTL ? 'الاهتزاز' : 'Haptics'}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -749,6 +757,54 @@ export const NowPlayingModal: React.FC<Props> = ({
             </TouchableOpacity>
           </View>
         </SafeAreaView>
+
+        {/* Compact Frosted Haptic Intensity Picker Popover (Long-Press) */}
+        {showHapticPicker && (
+          <View style={styles.hapticOverlay}>
+            <TouchableOpacity
+              activeOpacity={1}
+              onPress={() => setShowHapticPicker(false)}
+              style={StyleSheet.absoluteFillObject}
+            />
+            <View style={[styles.hapticPopover, { borderColor: accent + '55' }]}>
+              <Text style={styles.hapticPopTitle}>
+                {isRTL ? 'شدة الاهتزاز' : 'Haptic Intensity'}
+              </Text>
+              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
+                {([
+                  { key: 'light' as const, labelAr: 'خفيف', labelEn: 'Light', ms: 12 },
+                  { key: 'medium' as const, labelAr: 'متوسط', labelEn: 'Medium', ms: 24 },
+                  { key: 'strong' as const, labelAr: 'قوي', labelEn: 'Strong', ms: 42 },
+                ]).map((item) => {
+                  const active = hapticsIntensity === item.key;
+                  return (
+                    <TouchableOpacity
+                      key={item.key}
+                      activeOpacity={0.8}
+                      onPress={() => {
+                        Vibration.vibrate(item.ms);
+                        onChangeHapticsIntensity?.(item.key);
+                        setShowHapticPicker(false);
+                      }}
+                      style={[
+                        styles.hapticOpt,
+                        active && { backgroundColor: accent, borderColor: accent },
+                      ]}>
+                      <Text
+                        style={[
+                          styles.hapticOptTxt,
+                          active && { color: getContrastTextColor(accent), fontWeight: '800' },
+                        ]}>
+                        {isRTL ? item.labelAr : item.labelEn}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          </View>
+        )}
+
         <LyricsShareModal
           visible={showShareLyrics}
           track={track}
@@ -908,4 +964,43 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   modeTxt: { color: '#FFFFFFEE', fontSize: 13, fontWeight: '700' },
+  hapticOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    paddingBottom: 96,
+    paddingHorizontal: 24,
+    zIndex: 40,
+  },
+  hapticPopover: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: 'rgba(24, 24, 30, 0.94)',
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 16,
+    gap: 12,
+  },
+  hapticPopTitle: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  hapticOpt: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hapticOptTxt: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
 });
