@@ -73,10 +73,110 @@ export function isYouTubeRateLimited(): boolean {
   return Date.now() < ytCooldownUntil;
 }
 
+async function searchYouTubeInnerTube(
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal,
+): Promise<YouTubeSearchResponse> {
+  try {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20241126.01.00',
+            hl: /[\u0600-\u06FF]/.test(query) ? 'ar' : 'en',
+            gl: 'EG',
+          },
+        },
+        query,
+      }),
+      signal,
+    });
+    if (!res.ok) {
+      return { tracks: [], error: `YouTube InnerTube HTTP ${res.status}` };
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      return { tracks: [], error: 'Invalid YouTube response' };
+    }
+
+    const tracks: Track[] = [];
+    const seenIds = new Set<string>();
+    const stack: unknown[] = [data];
+    let visited = 0;
+
+    while (stack.length > 0 && tracks.length < maxResults && visited < 6000) {
+      const node = stack.pop();
+      visited += 1;
+      if (!node || typeof node !== 'object') continue;
+      if (Array.isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i -= 1) {
+          stack.push(node[i]);
+        }
+        continue;
+      }
+      const obj = node as Record<string, any>;
+      const vr = obj.videoRenderer;
+      if (vr && typeof vr === 'object' && typeof vr.videoId === 'string') {
+        const vid = extractYouTubeId(vr.videoId, '');
+        if (vid && !seenIds.has(vid)) {
+          seenIds.add(vid);
+          const titleRuns = Array.isArray(vr.title?.runs)
+            ? vr.title.runs.map((r: any) => String(r?.text || '')).join('')
+            : '';
+          const rawTitle = titleRuns || String(vr.title?.simpleText || 'YouTube Video');
+          const rawArtist =
+            vr.ownerText?.runs?.[0]?.text ||
+            vr.longBylineText?.runs?.[0]?.text ||
+            vr.shortBylineText?.runs?.[0]?.text ||
+            'YouTube';
+          const rawDur =
+            vr.lengthText?.simpleText ||
+            vr.lengthText?.runs?.[0]?.text ||
+            '';
+          const thumbs = Array.isArray(vr.thumbnail?.thumbnails) ? vr.thumbnail.thumbnails : [];
+          const bestThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : '';
+          const art = bestThumb ? String(bestThumb) : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+          tracks.push({
+            id: `yt-${vid}`,
+            youtubeVideoId: vid,
+            externalURL: `https://www.youtube.com/watch?v=${vid}`,
+            title: decodeHtml(rawTitle),
+            artist: decodeHtml(String(rawArtist)),
+            album: 'YouTube',
+            duration: parseDurationString(rawDur),
+            genre: 'YouTube',
+            artworkURL: art,
+            isDownloadable: false,
+            source: 'youtube' as const,
+            notes: '',
+          });
+        }
+        continue;
+      }
+      const vals = Object.values(obj);
+      for (let i = vals.length - 1; i >= 0; i -= 1) {
+        if (vals[i] && typeof vals[i] === 'object') {
+          stack.push(vals[i]);
+        }
+      }
+    }
+
+    return { tracks };
+  } catch (e: any) {
+    if (e?.name === 'AbortError') return { tracks: [] };
+    return { tracks: [], error: e?.message || 'Network error' };
+  }
+}
+
 /**
  * YouTube search returning playable tracks for the built-in official YouTube IFrame Player API.
- * By default fetches metadata from `${API_BASE_URL}/search?q=...` (and preserves `item.url` for copy-link).
- * Never extracts direct YouTube audio streams; tapping a result opens the built-in official player.
+ * By default fetches metadata from `${API_BASE_URL}/search?q=...` and automatically falls back
+ * to direct YouTube InnerTube search when the proxy is rate-limited (429) or unreachable.
  */
 export async function searchYouTubeAPI(
   query: string,
@@ -107,49 +207,76 @@ export async function searchYouTubeAPI(
   const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
     if (!key) {
-      const base = API_BASE_URL.replace(/\/+$/, '');
-      const pRes = await fetch(
-        `${base}/search?q=${encodeURIComponent(q)}`,
-        { signal: ctrl.signal },
-      );
-      const pData = await pRes.json().catch(() => null);
-      if (!pRes.ok) {
-        const msg = String(pData?.detail || pData?.error || `HTTP ${pRes.status}`);
-        if (pRes.status === 429 || /429|too many requests/i.test(msg)) {
-          ytCooldownUntil = Date.now() + 90_000;
+      let proxyError: string | undefined;
+      let tracks: Track[] = [];
+
+      if (!isYouTubeRateLimited()) {
+        try {
+          const base = API_BASE_URL.replace(/\/+$/, '');
+          const pRes = await fetch(
+            `${base}/search?q=${encodeURIComponent(q)}`,
+            { signal: ctrl.signal },
+          );
+          const pData = await pRes.json().catch(() => null);
+          if (!pRes.ok) {
+            const msg = String(pData?.detail || pData?.error || `HTTP ${pRes.status}`);
+            if (pRes.status === 429 || /429|too many requests/i.test(msg)) {
+              ytCooldownUntil = Date.now() + 90_000;
+            }
+            proxyError = msg;
+          } else {
+            const rawResults: any[] = Array.isArray(pData?.results) ? pData.results : [];
+            for (const item of rawResults) {
+              const rawUrl = String(item?.url || '').trim();
+              const vid = extractYouTubeId(String(item?.id || ''), rawUrl);
+              if (!vid) continue;
+              const safeUrl = rawUrl || `https://www.youtube.com/watch?v=${vid}`;
+              tracks.push({
+                id: `yt-${vid}`,
+                youtubeVideoId: vid,
+                externalURL: safeUrl,
+                title: decodeHtml(String(item?.title || 'YouTube Video')),
+                artist: decodeHtml(String(item?.artist || 'YouTube')),
+                album: 'YouTube',
+                duration: parseDurationString(item?.duration),
+                genre: 'YouTube',
+                artworkURL: item?.thumbnail ? String(item.thumbnail) : undefined,
+                isDownloadable: false,
+                source: 'youtube' as const,
+                notes: '',
+              });
+            }
+          }
+        } catch (err: any) {
+          if (err?.name === 'AbortError' || ctrl.signal.aborted) {
+            return { tracks: [] };
+          }
+          proxyError = err?.message || 'Network error';
         }
-        return { tracks: [], error: msg };
+      } else {
+        proxyError = 'HTTP 429: Rate limit cooldown';
       }
-      const rawResults: any[] = Array.isArray(pData?.results) ? pData.results : [];
-      const tracks: Track[] = [];
-      for (const item of rawResults) {
-        const rawUrl = String(item?.url || '').trim();
-        const vid = extractYouTubeId(String(item?.id || ''), rawUrl);
-        if (!vid) continue;
-        const safeUrl = rawUrl || `https://www.youtube.com/watch?v=${vid}`;
-        tracks.push({
-          id: `yt-${vid}`,
-          youtubeVideoId: vid,
-          externalURL: safeUrl,
-          title: decodeHtml(String(item?.title || 'YouTube Video')),
-          artist: decodeHtml(String(item?.artist || 'YouTube')),
-          album: 'YouTube',
-          duration: parseDurationString(item?.duration),
-          genre: 'YouTube',
-          artworkURL: item?.thumbnail ? String(item.thumbnail) : undefined,
-          isDownloadable: false,
-          source: 'youtube' as const,
-          notes: '',
-        });
+
+      if (tracks.length === 0 && !ctrl.signal.aborted) {
+        const direct = await searchYouTubeInnerTube(q, maxResults, ctrl.signal);
+        if (direct.tracks.length > 0) {
+          tracks = direct.tracks;
+          proxyError = undefined;
+        } else if (!proxyError && direct.error) {
+          proxyError = direct.error;
+        }
       }
+
       if (tracks.length > 0) {
         if (ytSearchCache.size >= YT_CACHE_MAX) {
           const oldest = ytSearchCache.keys().next().value;
           if (oldest !== undefined) ytSearchCache.delete(oldest);
         }
         ytSearchCache.set(cacheKey, { tracks, ts: Date.now() });
+        return { tracks: tracks.slice(0, maxResults) };
       }
-      return { tracks: tracks.slice(0, maxResults) };
+
+      return { tracks: [], error: proxyError };
     }
 
     const searchURL =
