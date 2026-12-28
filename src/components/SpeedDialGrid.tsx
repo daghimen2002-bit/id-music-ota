@@ -10,11 +10,13 @@ import {
 } from 'react-native';
 import { cleanTrackTitle, type Track } from '../types';
 import { Artwork } from './Artwork';
+import { DownloadedCheckBadge } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
   tracks: Track[];
   pinnedIds: Set<string>;
+  downloadedIds?: Set<string>;
   accent: string;
   isRTL: boolean;
   refreshing?: boolean;
@@ -30,6 +32,7 @@ const MAX_PAGES = 3;
 export const SpeedDialGrid: React.FC<Props> = ({
   tracks,
   pinnedIds,
+  downloadedIds,
   accent,
   isRTL,
   onPlayTrack,
@@ -109,6 +112,12 @@ export const SpeedDialGrid: React.FC<Props> = ({
             <View style={[styles.grid, { gap }]}>
               {pageTracks.map((t) => {
                 const isPinned = pinnedIds.has(t.id);
+                const isDownloaded = Boolean(
+                  t.localPath ||
+                    t.localFileName ||
+                    downloadedIds?.has(t.id) ||
+                    (t.youtubeVideoId && (downloadedIds?.has(t.youtubeVideoId) || downloadedIds?.has(`yt-${t.youtubeVideoId}`))),
+                );
                 return (
                   <TouchableOpacity
                     key={t.id}
@@ -126,10 +135,15 @@ export const SpeedDialGrid: React.FC<Props> = ({
                     />
                     {/* Subtle bottom dark gradient scrim */}
                     <View style={styles.tileScrim} pointerEvents="none" />
-                    {/* Top-right Pin badge when pinned */}
-                    {isPinned && (
-                      <View style={styles.pinBadge} pointerEvents="none">
-                        <Text style={styles.pinIcon}>📌</Text>
+                    {/* Top-right Pin and/or Downloaded green checkmark (side-by-side, zero overlap) */}
+                    {(isPinned || isDownloaded) && (
+                      <View style={styles.topRightBadges} pointerEvents="none">
+                        {isPinned && (
+                          <View style={styles.pinBadge}>
+                            <Text style={styles.pinIcon}>📌</Text>
+                          </View>
+                        )}
+                        {isDownloaded && <DownloadedCheckBadge size={19} />}
                       </View>
                     )}
                     {/* 1-line bold white track title */}
@@ -225,10 +239,15 @@ const styles = StyleSheet.create({
     height: 38,
     backgroundColor: 'rgba(0, 0, 0, 0.62)',
   },
-  pinBadge: {
+  topRightBadges: {
     position: 'absolute',
     top: 6,
     right: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  pinBadge: {
     width: 22,
     height: 22,
     borderRadius: 11,

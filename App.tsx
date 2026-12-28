@@ -20,7 +20,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { NextIcon, NotificationBellIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
+import { DownloadedCheckBadge, NextIcon, NotificationBellIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -1466,7 +1466,32 @@ function AppInner() {
   }, [state.favorites, state.offlineTracks, state.playlists]);
 
   const isFav = (id: string) => state.favorites.some((x) => x.id === id);
-  const isDl = (id: string) => state.offlineTracks.some((x) => x.id === id && Boolean(x.localPath));
+  const downloadedIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const x of state.offlineTracks) {
+      if (x.localPath || x.localFileName) {
+        if (x.id) set.add(x.id);
+        if (x.youtubeVideoId) {
+          set.add(x.youtubeVideoId);
+          set.add(`yt-${x.youtubeVideoId}`);
+        }
+      }
+    }
+    return set;
+  }, [state.offlineTracks]);
+  const isDl = useCallback((id: string) => downloadedIdSet.has(id), [downloadedIdSet]);
+  const isTrackDownloaded = useCallback(
+    (t: Track | null | undefined): boolean => {
+      if (!t) return false;
+      if (t.localPath || t.localFileName) return true;
+      if (downloadedIdSet.has(t.id)) return true;
+      if (t.youtubeVideoId && (downloadedIdSet.has(t.youtubeVideoId) || downloadedIdSet.has(`yt-${t.youtubeVideoId}`))) {
+        return true;
+      }
+      return false;
+    },
+    [downloadedIdSet],
+  );
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleCopyLink = useCallback((tr: Track) => {
@@ -1918,7 +1943,7 @@ function AppInner() {
         track={tr}
         isCurrent={currentTrack?.id === tr.id}
         isFavorite={isFav(tr.id)}
-        isDownloaded={isDl(tr.id)}
+        isDownloaded={isTrackDownloaded(tr)}
         dlProgress={dlProgress[tr.id]}
         accent={theme.accent}
         isRTL={isRTL}
@@ -1949,7 +1974,14 @@ function AppInner() {
             onLongPress={() => openTrackMenu(t)}
             delayLongPress={320}
             style={{ width: 144 }}>
-            <Artwork uri={t.artworkURL} size={144} radius={12} accent={theme.accent} iconSize={30} />
+            <View style={{ position: 'relative' }}>
+              <Artwork uri={t.artworkURL} size={144} radius={12} accent={theme.accent} iconSize={30} />
+              {isTrackDownloaded(t) && (
+                <View style={styles.cardCheckBadge} pointerEvents="none">
+                  <DownloadedCheckBadge size={19} />
+                </View>
+              )}
+            </View>
             <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
             <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
           </TouchableOpacity>
@@ -2057,6 +2089,7 @@ function AppInner() {
             <SpeedDialGrid
               tracks={speedDialTracks}
               pinnedIds={pinnedIdSet}
+              downloadedIds={downloadedIdSet}
               accent={theme.accent}
               isRTL={isRTL}
               onPlayTrack={(t, list) => playTrack(t, list)}
@@ -2075,7 +2108,14 @@ function AppInner() {
                         onLongPress={() => openTrackMenu(t)}
                         delayLongPress={320}
                         style={{ width: 142 }}>
-                        <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
+                        <View style={{ position: 'relative' }}>
+                          <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
+                          {isTrackDownloaded(t) && (
+                            <View style={styles.cardCheckBadge} pointerEvents="none">
+                              <DownloadedCheckBadge size={19} />
+                            </View>
+                          )}
+                        </View>
                         <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
                         <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
                       </TouchableOpacity>
@@ -2106,6 +2146,11 @@ function AppInner() {
                       delayLongPress={320}
                       style={styles.heroCard}>
                       <Artwork uri={t.artworkURL} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
+                      {isTrackDownloaded(t) && (
+                        <View style={[styles.cardCheckBadge, { top: 8, right: 8 }]} pointerEvents="none">
+                          <DownloadedCheckBadge size={20} />
+                        </View>
+                      )}
                       <View style={styles.heroOverlay}>
                         <Text style={styles.heroGenre}>{t.genre.toUpperCase()}</Text>
                         <Text numberOfLines={2} style={styles.heroTitle}>{cleanTrackTitle(t.title)}</Text>
@@ -3438,6 +3483,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   secTitle: { fontSize: 21, fontWeight: '800', color: colors.text, paddingHorizontal: 16, marginBottom: 12 },
   cardTitle: { color: colors.text, fontWeight: '600', fontSize: 13.5, marginTop: 6 },
   cardSub: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
+  cardCheckBadge: { position: 'absolute', top: 6, right: 6 },
   heroCard: {
     width: 220,
     height: 240,
