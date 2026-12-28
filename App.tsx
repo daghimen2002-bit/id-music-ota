@@ -142,7 +142,10 @@ function AppInner() {
   const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
   const [genreTracks, setGenreTracks] = useState<Track[]>([]);
   const [loadingGenre, setLoadingGenre] = useState(false);
+  const homeScrollRef = useRef<ScrollView>(null);
   const browseScrollRef = useRef<ScrollView>(null);
+  const libraryScrollRef = useRef<ScrollView>(null);
+  const searchScrollRef = useRef<ScrollView>(null);
   const genreResultsYRef = useRef(0);
   const [loadingHome, setLoadingHome] = useState(false);
 
@@ -179,6 +182,42 @@ function AppInner() {
   const [activePlaylistTracks, setActivePlaylistTracks] = useState<Track[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
   const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('menu');
+
+  const handleTabPress = useCallback(
+    (targetTab: 'home' | 'browse' | 'library' | 'search') => {
+      const sameTab = tab === targetTab;
+      if (targetTab === 'home') {
+        homeScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+      } else if (targetTab === 'browse') {
+        setSelectedGenreId(null);
+        setGenreTracks([]);
+        setLoadingGenre(false);
+        browseScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+      } else if (targetTab === 'library') {
+        setLibrarySection('menu');
+        libraryScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+      } else if (targetTab === 'search') {
+        if (searchDebounceRef.current) {
+          clearTimeout(searchDebounceRef.current);
+          searchDebounceRef.current = null;
+        }
+        setQuery('');
+        setHasSearched(false);
+        setSearchResults([]);
+        setSearching(false);
+        setLoadingArch(false);
+        setYtSearchErr(null);
+        searchScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+      }
+      setActivePlaylist(null);
+      setShowStats(false);
+      setShowSettings(false);
+      if (!sameTab) {
+        setTab(targetTab);
+      }
+    },
+    [tab],
+  );
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
   const [editTrack, setEditTrack] = useState<Track | null>(null);
@@ -1825,7 +1864,7 @@ function AppInner() {
       {/* Main Content */}
       <View style={{ flex: 1 }}>
         {tab === 'home' && (
-          <ScrollView contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+          <ScrollView ref={homeScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
             <SpeedDialGrid
               tracks={speedDialTracks}
               pinnedIds={pinnedIdSet}
@@ -1998,7 +2037,7 @@ function AppInner() {
         )}
 
         {tab === 'library' && (
-          <ScrollView contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+          <ScrollView ref={libraryScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
             {librarySection !== 'menu' && (
               <TouchableOpacity onPress={() => setLibrarySection('menu')} style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
                 <Text style={{ color: theme.accent, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
@@ -2034,8 +2073,7 @@ function AppInner() {
                 </View>
 
                 {[
-                  { key: 'fetcher' as const, label: isRTL ? 'جلب من رابط وملفاتي' : 'URL Fetcher & My Files', count: state.offlineTracks.length, icon: '⇩' },
-                  { key: 'playlists' as const, label: s.playlists, count: state.playlists.length, icon: '♫' },
+                  { key: 'fetcher' as const, label: isRTL ? 'تنزيل الموسيقى' : 'Download Music', count: state.offlineTracks.length, icon: '⇩' },
                   { key: 'downloaded' as const, label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
                   { key: 'favorites' as const, label: s.favorites, count: state.favorites.length, icon: '♥' },
                   { key: 'songs' as const, label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
@@ -2049,25 +2087,6 @@ function AppInner() {
                     <Text style={{ color: '#8E8E93', fontSize: 15 }}>{m.count}</Text>
                   </TouchableOpacity>
                 ))}
-
-                <View style={{ padding: 16, gap: 10 }}>
-                  <TouchableOpacity onPress={handleImportFiles} style={[styles.actionBtn, { backgroundColor: theme.card }]}>
-                    <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 15 }}>＋ {s.importFiles}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={() => setShowURLModal(true)} style={[styles.actionBtn, { backgroundColor: theme.card }]}>
-                    <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 15 }}>＋ {s.addURL}</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {allLibraryTracks.length > 0 ? (
-                  renderShelf(s.recentlyAdded, allLibraryTracks.slice(0, 14))
-                ) : (
-                  <View style={{ padding: 32, alignItems: 'center', gap: 8 }}>
-                    <Text style={{ fontSize: 40, color: theme.accent }}>♫</Text>
-                    <Text style={{ color: '#FFF', fontSize: 18, fontWeight: '700' }}>{s.emptyLibrary}</Text>
-                    <Text style={{ color: '#999', textAlign: 'center', fontSize: 13 }}>{s.emptyLibraryHint}</Text>
-                  </View>
-                )}
               </>
             )}
 
@@ -2283,7 +2302,7 @@ function AppInner() {
         )}
 
         {tab === 'search' && (
-          <ScrollView contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+          <ScrollView ref={searchScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
             <View style={{ paddingHorizontal: 16, marginBottom: 10 }}>
               <TextInput
                 value={query}
@@ -2464,7 +2483,7 @@ function AppInner() {
           return (
             <TouchableOpacity
               key={id}
-              onPress={() => setTab(id)}
+              onPress={() => handleTabPress(id)}
               activeOpacity={0.78}
               style={[
                 styles.tabItem,
@@ -3059,7 +3078,7 @@ const styles = StyleSheet.create({
   mini: {
     marginHorizontal: 12,
     marginTop: 4,
-    marginBottom: 8,
+    marginBottom: 6,
     borderRadius: 22,
     borderWidth: 1,
     paddingHorizontal: 12,
@@ -3075,9 +3094,9 @@ const styles = StyleSheet.create({
   tabBar: {
     flexDirection: 'row',
     marginHorizontal: 14,
-    marginBottom: Platform.OS === 'ios' ? 8 : 6,
+    marginBottom: 0,
     paddingHorizontal: 6,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: 28,
     borderWidth: 1,
   },
