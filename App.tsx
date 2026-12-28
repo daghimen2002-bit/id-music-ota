@@ -314,6 +314,27 @@ function AppInner() {
   const [editTrack, setEditTrack] = useState<Track | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingOpenBrowserUrlRef = useRef<string | null>(null);
+  const pendingOpenBrowserTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushPendingBrowserOpen = useCallback(() => {
+    if (pendingOpenBrowserTimerRef.current) {
+      clearTimeout(pendingOpenBrowserTimerRef.current);
+      pendingOpenBrowserTimerRef.current = null;
+    }
+    const url = pendingOpenBrowserUrlRef.current;
+    if (!url) return;
+    pendingOpenBrowserUrlRef.current = null;
+    NativeBrowser.openBrowser(url);
+  }, []);
+  useEffect(() => {
+    return () => {
+      pendingOpenBrowserUrlRef.current = null;
+      if (pendingOpenBrowserTimerRef.current) {
+        clearTimeout(pendingOpenBrowserTimerRef.current);
+        pendingOpenBrowserTimerRef.current = null;
+      }
+    };
+  }, []);
   const pendingExternalDownloadRef = useRef<{
     youtubeVideoId?: string;
     externalURL?: string;
@@ -1942,7 +1963,13 @@ function AppInner() {
       };
       setContextMenuTrack(null);
       if (NativeBrowser.isAvailable) {
-        NativeBrowser.openBrowser('https://app.ytsave.to/en4/');
+        if (pendingOpenBrowserTimerRef.current) {
+          clearTimeout(pendingOpenBrowserTimerRef.current);
+          pendingOpenBrowserTimerRef.current = null;
+        }
+        pendingOpenBrowserUrlRef.current = 'https://app.ytsave.to/en4/';
+        pendingOpenBrowserTimerRef.current = setTimeout(flushPendingBrowserOpen, 520);
+        if (insideModal) setActivePlaylist(null);
         showToast(
           isRTL
             ? 'تم نسخ الرابط — الصقه وأكمل التحقق إن ظهر ثم اضغط Save file'
@@ -3206,7 +3233,7 @@ function AppInner() {
       />
 
       {/* Playlist Detail Modal */}
-      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setActivePlaylist(null)}>
+      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={flushPendingBrowserOpen} onRequestClose={() => setActivePlaylist(null)}>
         <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
           <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
             <TouchableOpacity onPress={() => setActivePlaylist(null)}>
@@ -3234,6 +3261,7 @@ function AppInner() {
         visible={Boolean(contextMenuTrack) && !activePlaylist}
         animationType="fade"
         transparent
+        onDismiss={flushPendingBrowserOpen}
         onRequestClose={() => setContextMenuTrack(null)}>
         {renderContextMenuContent(false)}
       </Modal>
