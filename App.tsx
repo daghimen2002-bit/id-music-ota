@@ -71,7 +71,7 @@ import {
   SYNC_BASE_URL,
   type CloudSession,
 } from './src/services/cloudSync';
-import { recordListeningTick, recordTrackPlay } from './src/services/listeningStats';
+import { isPreviewTrack, recordListeningTick, recordTrackPlay } from './src/services/listeningStats';
 import { StatsModal } from './src/components/StatsModal';
 import { TrackEditorModal } from './src/components/TrackEditorModal';
 import { SpeedDialGrid } from './src/components/SpeedDialGrid';
@@ -360,6 +360,14 @@ function AppInner() {
   const [editTrack, setEditTrack] = useState<Track | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const schedulePlayCount = useCallback((tr: Track) => {
+    if (playCountTimerRef.current) clearTimeout(playCountTimerRef.current);
+    if (!tr?.id || isPreviewTrack(tr)) return;
+    playCountTimerRef.current = setTimeout(() => {
+      recordTrackPlay(tr).catch(() => {});
+    }, 5000);
+  }, []);
   const pendingDeleteTrackRef = useRef<Track | null>(null);
   const pendingDeleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirmDeleteRef = useRef<((tr: Track) => void) | null>(null);
@@ -725,7 +733,7 @@ function AppInner() {
       setActiveYTTrack(fresh);
       if (!silent) setYtExpanded(true);
 
-      recordTrackPlay(fresh).catch(() => {});
+      schedulePlayCount(fresh);
       persist((prev) => ({
         ...prev,
         recentlyPlayed: [fresh, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
@@ -805,7 +813,7 @@ function AppInner() {
       bpm: fresh.bpm || 0,
     });
 
-    recordTrackPlay(fresh).catch(() => {});
+    schedulePlayCount(fresh);
 
     persist((prev) => ({
       ...prev,
@@ -818,7 +826,7 @@ function AppInner() {
     ) {
       enrichLocalBatchRef.current?.([fresh]);
     }
-  }, [persist, resolveTrack]);
+  }, [persist, resolveTrack, schedulePlayCount]);
 
   const togglePlay = useCallback(() => {
     if (seekResumeTimerRef.current) {

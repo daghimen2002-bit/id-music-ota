@@ -8,6 +8,16 @@ export interface TrackStatEntry {
   artworkURL?: string;
   plays: number;
   seconds: number;
+  lastPlayedAt?: number;
+}
+
+export function isPreviewTrack(track?: Track | null): boolean {
+  if (!track) return false;
+  if (track.source === 'itunes') return true;
+  if (track.id?.startsWith('itunes-')) return true;
+  if (/30s\s*iTunes\s*Preview/i.test(track.notes || '')) return true;
+  if (/audio-ssl\.itunes\.apple\.com/i.test(track.streamURL || '')) return true;
+  return false;
 }
 
 export interface ArtistStatEntry {
@@ -71,8 +81,33 @@ function normalizeArtistName(raw?: string): string {
   return a;
 }
 
+export async function seedListeningStatsIfEmpty(recentTracks: Track[]): Promise<void> {
+  const st = await loadListeningStats();
+  if (Object.keys(st.tracks).length > 0 || !Array.isArray(recentTracks) || recentTracks.length === 0) return;
+  const now = Date.now();
+  let seeded = 0;
+  for (let i = 0; i < recentTracks.length; i += 1) {
+    const tr = recentTracks[i];
+    if (!tr?.id || isPreviewTrack(tr) || st.tracks[tr.id]) continue;
+    st.tracks[tr.id] = {
+      id: tr.id,
+      title: cleanTrackTitle(tr.title || 'Track'),
+      artist: normalizeArtistName(tr.artist),
+      artworkURL: tr.artworkURL,
+      plays: 1,
+      seconds: 0,
+      lastPlayedAt: now - i * 1000,
+    };
+    seeded += 1;
+  }
+  if (seeded > 0) {
+    st.totalPlays += seeded;
+    scheduleFlush();
+  }
+}
+
 export async function recordTrackPlay(track: Track): Promise<void> {
-  if (!track?.id) return;
+  if (!track?.id || isPreviewTrack(track)) return;
   const st = await loadListeningStats();
   st.totalPlays += 1;
 
@@ -84,6 +119,7 @@ export async function recordTrackPlay(track: Track): Promise<void> {
     artworkURL: track.artworkURL || existing?.artworkURL,
     plays: (existing?.plays || 0) + 1,
     seconds: existing?.seconds || 0,
+    lastPlayedAt: Date.now(),
   };
 
   const artistName = normalizeArtistName(track.artist);
@@ -100,7 +136,7 @@ export async function recordTrackPlay(track: Track): Promise<void> {
 }
 
 export async function recordListeningTick(track: Track | null, deltaSec: number): Promise<void> {
-  if (!track?.id || !Number.isFinite(deltaSec) || deltaSec <= 0) return;
+  if (!track?.id || isPreviewTrack(track) || !Number.isFinite(deltaSec) || deltaSec <= 0) return;
   const clamped = Math.min(15, deltaSec);
   const st = await loadListeningStats();
   st.totalSeconds += clamped;
@@ -108,6 +144,7 @@ export async function recordListeningTick(track: Track | null, deltaSec: number)
   const existing = st.tracks[track.id];
   if (existing) {
     existing.seconds += clamped;
+    existing.lastPlayedAt = Date.now();
     if (track.artworkURL && !existing.artworkURL) existing.artworkURL = track.artworkURL;
   } else {
     st.tracks[track.id] = {
@@ -117,6 +154,7 @@ export async function recordListeningTick(track: Track | null, deltaSec: number)
       artworkURL: track.artworkURL,
       plays: 1,
       seconds: clamped,
+      lastPlayedAt: Date.now(),
     };
   }
 
@@ -135,7 +173,8 @@ export async function recordListeningTick(track: Track | null, deltaSec: number)
 
 export function getTopTracks(stats: ListeningStats, limit = 5): TrackStatEntry[] {
   return Object.values(stats.tracks || {})
-    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
+    .filter((entry) => !entry.id?.startsWith('itunes-'))
+    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds || (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0))
     .slice(0, limit);
 }
 

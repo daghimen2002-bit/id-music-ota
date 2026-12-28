@@ -1,17 +1,17 @@
 import { cleanTrackTitle, type Playlist, type Track } from '../types';
-import { getTopTracks, loadListeningStats } from './listeningStats';
+import { getTopTracks, isPreviewTrack, loadListeningStats, seedListeningStatsIfEmpty } from './listeningStats';
 import { NativeStorage } from './native';
 
 const PINNED_KEY = 'idmusic_speed_dial_pinned_v1';
 const CACHE_KEY = 'idmusic_speed_dial_cache_v1';
-const MAX_SPEED_DIAL = 27; // 3 pages x 9 tiles
+const MAX_SPEED_DIAL = 27; // 3 pages (24 slots on iPad 4x2, 27 on iPhone 3x3)
 
 export async function loadPinnedTracks(): Promise<Track[]> {
   try {
     const raw = await NativeStorage.getItem(PINNED_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((t) => t && t.id && t.title) : [];
+    return Array.isArray(parsed) ? parsed.filter((t) => t && t.id && t.title && !isPreviewTrack(t)) : [];
   } catch {
     return [];
   }
@@ -33,7 +33,7 @@ export async function loadCachedSpeedDial(): Promise<Track[]> {
     const raw = await NativeStorage.getItem(CACHE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((t) => t && t.id && t.title) : [];
+    return Array.isArray(parsed) ? parsed.filter((t) => t && t.id && t.title && !isPreviewTrack(t)) : [];
   } catch {
     return [];
   }
@@ -45,154 +45,22 @@ async function saveCachedSpeedDial(tracks: Track[]): Promise<void> {
   } catch {}
 }
 
-function normTitleKey(t: Track): string {
-  return cleanTrackTitle(t.title || '')
+function normStr(raw?: string): string {
+  return (raw || '')
     .toLowerCase()
     .replace(/[^\u0600-\u06FFa-z0-9]+/g, '')
     .trim();
 }
 
-/** Recursively collects YouTube Music track renderers from a browse JSON payload. */
-function extractYTMTracksFromBrowse(node: any, out: Track[], seenVid: Set<string>, limit = 27): void {
-  if (!node || typeof node !== 'object' || out.length >= limit) return;
-
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      if (out.length >= limit) break;
-      extractYTMTracksFromBrowse(item, out, seenVid, limit);
-    }
-    return;
-  }
-
-  // Case 1: musicTwoRowItemRenderer (Speed Dial / Quick Picks cards)
-  if (node.musicTwoRowItemRenderer) {
-    const r = node.musicTwoRowItemRenderer;
-    const vid = r?.navigationEndpoint?.watchEndpoint?.videoId;
-    if (typeof vid === 'string' && /^[A-Za-z0-9_-]{11}$/.test(vid) && !seenVid.has(vid)) {
-      const title =
-        r?.title?.runs?.map((x: any) => x?.text || '').join('').trim() || '';
-      const artist =
-        r?.subtitle?.runs
-          ?.map((x: any) => x?.text || '')
-          .filter((s: string) => s.trim() && s.trim() !== '•' && !/views|plays/i.test(s))
-          .slice(0, 2)
-          .join(' ')
-          .trim() || 'YouTube Music';
-      const thumbs = r?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-      const art =
-        thumbs.length > 0
-          ? String(thumbs[thumbs.length - 1]?.url || '')
-          : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
-      if (title) {
-        seenVid.add(vid);
-        out.push({
-          id: `yt-${vid}`,
-          youtubeVideoId: vid,
-          externalURL: `https://music.youtube.com/watch?v=${vid}`,
-          title,
-          artist,
-          album: 'YouTube Music',
-          duration: 0,
-          genre: 'YouTube',
-          artworkURL: art,
-          isDownloadable: false,
-          source: 'youtube',
-        });
-      }
-    }
-  }
-
-  // Case 2: musicResponsiveListItemRenderer (History / Quick Picks / Liked rows)
-  if (node.musicResponsiveListItemRenderer) {
-    const r = node.musicResponsiveListItemRenderer;
-    const vid =
-      r?.playlistItemData?.videoId ||
-      r?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
-    if (typeof vid === 'string' && /^[A-Za-z0-9_-]{11}$/.test(vid) && !seenVid.has(vid)) {
-      const cols = Array.isArray(r?.flexColumns) ? r.flexColumns : [];
-      const title =
-        cols[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
-          ?.map((x: any) => x?.text || '')
-          .join('')
-          .trim() || '';
-      const artist =
-        cols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
-          ?.map((x: any) => x?.text || '')
-          .filter((s: string) => s.trim() && s.trim() !== '•')
-          .slice(0, 1)
-          .join('')
-          .trim() || 'YouTube Music';
-      const thumbs = r?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-      const art =
-        thumbs.length > 0
-          ? String(thumbs[thumbs.length - 1]?.url || '')
-          : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
-      if (title) {
-        seenVid.add(vid);
-        out.push({
-          id: `yt-${vid}`,
-          youtubeVideoId: vid,
-          externalURL: `https://music.youtube.com/watch?v=${vid}`,
-          title,
-          artist,
-          album: 'YouTube Music',
-          duration: 0,
-          genre: 'YouTube',
-          artworkURL: art,
-          isDownloadable: false,
-          source: 'youtube',
-        });
-      }
-    }
-  }
-
-  for (const key of Object.keys(node)) {
-    if (out.length >= limit) break;
-    const val = node[key];
-    if (val && typeof val === 'object') {
-      extractYTMTracksFromBrowse(val, out, seenVid, limit);
-    }
-  }
+function normTitleKey(t: Track): string {
+  return normStr(cleanTrackTitle(t.title || ''));
 }
 
-async function fetchYouTubeMusicBrowse(browseId: 'FEmusic_home' | 'FEmusic_history'): Promise<Track[]> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 7000);
-  try {
-    const res = await fetch('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Origin: 'https://music.youtube.com',
-        Referer: 'https://music.youtube.com/',
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1',
-      },
-      body: JSON.stringify({
-        browseId,
-        context: {
-          client: {
-            clientName: 'WEB_REMIX',
-            clientVersion: '1.20250115.01.00',
-            hl: 'ar',
-            gl: 'EG',
-          },
-        },
-      }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) return [];
-    const json = await res.json().catch(() => null);
-    if (!json) return [];
-    const out: Track[] = [];
-    extractYTMTracksFromBrowse(json, out, new Set<string>(), MAX_SPEED_DIAL);
-    return out;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
+function normCoreTitleKey(t: Track): string {
+  const cleaned = cleanTrackTitle(t.title || '');
+  const parts = cleaned.split(/\s+[-–—]\s+/).map((p) => p.trim()).filter(Boolean);
+  const core = parts.length >= 2 ? parts.slice(1).join(' ') : cleaned;
+  return normStr(core);
 }
 
 export interface BuildSpeedDialInput {
@@ -206,11 +74,10 @@ export interface BuildSpeedDialInput {
 }
 
 /**
- * Builds the 27-track (3 pages x 9) Speed Dial list:
- * 1) Pinned tracks first (always top-left of Page 1)
- * 2) Local top-played tracks from listeningStats.ts
- * 3) Personalized YouTube Music FEmusic_home / FEmusic_history tracks (when available)
- * 4) Recent, Favorite, Offline, and Trending tracks fallback so the grid never renders empty
+ * Builds the 3-page Speed Dial list (24 slots on iPad 4x2, 27 on iPhone 3x3):
+ * 1) Pinned tracks first
+ * 2) In-app most-played tracks (downloaded + YouTube streams, excluding 30s previews)
+ * 3) Clean non-preview backfill (Recently Played -> Favorites -> Offline -> Trending)
  */
 export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<Track[]> {
   const {
@@ -220,13 +87,26 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     offlineTracks,
     playlists,
     trendingTracks,
-    fetchRemote = true,
   } = input;
 
-  // Build quick lookup map of all known playable Track objects
+  // Build quick lookup maps (preferring downloaded offline copies)
   const knownById = new Map<string, Track>();
+  const offlineByVid = new Map<string, Track>();
+  const offlineByTitle = new Map<string, Track>();
+
+  for (const t of offlineTracks || []) {
+    if (!t?.id || isPreviewTrack(t)) continue;
+    if (!knownById.has(t.id)) knownById.set(t.id, t);
+    if (t.youtubeVideoId && !offlineByVid.has(t.youtubeVideoId)) {
+      offlineByVid.set(t.youtubeVideoId, t);
+    }
+    const tk = normTitleKey(t);
+    if (tk.length >= 3 && !offlineByTitle.has(tk)) {
+      offlineByTitle.set(tk, t);
+    }
+  }
+
   for (const list of [
-    offlineTracks,
     favorites,
     recentlyPlayed,
     ...playlists.map((p) => p.tracks || []),
@@ -234,46 +114,95 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     pinned,
   ]) {
     for (const t of list || []) {
-      if (t?.id && !knownById.has(t.id)) knownById.set(t.id, t);
+      if (t?.id && !isPreviewTrack(t) && !knownById.has(t.id)) knownById.set(t.id, t);
     }
   }
 
-  // 1. Local top-played tracks from listeningStats
-  const stats = await loadListeningStats();
-  const topStatTracks: Track[] = getTopTracks(stats, 18)
-    .map((entry) => knownById.get(entry.id))
-    .filter((t): t is Track => Boolean(t));
+  const preferOffline = (t: Track): Track => {
+    if (t.source === 'local' || t.localPath || t.localFileName) return t;
+    if (t.youtubeVideoId && offlineByVid.has(t.youtubeVideoId)) {
+      return offlineByVid.get(t.youtubeVideoId)!;
+    }
+    const tk = normTitleKey(t);
+    if (tk.length >= 4 && offlineByTitle.has(tk)) {
+      return offlineByTitle.get(tk)!;
+    }
+    return t;
+  };
 
-  // 2. Remote YouTube Music Speed Dial / History (best-effort, non-blocking fallback)
-  let remoteYTM: Track[] = [];
-  if (fetchRemote) {
-    const [homeRes, histRes] = await Promise.all([
-      fetchYouTubeMusicBrowse('FEmusic_home'),
-      fetchYouTubeMusicBrowse('FEmusic_history'),
-    ]);
-    remoteYTM = [...histRes, ...homeRes];
-  }
+  // Seed initial counts from non-preview Recently Played if stats are empty, then load top-played
+  await seedListeningStatsIfEmpty(recentlyPlayed);
+  const stats = await loadListeningStats();
+  const topStatTracks: Track[] = getTopTracks(stats, MAX_SPEED_DIAL)
+    .map((entry) => {
+      const known = knownById.get(entry.id);
+      if (known) return known;
+      if (entry.id.startsWith('yt-')) {
+        const vid = entry.id.slice(3);
+        if (/^[A-Za-z0-9_-]{11}$/.test(vid)) {
+          return {
+            id: entry.id,
+            youtubeVideoId: vid,
+            externalURL: `https://www.youtube.com/watch?v=${vid}`,
+            title: entry.title,
+            artist: entry.artist || 'YouTube',
+            album: 'YouTube',
+            duration: 0,
+            genre: 'YouTube',
+            artworkURL: entry.artworkURL || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+            isDownloadable: false,
+            source: 'youtube' as const,
+          };
+        }
+      }
+      return undefined;
+    })
+    .filter((t): t is Track => Boolean(t));
 
   const merged: Track[] = [];
   const seenIds = new Set<string>();
-  const seenTitles = new Set<string>();
+  const seenVids = new Set<string>();
+  const seenPaths = new Set<string>();
+  const seenFullTitles = new Set<string>();
+  const seenCoreTitles: string[] = [];
 
-  const pushUnique = (t: Track | undefined) => {
-    if (!t || !t.id || !t.title || merged.length >= MAX_SPEED_DIAL) return;
+  const isFuzzyTitleDup = (core: string): boolean => {
+    if (core.length < 4) return false;
+    for (const prev of seenCoreTitles) {
+      if (prev === core) return true;
+      const shorter = prev.length <= core.length ? prev : core;
+      const longer = prev.length <= core.length ? core : prev;
+      if (shorter.length >= 5 && longer.endsWith(shorter)) return true;
+    }
+    return false;
+  };
+
+  const pushUnique = (raw: Track | undefined) => {
+    if (!raw || !raw.id || !raw.title || isPreviewTrack(raw) || merged.length >= MAX_SPEED_DIAL) return;
+    const t = preferOffline(raw);
     if (seenIds.has(t.id)) return;
-    const tk = normTitleKey(t);
-    if (tk.length >= 3 && seenTitles.has(tk)) return;
+    if (t.youtubeVideoId && seenVids.has(t.youtubeVideoId)) return;
+    const pathKey = t.localPath || t.localFileName || '';
+    if (pathKey && seenPaths.has(pathKey)) return;
+
+    const full = normTitleKey(t);
+    const core = normCoreTitleKey(t);
+    if (full.length >= 3 && seenFullTitles.has(full)) return;
+    if (isFuzzyTitleDup(core)) return;
+
     seenIds.add(t.id);
-    if (tk.length >= 3) seenTitles.add(tk);
+    if (t.youtubeVideoId) seenVids.add(t.youtubeVideoId);
+    if (pathKey) seenPaths.add(pathKey);
+    if (full.length >= 3) seenFullTitles.add(full);
+    if (core.length >= 4) seenCoreTitles.push(core);
     merged.push(t);
   };
 
-  // Priority order: Pinned -> Top-Played -> YTM Personalized -> Favorites -> Recently Played -> Offline -> Trending
+  // Priority: Pinned -> Most-Played (in-app local + YouTube) -> Backfill (Recently Played -> Favorites -> Offline -> Trending)
   for (const t of pinned) pushUnique(knownById.get(t.id) || t);
   for (const t of topStatTracks) pushUnique(t);
-  for (const t of remoteYTM) pushUnique(t);
-  for (const t of favorites) pushUnique(t);
   for (const t of recentlyPlayed) pushUnique(t);
+  for (const t of favorites) pushUnique(t);
   for (const t of offlineTracks) pushUnique(t);
   for (const t of trendingTracks) pushUnique(t);
 
