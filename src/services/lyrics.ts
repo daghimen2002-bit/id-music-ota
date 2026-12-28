@@ -1,3 +1,4 @@
+import { API_BASE_URL } from '../config/fetcherConfig';
 import { cleanTrackTitle, type Track } from '../types';
 import { cleanFilenameForLookup, extractArtistAndTitle, fetchCanonicalTrackMeta } from './metadata';
 import { NativeStorage } from './native';
@@ -16,7 +17,7 @@ export interface LyricLine {
 export interface LyricsResult {
   synced: LyricLine[];
   plain: string;
-  source: 'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'none';
+  source: 'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'recognized-lrclib' | 'ai-transcribed' | 'none';
 }
 
 const CACHE_KEY = 'idmusic_lrc_cache_v6';
@@ -80,7 +81,11 @@ async function loadCache() {
 }
 
 async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string }) {
-  if (!entry.rawSynced || entry.rawSynced.trim().length <= 20) return;
+  const hasSynced = Boolean(entry.rawSynced && entry.rawSynced.trim().length > 20);
+  const hasListenedPlain =
+    Boolean(entry.plain && entry.plain.trim().length > 15) &&
+    (entry.src === 'recognized-lrclib' || entry.src === 'ai-transcribed');
+  if (!hasSynced && !hasListenedPlain) return;
   const cache = await loadCache();
   cache[id] = { ...entry, ts: Date.now() };
   const keys = Object.keys(cache);
@@ -619,9 +624,14 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   const cache = await loadCache();
   const hit = cache[track.id];
-  if (hit && hit.sig === sig && hit.rawSynced && hit.rawSynced.trim().length > 20) {
+  if (
+    hit &&
+    hit.sig === sig &&
+    ((hit.rawSynced && hit.rawSynced.trim().length > 20) ||
+      ((hit.src === 'ai-transcribed' || hit.src === 'recognized-lrclib') && hit.plain && hit.plain.trim().length > 15))
+  ) {
     return {
-      synced: parseLRC(hit.rawSynced),
+      synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
       plain: hit.plain || '',
       source: hit.src || 'lrclib',
     };
@@ -934,4 +944,98 @@ export async function searchLRCLIBManual(titleQuery: string, artistQuery = ''): 
       };
     });
 }
+
+export interface ListenLyricsResponse {
+  ok: boolean;
+  result?: LyricsResult;
+  identified?: { title: string; artist: string; album?: string | null } | null;
+  error?: string;
+  missing?: string[];
+  message?: string;
+}
+
+/**
+ * Sends a local audio sample (FormData) or online track ID/URL to media-api POST /lyrics/listen
+ * for 2-stage audio fingerprinting (Stage 1 -> LRCLIB) and AI Whisper transcription (Stage 2).
+ */
+export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResponse> {
+  const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 32000);
+  try {
+    const localUriRaw = track.localPath || (track.streamURL?.startsWith('file://') ? track.streamURL : '');
+    let res: Response;
+
+    if (localUriRaw) {
+      const uri = localUriRaw.startsWith('file://') ? localUriRaw : `file://${localUriRaw}`;
+      const extMatch = uri.match(/\.([a-z0-9]{2,5})(?:\?|$)/i);
+      const ext = (extMatch?.[1] || 'm4a').toLowerCase();
+      const mime =
+        ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : 'audio/mp4';
+
+      const form = new FormData();
+      form.append('file', { uri, name: `sample.${ext}`, type: mime } as any);
+      form.append('track_id', track.id);
+      if (track.duration) form.append('duration', String(Math.round(track.duration)));
+
+      res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
+        method: 'POST',
+        body: form,
+        signal: ctrl.signal,
+      });
+    } else {
+      res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          url: track.streamURL || '',
+          track_id: track.id,
+          duration: track.duration || 0,
+        }),
+        signal: ctrl.signal,
+      });
+    }
+
+    if (res.status === 413) {
+      return { ok: false, error: 'file_too_large', message: 'Audio file exceeds 4.2MB upload limit.' };
+    }
+
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok) {
+      return {
+        ok: false,
+        error: data?.error || 'failed',
+        missing: Array.isArray(data?.missing) ? data.missing : undefined,
+        identified: data?.identified || null,
+        message: data?.message,
+      };
+    }
+
+    const rawSynced = typeof data.syncedLyrics === 'string' ? data.syncedLyrics.trim() : '';
+    const plain = typeof data.plainLyrics === 'string' ? data.plainLyrics.trim() : '';
+    const src: LyricsResult['source'] =
+      data.source === 'recognized-lrclib' ? 'recognized-lrclib' : 'ai-transcribed';
+
+    await saveCacheEntry(track.id, { rawSynced, plain, src, sig });
+    return {
+      ok: true,
+      result: {
+        synced: rawSynced ? parseLRC(rawSynced) : [],
+        plain,
+        source: src,
+      },
+      identified: data.identified || null,
+    };
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      error: isAbort ? 'timeout' : 'network_error',
+      message: isAbort ? 'Listening request timed out.' : String(err?.message || 'Network error'),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 

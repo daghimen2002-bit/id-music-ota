@@ -19,7 +19,7 @@ import { GlowingLyricLine } from './GlowingLyricLine';
 import { LyricsShareModal } from './LyricsShareModal';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
-import { fetchSyncedLyrics, findActiveLyricIndex, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine } from '../services/lyrics';
+import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getContrastTextColor } from '../theme/ThemeContext';
 
 interface Props {
@@ -125,6 +125,9 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [lrcResults, setLrcResults] = useState<LRCLIBSearchCandidate[]>([]);
   const [lrcSearchedOnce, setLrcSearchedOnce] = useState(false);
 
+  const [listeningAudio, setListeningAudio] = useState(false);
+  const [listenStatusMsg, setListenStatusMsg] = useState('');
+
   const openLyricsEditor = (initialText: string) => {
     setDraft(initialText);
     setLrcSearchTitle(track ? cleanTrackTitle(track.title) : '');
@@ -132,6 +135,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     setLrcResults([]);
     setLrcSearchedOnce(false);
     setShowLrcSearch(false);
+    setListenStatusMsg('');
     setEditingLyrics(true);
   };
 
@@ -144,6 +148,47 @@ export const NowPlayingModal: React.FC<Props> = ({
       setLrcResults(res);
     } finally {
       setLrcSearching(false);
+    }
+  };
+
+  const handleListenForLyrics = async () => {
+    if (!track || listeningAudio) return;
+    setListeningAudio(true);
+    setListenStatusMsg('');
+    try {
+      const resp = await listenAndGetLyrics(track);
+      if (resp.ok && resp.result) {
+        setSyncedLines(resp.result.synced);
+        setPlainLyrics(resp.result.plain);
+        setLyricsSource(resp.result.source);
+        setShowLrcSearch(false);
+        setEditingLyrics(false);
+      } else if (resp.error === 'missing_config') {
+        const missingList = resp.missing?.length ? resp.missing.join(', ') : 'AUDD_API_TOKEN / GROQ_API_KEY';
+        setListenStatusMsg(
+          isRTL
+            ? `يلزم إضافة مفاتيح الخادم أولاً: ${missingList}`
+            : `Missing server API key(s): ${missingList}`,
+        );
+      } else if (resp.error === 'file_too_large') {
+        setListenStatusMsg(
+          isRTL
+            ? 'حجم الملف المحلي يتجاوز حد الرفع للخادم (4.2 MB)'
+            : 'Local file exceeds server 4.2 MB upload limit',
+        );
+      } else if (resp.identified?.title && resp.identified?.artist) {
+        setListenStatusMsg(
+          isRTL
+            ? `تم التعرف على: ${resp.identified.title} — ${resp.identified.artist}، لكن لا تتوفر كلمات بعد`
+            : `Recognized "${resp.identified.title}" by ${resp.identified.artist}, but no lyrics found`,
+        );
+      } else {
+        setListenStatusMsg(
+          isRTL ? 'تعذر استخراج الكلمات من الصوت حالياً' : 'Could not extract lyrics from audio',
+        );
+      }
+    } finally {
+      setListeningAudio(false);
     }
   };
   const ambientFade = useRef(new Animated.Value(1)).current;
@@ -161,11 +206,11 @@ export const NowPlayingModal: React.FC<Props> = ({
   const scrubTargetRef = useRef<number | null>(null);
   const barOriginXRef = useRef<number>(0);
 
-  // Synced multi-source lyrics state (LRCLIB + Kugou LRC + lyrics.ovh)
+  // Synced multi-source lyrics state (LRCLIB + Kugou LRC + lyrics.ovh + Listen)
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
-  const [lyricsSource, setLyricsSource] = useState<'lrclib' | 'kugou' | 'lyricsovh' | 'custom' | 'none'>('none');
+  const [lyricsSource, setLyricsSource] = useState<LyricsResult['source']>('none');
   const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
 
   const scrollRef = useRef<ScrollView>(null);
@@ -181,6 +226,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     setPanel('lyrics');
     setEditingLyrics(false);
     setShowLrcSearch(false);
+    setListenStatusMsg('');
     setLyricOffsetSec(0);
     setScrubPreview(null);
     scrubTargetRef.current = null;
@@ -398,14 +444,36 @@ export const NowPlayingModal: React.FC<Props> = ({
                   <Text numberOfLines={1} style={styles.syncBadge}>
                     {syncedLines.length > 0
                       ? isRTL
-                        ? `كلمات متزامنة ● ${lyricsSource === 'kugou' ? '(Kugou)' : lyricsSource === 'lrclib' ? '(LRCLIB)' : ''}`.trim()
-                        : `● Synced ${lyricsSource === 'kugou' ? '(Kugou)' : lyricsSource === 'lrclib' ? '(LRCLIB)' : ''}`.trim()
+                        ? `كلمات متزامنة ● ${
+                            lyricsSource === 'kugou'
+                              ? '(Kugou)'
+                              : lyricsSource === 'recognized-lrclib'
+                              ? '(تم التعرف)'
+                              : lyricsSource === 'lrclib'
+                              ? '(LRCLIB)'
+                              : ''
+                          }`.trim()
+                        : `● Synced ${
+                            lyricsSource === 'kugou'
+                              ? '(Kugou)'
+                              : lyricsSource === 'recognized-lrclib'
+                              ? '(Recognized)'
+                              : lyricsSource === 'lrclib'
+                              ? '(LRCLIB)'
+                              : ''
+                          }`.trim()
                       : lyricsSource === 'custom'
                       ? isRTL ? 'كلمات محفوظة' : 'Saved Lyrics'
+                      : lyricsSource === 'ai-transcribed' && plainLyrics
+                      ? isRTL ? 'كلمات · AI Transcribed' : 'Lyrics · AI Transcribed'
+                      : lyricsSource === 'recognized-lrclib' && plainLyrics
+                      ? isRTL ? 'كلمات · تم التعرف عليها' : 'Lyrics · Recognized'
                       : lyricsSource === 'lyricsovh' && plainLyrics
                       ? isRTL ? 'كلمات · lyrics.ovh' : 'Lyrics · lyrics.ovh'
                       : lyricsSource === 'kugou' && plainLyrics
                       ? isRTL ? 'كلمات · Kugou' : 'Lyrics · Kugou'
+                      : listeningAudio
+                      ? isRTL ? 'جاري الاستماع للأغنية...' : 'Listening to audio...'
                       : loadingLyrics
                       ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
                       : s.lyrics}
@@ -459,23 +527,43 @@ export const NowPlayingModal: React.FC<Props> = ({
 
               {editingLyrics ? (
                 <View style={{ flex: 1, gap: 10 }}>
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <Text style={{ flex: 1, color: '#FFFFFFAA', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                    <Text style={{ flex: 1, minWidth: 120, color: '#FFFFFFAA', fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }}>
                       {isRTL
-                        ? 'يمكنك لصق كلمات عادية أو متزامنة بصيغة LRC'
-                        : 'Paste plain lyrics or LRC synced lines'}
+                        ? 'لصق LRC / بحث / استماع'
+                        : 'Paste LRC / Search / Listen'}
                     </Text>
-                    <TouchableOpacity
-                      onPress={() => setShowLrcSearch((v) => !v)}
-                      style={[
-                        styles.pillBtn,
-                        showLrcSearch && { backgroundColor: accent, borderColor: accent },
-                      ]}>
-                      <Text style={[styles.pillTxt, showLrcSearch && { color: getContrastTextColor(accent) }]}>
-                        {isRTL ? 'بحث في LRCLIB' : 'Search LRCLIB'}
-                      </Text>
-                    </TouchableOpacity>
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 6 }}>
+                      <TouchableOpacity
+                        onPress={handleListenForLyrics}
+                        disabled={listeningAudio}
+                        style={[
+                          styles.pillBtn,
+                          { borderColor: accent },
+                        ]}>
+                        <Text style={styles.pillTxt}>
+                          {listeningAudio
+                            ? isRTL ? 'جاري الاستماع...' : 'Listening...'
+                            : isRTL ? 'اسمع الأغنية وجيب الكلمات' : 'Listen & Get Lyrics'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setShowLrcSearch((v) => !v)}
+                        style={[
+                          styles.pillBtn,
+                          showLrcSearch && { backgroundColor: accent, borderColor: accent },
+                        ]}>
+                        <Text style={[styles.pillTxt, showLrcSearch && { color: getContrastTextColor(accent) }]}>
+                          {isRTL ? 'بحث في LRCLIB' : 'Search LRCLIB'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
+                  {listenStatusMsg ? (
+                    <Text style={{ color: '#FFBF69', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
+                      {listenStatusMsg}
+                    </Text>
+                  ) : null}
 
                   {showLrcSearch ? (
                     <View style={styles.lrcSearchBox}>
@@ -666,11 +754,43 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={styles.centerEmpty}>
                   <Text style={{ fontSize: 38, color: 'rgba(255,255,255,0.28)' }}>❞</Text>
                   <Text style={styles.emptyTxt}>
-                    {isRTL ? 'لم يتم العثور على كلمات مطابقة' : 'No matching lyrics found'}
+                    {listeningAudio
+                      ? isRTL ? 'جاري الاستماع للأغنية...' : 'Listening to audio...'
+                      : isRTL ? 'لم يتم العثور على كلمات مطابقة' : 'No matching lyrics found'}
                   </Text>
+                  {listenStatusMsg ? (
+                    <Text style={{ color: '#FFBF69', fontSize: 12.5, textAlign: 'center', paddingHorizontal: 14 }}>
+                      {listenStatusMsg}
+                    </Text>
+                  ) : null}
+                  <TouchableOpacity
+                    onPress={handleListenForLyrics}
+                    disabled={listeningAudio}
+                    style={[
+                      styles.pillBtn,
+                      {
+                        marginTop: 8,
+                        paddingHorizontal: 20,
+                        paddingVertical: 11,
+                        backgroundColor: accent,
+                        borderColor: accent,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                      },
+                    ]}>
+                    {listeningAudio ? (
+                      <ActivityIndicator size="small" color={getContrastTextColor(accent)} />
+                    ) : null}
+                    <Text style={[styles.pillTxt, { fontSize: 13.5, color: getContrastTextColor(accent) }]}>
+                      {listeningAudio
+                        ? isRTL ? 'جاري الاستماع للأغنية...' : 'Listening to audio...'
+                        : isRTL ? 'اسمع الأغنية وجيب الكلمات' : 'Listen & Get Lyrics'}
+                    </Text>
+                  </TouchableOpacity>
                   <TouchableOpacity
                     onPress={() => openLyricsEditor(lyrics || '')}
-                    style={[styles.pillBtn, { marginTop: 10, paddingHorizontal: 18, paddingVertical: 10 }]}>
+                    style={[styles.pillBtn, { marginTop: 4, paddingHorizontal: 18, paddingVertical: 10 }]}>
                     <Text style={[styles.pillTxt, { fontSize: 13 }]}>
                       {isRTL ? '+ إضافة كلمات يدوياً' : '+ Add Lyrics Manually'}
                     </Text>
