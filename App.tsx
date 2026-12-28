@@ -2011,8 +2011,14 @@ function AppInner() {
         );
       }
       try {
-        await Share.share({ url: fileEntries[i].url, title: fileEntries[i].title });
-      } catch {}
+        const res = await Share.share({ url: fileEntries[i].url, title: fileEntries[i].title });
+        if (res?.action === Share.dismissedAction) break;
+        if (i < fileEntries.length - 1) {
+          await new Promise<void>((r) => setTimeout(() => r(), 300));
+        }
+      } catch {
+        break;
+      }
     }
   }, [selectedFileIds, showToast]);
 
