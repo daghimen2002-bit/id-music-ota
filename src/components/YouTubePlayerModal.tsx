@@ -209,7 +209,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               {
                 backgroundColor: colors.miniBg,
                 borderColor: colors.miniBorder,
-                borderTopColor: isDark ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.88)',
+                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
                 maxWidth: isIPad || winW >= 768 ? 560 : undefined,
                 width: isIPad || winW >= 768 ? '100%' : undefined,
                 alignSelf: 'center',
@@ -217,6 +217,12 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             ],
         !expanded && { flexDirection: isRTL ? 'row-reverse' : 'row' },
       ]}>
+      {!expanded && (
+        <View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]}
+        />
+      )}
       {/* Slot 0: Top Bar (only rendered when expanded; index 1 stays mounted!) */}
       {expanded ? (
         <View style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 12, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>

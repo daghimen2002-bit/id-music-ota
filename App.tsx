@@ -251,7 +251,8 @@ function AppInner() {
   const { width: winW } = useWindowDimensions();
   const isTablet = winW >= 768;
   const contentMaxW = isTablet ? 820 : undefined;
-  const { prefs: themePrefs, isDark, colors, accentColor, setColorMode, setAccentKey } = useAppTheme();
+  const { prefs: themePrefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setAccentKey } = useAppTheme();
+  const [showAccentPicker, setShowAccentPicker] = useState(false);
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const theme = useMemo(
     () => applyThemePrefs(THEMES[state.themeStyle], themePrefs, accentColor),
@@ -2481,10 +2482,11 @@ function AppInner() {
               {
                 backgroundColor: colors.miniBg,
                 borderColor: colors.miniBorder,
-                borderTopColor: isDark ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.88)',
+                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
                 flexDirection: isRTL ? 'row-reverse' : 'row',
               },
             ]}>
+            <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 22 }]} />
             <Artwork uri={currentTrack.artworkURL} size={42} radius={8} accent={theme.accent} iconSize={18} />
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
               <Text numberOfLines={1} style={styles.miniTitle}>{cleanTrackTitle(currentTrack.title)}</Text>
@@ -2525,10 +2527,11 @@ function AppInner() {
               {
                 backgroundColor: colors.tabBar,
                 borderColor: colors.tabBarBorder,
-                borderTopColor: isDark ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.88)',
+                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
                 flexDirection: isRTL ? 'row-reverse' : 'row',
               },
             ]}>
+            <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 32 }]} />
             {(['home', 'browse', 'library', 'search'] as const).map((id) => {
               const active = tab === id;
               const iconColor = active ? colors.tabIconActive : colors.tabIconInactive;
@@ -2917,43 +2920,47 @@ function AppInner() {
                 })}
               </View>
 
-              {/* Custom Accent Color Picker */}
-              <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '700', marginTop: 10, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }}>
-                {isRTL ? 'اللون المميز للتطبيق' : 'Accent Color'}
-              </Text>
-              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-                {ACCENT_PRESETS.map((preset) => {
-                  const active = themePrefs.accentKey === preset.key;
-                  return (
-                    <TouchableOpacity
-                      key={preset.key}
-                      onPress={() => setAccentKey(preset.key)}
-                      style={{
-                        flexDirection: isRTL ? 'row-reverse' : 'row',
-                        alignItems: 'center',
-                        gap: 7,
-                        paddingHorizontal: 12,
-                        paddingVertical: 8,
-                        borderRadius: 14,
-                        backgroundColor: active ? preset.color + '2E' : colors.chipBg,
-                        borderWidth: 1.2,
-                        borderColor: active ? preset.color : colors.border,
-                      }}>
-                      <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: preset.color }} />
-                      <Text style={{ color: colors.text, fontSize: 12.5, fontWeight: active ? '800' : '600' }}>
-                        {isRTL ? preset.labelAr : preset.labelEn}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              {(['appleMusic', 'youtubeMusic', 'idBlue'] as ThemeStyle[]).map((k) => (
-                <TouchableOpacity key={k} onPress={() => persist((prev) => ({ ...prev, themeStyle: k }))} style={styles.setRow}>
-                  <Text style={{ color: colors.text, fontSize: 14.5 }}>{THEMES[k].name}</Text>
-                  <Text style={{ color: state.themeStyle === k ? theme.accent : '#666', fontSize: 18 }}>{state.themeStyle === k ? '✓' : ''}</Text>
-                </TouchableOpacity>
-              ))}
+              {/* Single Sleek Accent Color Button Row */}
+              <TouchableOpacity
+                onPress={() => setShowAccentPicker(true)}
+                activeOpacity={0.78}
+                style={[
+                  styles.setRow,
+                  {
+                    flexDirection: isRTL ? 'row-reverse' : 'row',
+                    paddingVertical: 11,
+                    paddingHorizontal: 12,
+                    borderRadius: 14,
+                    backgroundColor: colors.chipBg,
+                    borderWidth: 1,
+                    borderColor: colors.borderAccent,
+                    marginTop: 2,
+                  },
+                ]}>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                  <View
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: 11,
+                      backgroundColor: activeAccentPreset.color,
+                      borderWidth: 2,
+                      borderColor: isDark ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.18)',
+                    }}
+                  />
+                  <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                    <Text style={{ color: colors.text, fontSize: 14.5, fontWeight: '700' }}>
+                      {isRTL ? 'اللون المميز' : 'Accent Color'}
+                    </Text>
+                    <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                      {isRTL ? activeAccentPreset.labelAr : activeAccentPreset.labelEn}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={{ color: theme.accent, fontSize: 20, fontWeight: '700' }}>
+                  {isRTL ? '‹' : '›'}
+                </Text>
+              </TouchableOpacity>
             </View>
 
             {/* Language */}
@@ -3047,6 +3054,101 @@ function AppInner() {
 
             <Text style={{ color: colors.textMuted, fontSize: 12, textAlign: 'center', lineHeight: 18 }}>{s.legalNote}</Text>
           </ScrollView>
+
+          {/* Modern Accent Color Picker Sheet */}
+          {showAccentPicker && (
+            <View style={[styles.sheetOverlayAbs, { justifyContent: 'flex-end', paddingHorizontal: 0 }]}>
+              <TouchableOpacity
+                activeOpacity={1}
+                onPress={() => setShowAccentPicker(false)}
+                style={StyleSheet.absoluteFillObject}
+              />
+              <View
+                style={{
+                  width: '100%',
+                  maxWidth: isTablet ? 540 : undefined,
+                  alignSelf: 'center',
+                  backgroundColor: colors.sheetBg,
+                  borderTopLeftRadius: 26,
+                  borderTopRightRadius: 26,
+                  borderWidth: 1,
+                  borderBottomWidth: 0,
+                  borderColor: colors.borderAccent,
+                  paddingTop: 16,
+                  paddingBottom: 28,
+                  paddingHorizontal: 18,
+                  maxHeight: '78%',
+                }}>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                    <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: theme.accent }} />
+                    <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800' }}>
+                      {isRTL ? 'اختر اللون المميز' : 'Choose Accent Color'}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setShowAccentPicker(false)}
+                    style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: colors.chipBg }}>
+                    <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 13.5 }}>
+                      {isRTL ? 'تم' : 'Done'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 10 }}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 10 }}>
+                    {ACCENT_PRESETS.map((preset) => {
+                      const active = themePrefs.accentKey === preset.key;
+                      return (
+                        <TouchableOpacity
+                          key={preset.key}
+                          activeOpacity={0.78}
+                          onPress={() => setAccentKey(preset.key)}
+                          style={{
+                            width: isTablet ? '31.5%' : '48%',
+                            flexDirection: isRTL ? 'row-reverse' : 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            paddingHorizontal: 12,
+                            paddingVertical: 11,
+                            borderRadius: 16,
+                            backgroundColor: active ? preset.color + '24' : colors.card,
+                            borderWidth: active ? 1.6 : 1,
+                            borderColor: active ? preset.color : colors.border,
+                          }}>
+                          <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 9, flex: 1 }}>
+                            <View
+                              style={{
+                                width: 22,
+                                height: 22,
+                                borderRadius: 11,
+                                backgroundColor: preset.color,
+                                borderWidth: 1.5,
+                                borderColor: isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.15)',
+                              }}
+                            />
+                            <Text
+                              numberOfLines={1}
+                              style={{
+                                color: colors.text,
+                                fontSize: 13,
+                                fontWeight: active ? '800' : '600',
+                                flexShrink: 1,
+                              }}>
+                              {isRTL ? preset.labelAr : preset.labelEn}
+                            </Text>
+                          </View>
+                          {active && (
+                            <Text style={{ color: preset.color, fontSize: 15, fontWeight: '900' }}>✓</Text>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              </View>
+            </View>
+          )}
         </SafeAreaView>
       </Modal>
     </View>
@@ -3161,7 +3263,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   miniTitle: { color: colors.text, fontWeight: '700', fontSize: 14 },
   miniSub: { color: colors.textSecondary, fontSize: 12 },
   miniIcon: { color: colors.text, fontSize: 20, paddingHorizontal: 4 },
-  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: colors.border },
+  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: colors.borderAccent },
   tabBar: {
     flexDirection: 'row',
     marginHorizontal: 20,
@@ -3171,8 +3273,8 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     borderRadius: 32,
     borderWidth: 1,
     shadowColor: '#000000',
-    shadowOpacity: isDark ? 0.45 : 0.12,
-    shadowRadius: 16,
+    shadowOpacity: isDark ? 0.50 : 0.14,
+    shadowRadius: 18,
     shadowOffset: { width: 0, height: 6 },
     elevation: 10,
   },
@@ -3199,7 +3301,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     padding: 15,
     gap: 6,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderAccent,
     borderTopColor: colors.borderStrong,
   },
   setHead: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase' },
