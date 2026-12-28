@@ -2516,7 +2516,7 @@ function AppInner() {
               (resolved.externalURL && resolved.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
               '';
             const showPlayOriginal = Boolean(downloaded && origYTId);
-            const showSelectTile = Boolean(downloaded && tab === 'library' && librarySection === 'fetcher');
+            const showSelectTile = Boolean(downloaded);
             return (
               <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 12 }}>
                 {downloaded
@@ -2540,9 +2540,12 @@ function AppInner() {
                     isRTL ? 'تحديد' : 'Select',
                     <SelectCheckIcon size={19} color="#22C55E" />,
                     () => {
+                      const targetId = (offlineMatch || resolved).id;
                       setContextMenuTrack(null);
+                      if (tab !== 'library') setTab('library');
+                      if (librarySection !== 'fetcher') setLibrarySection('fetcher');
                       setFilesSelectMode(true);
-                      setSelectedFileIds([resolved.id]);
+                      setSelectedFileIds([targetId]);
                     },
                   )}
                 {showPlayOriginal &&
@@ -3154,6 +3157,10 @@ function AppInner() {
                 onToggleSelectTrack={handleToggleSelectFile}
                 onSelectAllVisible={handleSelectAllVisibleFiles}
                 onCancelSelectMode={handleCancelFilesSelectMode}
+                onEnterSelectMode={() => {
+                  setFilesSelectMode(true);
+                  setSelectedFileIds([]);
+                }}
                 onRenameTrack={(id, newTitle) => {
                   persist((prev) => ({
                     ...prev,
@@ -3526,7 +3533,7 @@ function AppInner() {
                 isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
                 {
                   marginHorizontal: 14,
-                  marginBottom: 8,
+                  marginBottom: activeYTTrack && !ytExpanded ? 74 : 8,
                   borderRadius: 20,
                   backgroundColor: colors.miniBg,
                   borderWidth: 1,

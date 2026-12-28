@@ -69,6 +69,7 @@ interface Props {
   onToggleSelectTrack?: (trackId: string) => void;
   onSelectAllVisible?: (visibleIds: string[]) => void;
   onCancelSelectMode?: () => void;
+  onEnterSelectMode?: () => void;
   onRenameTrack: (id: string, newTitle: string) => void;
   onDeleteTrack: (track: Track) => void;
   onImportFiles: () => void;
@@ -463,6 +464,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
   onToggleSelectTrack,
   onSelectAllVisible,
   onCancelSelectMode,
+  onEnterSelectMode,
   onRenameTrack,
   onDeleteTrack,
   onImportFiles,
@@ -1132,6 +1134,23 @@ export const MediaFetcherSection: React.FC<Props> = ({
                   <Text style={[styles.sortTxt, sortKey === k && { color: accent, fontWeight: '800' }]}>{lbl}</Text>
                 </TouchableOpacity>
               ))}
+              {!selectMode && filteredTracks.length > 0 && onEnterSelectMode && (
+                <TouchableOpacity
+                  onPress={onEnterSelectMode}
+                  style={[
+                    styles.sortPill,
+                    {
+                      borderColor: 'rgba(34,197,94,0.45)',
+                      backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
+                      marginLeft: isRTL ? 0 : 'auto',
+                      marginRight: isRTL ? 'auto' : 0,
+                    },
+                  ]}>
+                  <Text style={[styles.sortTxt, { color: '#22C55E', fontWeight: '800' }]}>
+                    {isRTL ? '✓ تحديد' : '✓ Select'}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
         )}
