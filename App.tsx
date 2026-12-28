@@ -18,7 +18,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { NextIcon, PauseIcon, PlayIcon } from './src/components/PlayerIcons';
+import { NextIcon, PauseIcon, PlayIcon, SettingsGearIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -44,7 +44,7 @@ import {
   searchJamendoAPI,
   searchYouTubeAPI,
 } from './src/services/youtube';
-import { enrichLocalTrack, isPlaceholderArtist } from './src/services/metadata';
+import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, sanitizeDownloadedFilename } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   exchangePairingCode,
@@ -55,6 +55,18 @@ import {
   SYNC_BASE_URL,
   type CloudSession,
 } from './src/services/cloudSync';
+import { recordListeningTick, recordTrackPlay } from './src/services/listeningStats';
+import { StatsModal } from './src/components/StatsModal';
+import { TrackEditorModal } from './src/components/TrackEditorModal';
+import { SpeedDialGrid } from './src/components/SpeedDialGrid';
+import {
+  buildSpeedDialTracks,
+  isTrackPinned,
+  loadCachedSpeedDial,
+  loadPinnedTracks,
+  savePinnedTracks,
+} from './src/services/ytmSpeedDial';
+import { ACCENT_PRESETS, ThemeProvider, applyThemePrefs, useAppTheme } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
   GENRES,
@@ -93,6 +105,14 @@ const INTENSITY_VAL: Record<HapticsIntensity, number> = {
 };
 
 export default function App() {
+  return (
+    <ThemeProvider>
+      <AppInner />
+    </ThemeProvider>
+  );
+}
+
+function AppInner() {
   const [state, setState] = useState<PersistedState>(DEFAULT_STATE);
   const [hydrated, setHydrated] = useState(false);
   const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search'>('home');
@@ -121,6 +141,9 @@ export default function App() {
   const [archiveAlbums, setArchiveAlbums] = useState<Playlist[]>([]);
   const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
   const [genreTracks, setGenreTracks] = useState<Track[]>([]);
+  const [loadingGenre, setLoadingGenre] = useState(false);
+  const browseScrollRef = useRef<ScrollView>(null);
+  const genreResultsYRef = useRef(0);
   const [loadingHome, setLoadingHome] = useState(false);
 
   // Search state
@@ -158,6 +181,11 @@ export default function App() {
   const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('menu');
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
+  const [editTrack, setEditTrack] = useState<Track | null>(null);
+  const [showStats, setShowStats] = useState(false);
+  const [pinnedTracks, setPinnedTracks] = useState<Track[]>([]);
+  const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>([]);
+  const [speedDialRefreshing, setSpeedDialRefreshing] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showURLModal, setShowURLModal] = useState(false);
   const [urlInput, setUrlInput] = useState('');
@@ -179,7 +207,11 @@ export default function App() {
   const [cloudMsg, setCloudMsg] = useState<string | null>(null);
   const syncTimerRef = useRef<any>(null);
 
-  const theme = THEMES[state.themeStyle];
+  const { prefs: themePrefs, accentColor, setOledBlack, setAccentKey } = useAppTheme();
+  const theme = useMemo(
+    () => applyThemePrefs(THEMES[state.themeStyle], themePrefs, accentColor),
+    [state.themeStyle, themePrefs, accentColor],
+  );
   const s = useMemo(() => getStrings(state.language), [state.language]);
   const isRTL = state.language === 'ar';
 
@@ -198,6 +230,7 @@ export default function App() {
   const lastTrackEndRef = useRef(0);
   const currentTrackRef = useRef<Track | null>(currentTrack);
   const playTrackRef = useRef<((t: Track, list?: Track[]) => void) | null>(null);
+  const enrichLocalBatchRef = useRef<((tracks: Track[]) => Promise<void>) | null>(null);
   const playNextRef = useRef<(() => void) | null>(null);
   const playPrevRef = useRef<(() => void) | null>(null);
   const persistRef = useRef<((u: (prev: PersistedState) => PersistedState) => void) | null>(null);
@@ -506,10 +539,19 @@ export default function App() {
       bpm: fresh.bpm || 0,
     });
 
+    recordTrackPlay(fresh).catch(() => {});
+
     persist((prev) => ({
       ...prev,
       recentlyPlayed: [fresh, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
     }));
+
+    if (
+      fresh.source === 'local' &&
+      (!fresh.artworkURL || isPlaceholderArtist(fresh.artist) || hasMessyDownloadedTitle(fresh.title))
+    ) {
+      enrichLocalBatchRef.current?.([fresh]);
+    }
   }, [persist, resolveTrack]);
 
   const togglePlay = useCallback(() => {
@@ -941,10 +983,14 @@ export default function App() {
             const ext = String(ev?.ext || 'm4a').toLowerCase();
             const isVid = ['mp4', 'mov', 'webm', 'mkv', 'm4v'].includes(ext);
             const ar = stateRef.current.language === 'ar';
+            const cleaned = sanitizeDownloadedFilename(
+              String(ev?.title || 'Downloaded Media'),
+              String(ev?.artist || ''),
+            );
             const newTrack: Track = {
               id,
-              title: cleanTrackTitle(String(ev?.title || 'Downloaded Media')),
-              artist: String(ev?.artist || '').trim() || (ar ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`),
+              title: cleaned.title,
+              artist: cleaned.artist,
               album: ar ? 'ملفاتي' : 'My Files',
               duration: Number(ev?.duration || 0) || 0,
               genre: isVid ? 'Video' : 'Audio',
@@ -960,6 +1006,8 @@ export default function App() {
               ...prev,
               offlineTracks: [newTrack, ...prev.offlineTracks.filter((x) => x.id !== newTrack.id)],
             }));
+            // Immediately enrich with high-res cover artwork and canonical artist/title in the background
+            enrichLocalBatchRef.current?.([newTrack]);
           }
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
@@ -1005,6 +1053,17 @@ export default function App() {
     }, 1000);
     return () => clearInterval(t);
   }, [sleepSecLeft]);
+
+  // Lightweight local listening time tracker (completely separate from Cloud Sync)
+  useEffect(() => {
+    if (!isPlaying || !currentTrack) return;
+    const iv = setInterval(() => {
+      if (isPlayingRef.current && currentTrackRef.current) {
+        recordListeningTick(currentTrackRef.current, 5).catch(() => {});
+      }
+    }, 5000);
+    return () => clearInterval(iv);
+  }, [isPlaying, currentTrack?.id]);
 
   const startDownload = useCallback((track: Track) => {
     const url = track.downloadURL || (track.isDownloadable ? track.streamURL : undefined);
@@ -1123,7 +1182,7 @@ export default function App() {
     const candidates = tracks.filter(
       (t) =>
         t.source === 'local' &&
-        (!t.artworkURL || isPlaceholderArtist(t.artist)) &&
+        (!t.artworkURL || isPlaceholderArtist(t.artist) || hasMessyDownloadedTitle(t.title)) &&
         !triedEnrichRef.current.has(t.id),
     );
     if (candidates.length === 0) return;
@@ -1163,6 +1222,10 @@ export default function App() {
       });
     }
   }, [persist]);
+
+  useEffect(() => {
+    enrichLocalBatchRef.current = enrichLocalBatch;
+  }, [enrichLocalBatch]);
 
   const handleImportFiles = async () => {
     const imported = await NativeStorage.importAudioFiles();
@@ -1361,10 +1424,138 @@ export default function App() {
     );
   }, [resolveTrack]);
 
+  const handleAddToQueue = useCallback((tr: Track) => {
+    const resolved = resolveTrack(tr);
+    const cur = currentTrackRef.current;
+    if (!cur) {
+      playTrack(resolved, [resolved]);
+      return;
+    }
+    const existing = queueRef.current.length > 0 ? [...queueRef.current] : [cur];
+    const filtered = existing.filter((x) => x.id !== resolved.id);
+    const nextQ = [...filtered, resolved];
+    const newCurIdx = Math.max(0, nextQ.findIndex((x) => x.id === cur.id));
+    queueRef.current = nextQ;
+    idxRef.current = newCurIdx;
+    setQueue(nextQ);
+    setCurrentIndex(newCurIdx);
+    const ar = stateRef.current.language === 'ar';
+    Alert.alert('iD Music', ar ? `تمت إضافة «${cleanTrackTitle(resolved.title)}» لآخر القائمة.` : `Added "${cleanTrackTitle(resolved.title)}" to end of queue.`);
+  }, [playTrack, resolveTrack]);
+
+  const handleMoveQueueItem = useCallback((fromIdx: number, toIdx: number) => {
+    const q = [...queueRef.current];
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= q.length || toIdx >= q.length || fromIdx === toIdx) return;
+    const curId = currentTrackRef.current?.id;
+    const [moved] = q.splice(fromIdx, 1);
+    q.splice(toIdx, 0, moved);
+    const nextCurIdx = curId ? Math.max(0, q.findIndex((x) => x.id === curId)) : idxRef.current;
+    queueRef.current = q;
+    idxRef.current = nextCurIdx;
+    setQueue(q);
+    setCurrentIndex(nextCurIdx);
+  }, []);
+
+  const handleRemoveQueueItem = useCallback((idx: number) => {
+    const q = [...queueRef.current];
+    if (idx < 0 || idx >= q.length || q.length <= 1) return;
+    const curId = currentTrackRef.current?.id;
+    if (q[idx]?.id === curId) return;
+    q.splice(idx, 1);
+    const nextCurIdx = curId ? Math.max(0, q.findIndex((x) => x.id === curId)) : 0;
+    queueRef.current = q;
+    idxRef.current = nextCurIdx;
+    setQueue(q);
+    setCurrentIndex(nextCurIdx);
+  }, []);
+
+  const handleSaveEditedTrack = useCallback((trackId: string, patch: { title: string; artist: string; artworkURL?: string }) => {
+    const applyPatch = (x: Track) => (x.id === trackId ? { ...x, ...patch } : x);
+    persist((prev) => ({
+      ...prev,
+      offlineTracks: prev.offlineTracks.map(applyPatch),
+      favorites: prev.favorites.map(applyPatch),
+      recentlyPlayed: prev.recentlyPlayed.map(applyPatch),
+      playlists: prev.playlists.map((pl) => ({ ...pl, tracks: pl.tracks.map(applyPatch) })),
+    }));
+    setQueue((prev) => {
+      const next = prev.map(applyPatch);
+      queueRef.current = next;
+      return next;
+    });
+    setCurrentTrack((prev) => (prev && prev.id === trackId ? { ...prev, ...patch } : prev));
+    const cur = currentTrackRef.current;
+    if (cur && cur.id === trackId) {
+      const merged = { ...cur, ...patch };
+      currentTrackRef.current = merged;
+      NativeAudio.updateMeta({
+        id: merged.id,
+        title: cleanTrackTitle(merged.title),
+        artist: merged.artist,
+        album: merged.album,
+        duration: merged.duration,
+        artworkURL: merged.artworkURL || '',
+      });
+    }
+  }, [persist]);
+
+  const pinnedTracksRef = useRef<Track[]>(pinnedTracks);
+  pinnedTracksRef.current = pinnedTracks;
+
+  const pinnedIdSet = useMemo(() => new Set(pinnedTracks.map((t) => t.id)), [pinnedTracks]);
+
+  const refreshSpeedDial = useCallback(async (fetchRemote = true, pinnedOverride?: Track[]) => {
+    setSpeedDialRefreshing(true);
+    try {
+      const st = stateRef.current;
+      const list = await buildSpeedDialTracks({
+        pinned: pinnedOverride ?? pinnedTracksRef.current,
+        recentlyPlayed: st.recentlyPlayed,
+        favorites: st.favorites,
+        offlineTracks: st.offlineTracks,
+        playlists: st.playlists,
+        trendingTracks,
+        fetchRemote,
+      });
+      setSpeedDialTracks(list);
+    } finally {
+      setSpeedDialRefreshing(false);
+    }
+  }, [trendingTracks]);
+
+  // Instant Speed Dial startup load from cache + pinned tracks
+  useEffect(() => {
+    (async () => {
+      const [pins, cached] = await Promise.all([loadPinnedTracks(), loadCachedSpeedDial()]);
+      setPinnedTracks(pins);
+      pinnedTracksRef.current = pins;
+      if (cached.length > 0) setSpeedDialTracks(cached);
+    })();
+  }, []);
+
+  // Silent background refresh once library/trending hydrate
+  useEffect(() => {
+    if (!hydrated) return;
+    refreshSpeedDial(true);
+  }, [hydrated, trendingTracks.length, state.recentlyPlayed.length, state.favorites.length, state.offlineTracks.length, refreshSpeedDial]);
+
+  const handleTogglePinTrack = useCallback((tr: Track) => {
+    const resolved = resolveTrack(tr);
+    setPinnedTracks((prev) => {
+      const exists = isTrackPinned(prev, resolved.id);
+      const next = exists ? prev.filter((x) => x.id !== resolved.id) : [resolved, ...prev].slice(0, 27);
+      pinnedTracksRef.current = next;
+      savePinnedTracks(next);
+      refreshSpeedDial(false, next);
+      return next;
+    });
+  }, [refreshSpeedDial, resolveTrack]);
+
   const renderContextMenuContent = (insideModal: boolean) => {
     if (!contextMenuTrack) return null;
     const resolved = resolveTrack(contextMenuTrack);
     const fav = isFav(resolved.id);
+    const pinned = isTrackPinned(pinnedTracks, resolved.id);
     const downloaded = isDl(resolved.id) || Boolean(resolved.localPath || resolved.localFileName);
     const hasOnlineLink = Boolean(
       resolved.externalURL || resolved.youtubeVideoId || resolved.streamURL || resolved.downloadURL,
@@ -1393,6 +1584,21 @@ export default function App() {
               </Text>
             </View>
           </View>
+
+          {/* 0. Pin / Unpin on Home Speed Dial */}
+          <TouchableOpacity
+            onPress={() => {
+              handleTogglePinTrack(resolved);
+              setContextMenuTrack(null);
+            }}
+            style={[styles.sheetAction, { flexDirection: rowDir }]}>
+            <Text style={[styles.sheetIcon, { color: pinned ? theme.accent : '#FFFFFF' }]}>📌</Text>
+            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
+              {pinned
+                ? isRTL ? 'إلغاء التثبيت' : 'Unpin from Home'
+                : isRTL ? 'تثبيت في الرئيسية' : 'Pin to Home'}
+            </Text>
+          </TouchableOpacity>
 
           {/* 1. Share Audio File / Link */}
           <TouchableOpacity
@@ -1462,17 +1668,47 @@ export default function App() {
               handlePlayNext(resolved);
               setContextMenuTrack(null);
             }}
+            style={[styles.sheetAction, { flexDirection: rowDir }]}>
+            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>⏭</Text>
+            <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
+              {isRTL ? 'تشغيل تالٍ' : 'Play Next'}
+            </Text>
+          </TouchableOpacity>
+
+          {/* 5. Add to End of Queue */}
+          <TouchableOpacity
+            onPress={() => {
+              handleAddToQueue(resolved);
+              setContextMenuTrack(null);
+            }}
             style={[
               styles.sheetAction,
               { flexDirection: rowDir, borderBottomWidth: downloaded ? 0.8 : 0 },
             ]}>
-            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>⏭</Text>
+            <Text style={[styles.sheetIcon, { color: '#FFFFFF' }]}>☰</Text>
             <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
-              {isRTL ? 'تشغيل تالي' : 'Play Next'}
+              {isRTL ? 'إضافة لآخر القائمة' : 'Add to Queue'}
             </Text>
           </TouchableOpacity>
 
-          {/* 5. Delete Local File (only when downloaded/local on this device) */}
+          {/* 6. Edit Metadata & Cover (Offline tracks only) */}
+          {downloaded && (
+            <TouchableOpacity
+              onPress={() => {
+                setContextMenuTrack(null);
+                setTimeout(() => {
+                  setEditTrack(resolved);
+                }, 220);
+              }}
+              style={[styles.sheetAction, { flexDirection: rowDir }]}>
+              <Text style={[styles.sheetIcon, { color: theme.accent }]}>✎</Text>
+              <Text style={[styles.sheetActionTxt, { textAlign: txtAlign }]}>
+                {isRTL ? 'تعديل البيانات' : 'Edit Metadata & Cover'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {/* 7. Delete Local File (only when downloaded/local on this device) */}
           {downloaded && (
             <TouchableOpacity
               onPress={() => {
@@ -1577,24 +1813,30 @@ export default function App() {
         <Text style={styles.headerTitle}>
           {tab === 'home' ? s.tabHome : tab === 'browse' ? s.tabBrowse : tab === 'library' ? s.tabLibrary : s.tabSearch}
         </Text>
-        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
-          <TouchableOpacity
-            onPress={() => NativeStorage.openInAppBrowser('https://music.youtube.com')}
-            style={[styles.gearBtn, { backgroundColor: '#2A1215', width: undefined, paddingHorizontal: 11, borderWidth: 1, borderColor: '#FF453A55' }]}>
-            <Text style={{ fontSize: 12, fontWeight: '800', color: '#FF453A' }}>
-              ▶ YouTube Music
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => setShowSettings(true)} style={[styles.gearBtn, { backgroundColor: theme.card }]}>
-            <Text style={{ fontSize: 18, color: theme.accent }}>⚙</Text>
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity
+          onPress={() => setShowSettings(true)}
+          activeOpacity={0.7}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
+          <SettingsGearIcon size={22} color="#FFFFFF" />
+        </TouchableOpacity>
       </View>
 
       {/* Main Content */}
       <View style={{ flex: 1 }}>
         {tab === 'home' && (
           <ScrollView contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+            <SpeedDialGrid
+              tracks={speedDialTracks}
+              pinnedIds={pinnedIdSet}
+              accent={theme.accent}
+              isRTL={isRTL}
+              refreshing={speedDialRefreshing}
+              onRefresh={() => refreshSpeedDial(true)}
+              onPlayTrack={(t, list) => playTrack(t, list)}
+              onTogglePin={handleTogglePinTrack}
+              onOpenMenu={openTrackMenu}
+            />
             <View style={styles.section}>
               <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
               {state.recentlyPlayed.length > 0 ? (
@@ -1674,23 +1916,70 @@ export default function App() {
         )}
 
         {tab === 'browse' && (
-          <ScrollView contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
-            <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.genres}</Text>
-            <View style={styles.genreGrid}>
-              {GENRES.map((g) => (
-                <TouchableOpacity
-                  key={g.id}
-                  onPress={async () => {
-                    setSelectedGenreId(g.id);
-                    const items = await searchAudius(g.query, 18);
-                    setGenreTracks(items);
-                  }}
-                  style={[styles.genreTile, { backgroundColor: g.c1, borderColor: selectedGenreId === g.id ? '#FFF' : 'transparent', borderWidth: 2 }]}>
-                  <Text style={styles.genreTxt}>{isRTL ? g.titleAr : g.titleEn}</Text>
-                </TouchableOpacity>
-              ))}
+          <ScrollView ref={browseScrollRef} contentContainerStyle={{ paddingBottom: currentTrack ? 150 : 90 }}>
+            <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left', marginBottom: 8 }]}>{s.genres}</Text>
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8, marginBottom: 14 }}>
+              {GENRES.map((g) => {
+                const active = selectedGenreId === g.id;
+                return (
+                  <TouchableOpacity
+                    key={g.id}
+                    activeOpacity={0.8}
+                    onPress={async () => {
+                      setSelectedGenreId(g.id);
+                      setLoadingGenre(true);
+                      setGenreTracks([]);
+                      setTimeout(() => {
+                        if (genreResultsYRef.current > 0) {
+                          browseScrollRef.current?.scrollTo({ y: Math.max(0, genreResultsYRef.current - 10), animated: true });
+                        }
+                      }, 80);
+                      try {
+                        const items = await searchAudius(g.query, 18);
+                        setGenreTracks(items);
+                      } finally {
+                        setLoadingGenre(false);
+                      }
+                    }}
+                    style={{
+                      backgroundColor: active ? g.c1 : g.c1 + 'BF',
+                      borderColor: active ? '#FFFFFF' : 'rgba(255,255,255,0.16)',
+                      borderWidth: active ? 1.5 : 0.8,
+                      paddingVertical: 9,
+                      paddingHorizontal: 14,
+                      borderRadius: 12,
+                    }}>
+                    <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: active ? '900' : '700' }}>
+                      {isRTL ? g.titleAr : g.titleEn}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
-            {genreTracks.length > 0 && <View style={styles.section}>{renderTrackList(genreTracks)}</View>}
+
+            {selectedGenreId && (
+              <View
+                style={styles.section}
+                onLayout={(e) => {
+                  genreResultsYRef.current = e.nativeEvent.layout.y;
+                }}>
+                <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                  {(() => {
+                    const g = GENRES.find((x) => x.id === selectedGenreId);
+                    return g ? (isRTL ? g.titleAr : g.titleEn) : '';
+                  })()}
+                </Text>
+                {loadingGenre ? (
+                  <ActivityIndicator color={theme.accent} style={{ marginVertical: 20 }} />
+                ) : genreTracks.length > 0 ? (
+                  renderTrackList(genreTracks)
+                ) : (
+                  <Text style={{ color: '#8E8E93', fontSize: 13, paddingHorizontal: 16, textAlign: isRTL ? 'right' : 'left' }}>
+                    {isRTL ? 'لا توجد مقاطع في هذا التصنيف حالياً.' : 'No tracks found in this category.'}
+                  </Text>
+                )}
+              </View>
+            )}
             {archiveAlbums.length > 0 && (
               <View style={styles.section}>
                 <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.openArchive}</Text>
@@ -1720,6 +2009,30 @@ export default function App() {
 
             {librarySection === 'menu' && (
               <>
+                <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8 }}>
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    onPress={() => setShowStats(true)}
+                    style={[
+                      styles.actionBtn,
+                      {
+                        backgroundColor: theme.accent + '22',
+                        borderWidth: 1,
+                        borderColor: theme.accent + '55',
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        justifyContent: 'space-between',
+                        paddingHorizontal: 16,
+                      },
+                    ]}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 15 }}>
+                      {isRTL ? '✨ إحصائياتي' : '✨ My Listening Stats'}
+                    </Text>
+                    <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 13 }}>
+                      {isRTL ? 'ملخص الاستماع ›' : 'Mini Wrapped ›'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
                 {[
                   { key: 'fetcher' as const, label: isRTL ? 'جلب من رابط وملفاتي' : 'URL Fetcher & My Files', count: state.offlineTracks.length, icon: '⇩' },
                   { key: 'playlists' as const, label: s.playlists, count: state.playlists.length, icon: '♫' },
@@ -2001,30 +2314,6 @@ export default function App() {
               />
             </View>
 
-            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8, marginBottom: 12 }}>
-              {([
-                ['all', s.filterAll],
-                ['youtube', 'YouTube'],
-                ['audius', 'Audius'],
-                ['archive', s.filterArchive],
-                ['deezer', s.filterDeezer],
-                ['itunes', s.filterItunes],
-              ] as [SearchFilter, string][]).map(([k, lbl]) => (
-                <TouchableOpacity
-                  key={k}
-                  onPress={() => {
-                    setSearchFilter(k);
-                    if (query.trim()) runSearch(query, k, false);
-                  }}
-                  style={[
-                    styles.chip,
-                    { backgroundColor: searchFilter === k ? (k === 'youtube' ? '#FF0033' : theme.accent) : theme.card },
-                  ]}>
-                  <Text style={{ color: '#FFF', fontWeight: '600', fontSize: 13 }}>{lbl}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
             {ytSearchErr && ytSearchErr !== 'missing_key' && ytSearchErr !== 'youtube_proxy_not_configured' && (
               <View style={{ marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#261416', gap: 6 }}>
                 <Text style={{ color: '#FF99A2', fontSize: 12.5, textAlign: isRTL ? 'right' : 'left', lineHeight: 18 }}>
@@ -2103,13 +2392,6 @@ export default function App() {
                     </ScrollView>
                   </View>
                 )}
-                <View style={styles.genreGrid}>
-                  {GENRES.map((g) => (
-                    <TouchableOpacity key={g.id} onPress={() => { setQuery(g.query); runSearch(g.query); }} style={[styles.genreTile, { backgroundColor: g.c1 }]}>
-                      <Text style={styles.genreTxt}>{isRTL ? g.titleAr : g.titleEn}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
               </>
             )}
           </ScrollView>
@@ -2261,9 +2543,32 @@ export default function App() {
         onDownload={() => currentTrack && startDownload(currentTrack)}
         onSelectTrack={(t) => playTrack(t, queue)}
         onClearQueue={() => currentTrack && setQueue([currentTrack])}
+        onMoveQueueItem={handleMoveQueueItem}
+        onRemoveQueueItem={handleRemoveQueueItem}
         onSaveLyrics={(txt) => currentTrack && persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }))}
         onSetSleep={(m) => setSleepSecLeft(m * 60)}
         sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
+      />
+
+      {/* Local Listening Stats (Mini Wrapped) */}
+      <StatsModal
+        visible={showStats}
+        accent={theme.accent}
+        bg={theme.bg}
+        cardBg={theme.card}
+        borderColor={theme.border}
+        isRTL={isRTL}
+        onClose={() => setShowStats(false)}
+      />
+
+      {/* Offline Track Metadata & Cover Editor */}
+      <TrackEditorModal
+        visible={Boolean(editTrack)}
+        track={editTrack}
+        accent={theme.accent}
+        isRTL={isRTL}
+        onClose={() => setEditTrack(null)}
+        onSave={handleSaveEditedTrack}
       />
 
       {/* Playlist Detail Modal */}
@@ -2496,13 +2801,66 @@ export default function App() {
               {cloudMsg && <Text style={{ color: '#4ADE80', fontSize: 12.5, marginTop: 6, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
             </View>
 
-            {/* Theme */}
+            {/* Theme: المظهر والألوان (OLED Pure Black + Custom Accent Colors) */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.appearance}</Text>
+              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'المظهر والألوان' : 'Appearance & Colors'}
+              </Text>
+
+              {/* Default Dark vs OLED Pure Black (#000000) */}
+              <View style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                  <Text style={{ color: '#FFF', fontSize: 15, fontWeight: '700' }}>
+                    {themePrefs.oledBlack
+                      ? isRTL ? 'أسود OLED خالص (#000000)' : 'OLED Pure Black (#000000)'
+                      : isRTL ? 'الوضع الداكن الافتراضي' : 'Default Dark Mode'}
+                  </Text>
+                  <Text style={{ color: '#8E8E93', fontSize: 12, marginTop: 2 }}>
+                    {isRTL ? 'بدّل إلى أسود خالص لتوفير طاقة شاشة OLED' : 'Switch to true #000000 OLED black'}
+                  </Text>
+                </View>
+                <Switch
+                  value={themePrefs.oledBlack}
+                  onValueChange={setOledBlack}
+                  trackColor={{ true: theme.accent }}
+                />
+              </View>
+
+              {/* Custom Accent Color Picker */}
+              <Text style={{ color: '#999', fontSize: 12.5, fontWeight: '700', marginTop: 10, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }}>
+                {isRTL ? 'اللون المميز للتطبيق' : 'Accent Color'}
+              </Text>
+              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {ACCENT_PRESETS.map((preset) => {
+                  const active = themePrefs.accentKey === preset.key;
+                  return (
+                    <TouchableOpacity
+                      key={preset.key}
+                      onPress={() => setAccentKey(preset.key)}
+                      style={{
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        gap: 7,
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 14,
+                        backgroundColor: active ? preset.color + '2E' : 'rgba(255,255,255,0.06)',
+                        borderWidth: 1.2,
+                        borderColor: active ? preset.color : 'rgba(255,255,255,0.12)',
+                      }}>
+                      <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: preset.color }} />
+                      <Text style={{ color: '#FFF', fontSize: 12.5, fontWeight: active ? '800' : '600' }}>
+                        {isRTL ? preset.labelAr : preset.labelEn}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
               {(['appleMusic', 'youtubeMusic', 'idBlue'] as ThemeStyle[]).map((k) => (
                 <TouchableOpacity key={k} onPress={() => persist((prev) => ({ ...prev, themeStyle: k }))} style={styles.setRow}>
-                  <Text style={{ color: '#FFF', fontSize: 15 }}>{THEMES[k].name}</Text>
-                  <Text style={{ color: state.themeStyle === k ? THEMES[k].accent : '#666', fontSize: 18 }}>{state.themeStyle === k ? '✓' : ''}</Text>
+                  <Text style={{ color: '#FFF', fontSize: 14.5 }}>{THEMES[k].name}</Text>
+                  <Text style={{ color: state.themeStyle === k ? theme.accent : '#666', fontSize: 18 }}>{state.themeStyle === k ? '✓' : ''}</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -2520,11 +2878,11 @@ export default function App() {
 
             {/* Music Haptics */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.haptics}</Text>
+              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>Haptic Music</Text>
               {supportsHaptics ? (
                 <>
                   <View style={styles.setRow}>
-                    <Text style={{ color: '#FFF', fontSize: 15 }}>{s.hapticsToggle}</Text>
+                    <Text style={{ color: '#FFF', fontSize: 15 }}>Haptic Music</Text>
                     <Switch value={state.hapticsEnabled} onValueChange={(v) => persist((prev) => ({ ...prev, hapticsEnabled: v }))} trackColor={{ true: theme.accent }} />
                   </View>
                   {state.hapticsEnabled && (

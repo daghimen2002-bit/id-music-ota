@@ -892,61 +892,47 @@ export const MediaFetcherSection: React.FC<Props> = ({
         </View>
       </View>
 
-      {/* 2. URL Input & Format Fetcher */}
+      {/* 2. External Link Music Downloader (Native In-App Browser) */}
       <View style={glassCard}>
-        <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
-          {isRTL ? 'جلب الصيغ والتنزيل من رابط' : 'URL Format Fetcher'}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => {
+            if (NativeBrowser.isAvailable) {
+              NativeBrowser.openBrowser('https://app.ytsave.to/en4/');
+            } else {
+              Alert.alert(
+                'iD Music',
+                isRTL
+                  ? 'يتطلب المتصفح المدمج تثبيت نسخة التطبيق v2.5.6.'
+                  : 'The built-in browser requires app version v2.5.6.',
+              );
+            }
+          }}
+          style={{
+            backgroundColor: accent,
+            paddingVertical: 14,
+            paddingHorizontal: 16,
+            borderRadius: 14,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}>
+          <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '800' }}>
+            {isRTL ? '⬇ تحميل ملف موسيقى عبر رابط خارجي' : '⬇ Download Music via External Link'}
+          </Text>
+        </TouchableOpacity>
+
+        <Text
+          style={{
+            color: 'rgba(255,255,255,0.68)',
+            fontSize: 12,
+            lineHeight: 18,
+            marginTop: 10,
+            textAlign: isRTL ? 'right' : 'left',
+          }}>
+          {isRTL
+            ? 'الصق رابط الفيديو في الموقع، تجاوز التحقق إن ظهر، ثم اضغط Save file ليُحفظ تلقائياً في ملفاتك بدون إنترنت.'
+            : 'Paste the video link on the site, pass any check if shown, then tap Save file to save it automatically to your offline files.'}
         </Text>
-
-        <View style={[styles.inputRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          <TextInput
-            value={urlInput}
-            onChangeText={(t) => {
-              setUrlInput(t);
-              if (fetchError) setFetchError(null);
-            }}
-            onSubmitEditing={handleFetch}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            returnKeyType="go"
-            placeholder={isRTL ? 'الصق الرابط هنا (https://...)' : 'Paste media URL (https://...)'}
-            placeholderTextColor="rgba(255,255,255,0.42)"
-            style={[styles.input, { flex: 1, textAlign: 'left', borderColor }]}
-          />
-          <TouchableOpacity
-            disabled={fetching}
-            onPress={handleFetch}
-            style={[styles.btn, { backgroundColor: accent, opacity: fetching ? 0.65 : 1 }]}>
-            {fetching ? (
-              <ActivityIndicator color="#FFF" size="small" />
-            ) : (
-              <Text style={styles.btnTxt}>{isRTL ? 'جلب' : 'Fetch'}</Text>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        <InAppBrowserModal
-          isRTL={isRTL}
-          accent={accent}
-          borderColor={borderColor}
-          loginRequired={ytLoginRequired}
-          onDismissLoginPrompt={() => setYtLoginRequired(false)}
-        />
-
-        {fetchError && (
-          <Text style={[styles.errorTxt, { textAlign: isRTL ? 'right' : 'left' }]}>{fetchError}</Text>
-        )}
-
-        {extracted && !showQualitySheet && (
-          <TouchableOpacity
-            onPress={() => setShowQualitySheet(true)}
-            style={[styles.lastResult, { borderColor }]}>
-            <Text numberOfLines={1} style={styles.lastResultTxt}>
-              {isRTL ? `عرض الصيغ (${extracted.formats.length}): ${extracted.title}` : `Show Formats (${extracted.formats.length}): ${extracted.title}`}
-            </Text>
-          </TouchableOpacity>
-        )}
       </View>
 
       {/* 3. Active Download Manager (Live Progress Bars + Speed) */}
@@ -1104,17 +1090,6 @@ export const MediaFetcherSection: React.FC<Props> = ({
                   <Text style={{ color: '#E5E5EA', fontSize: 12.5, fontWeight: '700' }}>▤</Text>
                 </TouchableOpacity>
               )}
-              <TouchableOpacity
-                onPress={() => {
-                  setRenameTarget(t);
-                  setRenameDraft(cleanTrackTitle(t.title));
-                }}
-                style={[styles.smallAction, { borderColor }]}>
-                <Text style={{ color: '#E5E5EA', fontSize: 14 }}>✎</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => confirmDelete(t)} style={[styles.smallAction, { borderColor }]}>
-                <Text style={{ color: '#FF5C67', fontSize: 15, fontWeight: '700' }}>×</Text>
-              </TouchableOpacity>
             </View>
           ))
         )}

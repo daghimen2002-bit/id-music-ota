@@ -109,59 +109,39 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </View>
       </View>
 
-      <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
-          <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
-        ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
-          <TouchableOpacity onPress={onDownload} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-            <Text style={[styles.iconBtn, { color: '#FFFFFF' }]}>↓</Text>
-          </TouchableOpacity>
-        ) : null}
+      {((dlProgress !== undefined && dlProgress > 0 && dlProgress < 1) ||
+        (!isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload) ||
+        onCopyLink) && (
+        <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
+            <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
+          ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
+            <TouchableOpacity onPress={onDownload} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+              <Text style={[styles.iconBtn, { color: '#FFFFFF' }]}>↓</Text>
+            </TouchableOpacity>
+          ) : null}
 
-        {onCopyLink && (
-          <TouchableOpacity
-            onPress={onCopyLink}
-            accessibilityLabel="Copy link"
-            style={[
-              styles.pillAction,
-              copied ? { backgroundColor: '#30D15833' } : null,
-            ]}
-            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-            {copied ? (
-              <Text style={[styles.copyCheck, { color: '#30D158' }]}>✓</Text>
-            ) : (
-              <View style={styles.copyIconWrap}>
-                <View style={styles.copyBack} />
-                <View style={styles.copyFront} />
-              </View>
-            )}
-          </TouchableOpacity>
-        )}
-
-        {onFavorite && (
-          <TouchableOpacity onPress={onFavorite} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-            <Text style={[styles.iconBtn, { color: isFavorite ? accent : '#E5E5EA' }]}>
-              {isFavorite ? '♥' : '♡'}
-            </Text>
-          </TouchableOpacity>
-        )}
-
-        {onAddToPlaylist && (
-          <TouchableOpacity onPress={onAddToPlaylist} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-            <Text style={[styles.iconBtn, { color: '#E5E5EA' }]}>＋</Text>
-          </TouchableOpacity>
-        )}
-
-        {onDelete && (
-          <TouchableOpacity
-            onPress={onDelete}
-            accessibilityLabel="Delete"
-            style={[styles.pillAction, { backgroundColor: 'rgba(255,69,58,0.18)', borderColor: 'rgba(255,69,58,0.40)' }]}
-            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-            <Text style={[styles.iconBtn, { color: '#FF5C67', fontSize: 17, marginTop: -1 }]}>×</Text>
-          </TouchableOpacity>
-        )}
-      </View>
+          {onCopyLink && (
+            <TouchableOpacity
+              onPress={onCopyLink}
+              accessibilityLabel="Copy link"
+              style={[
+                styles.pillAction,
+                copied ? { backgroundColor: '#30D15833' } : null,
+              ]}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+              {copied ? (
+                <Text style={[styles.copyCheck, { color: '#30D158' }]}>✓</Text>
+              ) : (
+                <View style={styles.copyIconWrap}>
+                  <View style={styles.copyBack} />
+                  <View style={styles.copyFront} />
+                </View>
+              )}
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
     </TouchableOpacity>
   );
 }, (prev, next) => (

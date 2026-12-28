@@ -1,0 +1,275 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { cleanTrackTitle, type Track } from '../types';
+import { Artwork } from './Artwork';
+
+interface Props {
+  tracks: Track[];
+  pinnedIds: Set<string>;
+  accent: string;
+  isRTL: boolean;
+  refreshing?: boolean;
+  onRefresh: () => void;
+  onPlayTrack: (track: Track, list: Track[]) => void;
+  onTogglePin: (track: Track) => void;
+  onOpenMenu?: (track: Track) => void;
+}
+
+const ITEMS_PER_PAGE = 9;
+const MAX_PAGES = 3;
+
+export const SpeedDialGrid: React.FC<Props> = ({
+  tracks,
+  pinnedIds,
+  accent,
+  isRTL,
+  refreshing = false,
+  onRefresh,
+  onPlayTrack,
+  onTogglePin,
+  onOpenMenu,
+}) => {
+  const { width: winW } = useWindowDimensions();
+  const [activePage, setActivePage] = useState(0);
+
+  const pages = useMemo(() => {
+    const capped = tracks.slice(0, ITEMS_PER_PAGE * MAX_PAGES);
+    const chunks: Track[][] = [];
+    for (let i = 0; i < capped.length; i += ITEMS_PER_PAGE) {
+      chunks.push(capped.slice(i, i + ITEMS_PER_PAGE));
+    }
+    return chunks;
+  }, [tracks]);
+
+  if (pages.length === 0) return null;
+
+  const hPad = 16;
+  const gap = 8;
+  const tileSize = Math.floor((winW - hPad * 2 - gap * 2) / 3);
+
+  const handleLongPressTile = (track: Track) => {
+    const pinned = pinnedIds.has(track.id);
+    const title = cleanTrackTitle(track.title);
+    const buttons: any[] = [
+      {
+        text: pinned
+          ? isRTL ? 'إلغاء التثبيت من الرئيسية' : 'Unpin from Speed Dial'
+          : isRTL ? '📌 تثبيت في الرئيسية' : '📌 Pin to Speed Dial',
+        onPress: () => onTogglePin(track),
+      },
+    ];
+    if (onOpenMenu) {
+      buttons.push({
+        text: isRTL ? 'خيارات أخرى...' : 'More Options...',
+        onPress: () => onOpenMenu(track),
+      });
+    }
+    buttons.push({ text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' });
+    Alert.alert(title, track.artist || 'iD Music', buttons);
+  };
+
+  return (
+    <View style={styles.wrap}>
+      {/* Header Row */}
+      <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+          <Text style={styles.kicker}>
+            {isRTL ? 'الاستماع السريع' : 'LISTEN AGAIN'}
+          </Text>
+          <Text style={styles.title}>
+            {isRTL ? 'الاختيار السريع' : 'Speed Dial'}
+          </Text>
+        </View>
+        <TouchableOpacity
+          onPress={onRefresh}
+          disabled={refreshing}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={styles.refreshBtn}>
+          {refreshing ? (
+            <ActivityIndicator size="small" color={accent} />
+          ) : (
+            <Text style={[styles.refreshTxt, { color: accent }]}>↻</Text>
+          )}
+        </TouchableOpacity>
+      </View>
+
+      {/* Horizontal Paging 3x3 Square Grid */}
+      <FlatList
+        data={pages}
+        keyExtractor={(_, idx) => `sd-page-${idx}`}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        onMomentumScrollEnd={(e) => {
+          const idx = Math.round(e.nativeEvent.contentOffset.x / Math.max(1, winW));
+          setActivePage(Math.max(0, Math.min(pages.length - 1, idx)));
+        }}
+        renderItem={({ item: pageTracks }) => (
+          <View style={[styles.page, { width: winW, paddingHorizontal: hPad }]}>
+            <View style={[styles.grid, { gap }]}>
+              {pageTracks.map((t) => {
+                const isPinned = pinnedIds.has(t.id);
+                return (
+                  <TouchableOpacity
+                    key={t.id}
+                    activeOpacity={0.82}
+                    onPress={() => onPlayTrack(t, tracks)}
+                    onLongPress={() => handleLongPressTile(t)}
+                    delayLongPress={300}
+                    style={[styles.tile, { width: tileSize, height: tileSize }]}>
+                    <Artwork
+                      uri={t.artworkURL}
+                      size={tileSize}
+                      radius={12}
+                      accent={accent}
+                      iconSize={28}
+                    />
+                    {/* Subtle bottom dark gradient scrim */}
+                    <View style={styles.tileScrim} pointerEvents="none" />
+                    {/* Top-right Pin badge when pinned */}
+                    {isPinned && (
+                      <View style={styles.pinBadge} pointerEvents="none">
+                        <Text style={styles.pinIcon}>📌</Text>
+                      </View>
+                    )}
+                    {/* 1-line bold white track title */}
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.tileTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                      {cleanTrackTitle(t.title)}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        )}
+      />
+
+      {/* Pagination Dots */}
+      {pages.length > 1 && (
+        <View style={styles.dotsRow}>
+          {pages.map((_, idx) => (
+            <View
+              key={`dot-${idx}`}
+              style={[
+                styles.dot,
+                idx === activePage
+                  ? { backgroundColor: accent, width: 16 }
+                  : { backgroundColor: 'rgba(255,255,255,0.28)', width: 6 },
+              ]}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  wrap: {
+    marginTop: 6,
+    marginBottom: 18,
+  },
+  headerRow: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    marginBottom: 10,
+  },
+  kicker: {
+    color: 'rgba(255,255,255,0.52)',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
+  title: {
+    color: '#FFFFFF',
+    fontSize: 21,
+    fontWeight: '900',
+    marginTop: 1,
+  },
+  refreshBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  refreshTxt: {
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  page: {
+    alignItems: 'flex-start',
+  },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    width: '100%',
+  },
+  tile: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#161822',
+    position: 'relative',
+  },
+  tileScrim: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 38,
+    backgroundColor: 'rgba(0, 0, 0, 0.62)',
+  },
+  pinBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(0, 0, 0, 0.62)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinIcon: {
+    fontSize: 11,
+    color: '#FFFFFF',
+  },
+  tileTitle: {
+    position: 'absolute',
+    left: 7,
+    right: 7,
+    bottom: 6,
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+    textShadowColor: 'rgba(0,0,0,0.75)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
+  dotsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 12,
+  },
+  dot: {
+    height: 6,
+    borderRadius: 3,
+  },
+});

@@ -1,4 +1,5 @@
 import { cleanTrackTitle, type Track } from '../types';
+import { searchYouTubeAPI } from './youtube';
 
 export interface CanonicalTrackMeta {
   title: string;
@@ -8,32 +9,101 @@ export interface CanonicalTrackMeta {
 }
 
 const PLACEHOLDER_ARTIST_RE =
-  /^(?:local\s*file|imported|downloaded(?:\s*\([^)]*\))?|direct(?:\s*audio|\s*\([^)]*\))?|unknown(?:\s*artist)?|archive|internet\s*archive|youtube|ملف\s*محلي(?:\s*\([^)]*\))?|رابط\s*مباشر(?:\s*\([^)]*\))?|غير\s*معروف|فنان\s*غير\s*معروف|تم\s*التنزيل)?$/i;
+  /^(?:local\s*file|imported|downloaded(?:\s*\([^)]*\))?|direct(?:\s*audio|\s*\([^)]*\))?|unknown(?:\s*artist)?|archive|internet\s*archive|youtube|web|ملف\s*محلي(?:\s*\([^)]*\))?|رابط\s*مباشر(?:\s*\([^)]*\))?|غير\s*معروف|فنان\s*غير\s*معروف|تم\s*التنزيل)?$/i;
+
+const DOMAIN_ARTIST_RE =
+  /^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\/?$/i;
 
 export function isPlaceholderArtist(artist?: string): boolean {
   const a = (artist || '').trim();
-  return !a || PLACEHOLDER_ARTIST_RE.test(a);
+  if (!a) return true;
+  if (PLACEHOLDER_ARTIST_RE.test(a)) return true;
+  if (DOMAIN_ARTIST_RE.test(a)) return true;
+  if (/(?:workercdn|ytsave|googlevideo|y2mate|savefrom|ytmp3|snappea|ssyoutube)\./i.test(a)) return true;
+  return false;
 }
 
-/** Strips file extensions, download-site tags, bitrates, and Arabic/English noise from imported filenames. */
-export function cleanFilenameForLookup(raw: string): string {
+export function hasMessyDownloadedTitle(raw?: string): boolean {
+  const s = (raw || '').trim();
+  if (!s) return false;
+  if (/\b(?:ytsave(?:\.to)?|youtube\s*media|y2mate|savefrom|workercdn|ytmp3)\b/i.test(s)) return true;
+  if (/\b(?:1080|720|480|360|240|144)p?\b/i.test(s)) return true;
+  if (/(?:^|[\s\-_])[A-Za-z0-9_-]{11}(?:$|[\s\-_])/.test(s) && /[A-Z]/.test(s) && /[a-z0-9]/.test(s)) return true;
+  if (/[-_]p$/i.test(s)) return true;
+  return false;
+}
+
+/** Strips YouTube 11-char IDs, downloader tags (YTSave.to, YouTube Media, y2mate, savefrom), resolutions, bitrates, stray -p, and numeric padding. */
+function stripDownloaderJunk(raw: string): string {
   let s = cleanTrackTitle(raw || '');
   s = s
+    // URLs and domain names
     .replace(/\bhttps?:\/\/\S+/gi, ' ')
-    .replace(/\bwww\.[a-z0-9.-]+\.[a-z]{2,}\b/gi, ' ')
-    .replace(/\b(?:y2mate|ytmp3(?:free)?|yt2mp3|savefrom|snappea|ssyoutube|snapinsta|snaptik|spotdl|soundcloud|audiomack|anghami|albumaty|nogomi|dandanh|arabseed|melody4arab|mp3quran|matb3aa|sm3na|panet)\b/gi, ' ')
+    .replace(/\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|to|io|app|cc|me|xyz|info|tv)\b/gi, ' ')
+    // Downloader brand names
+    .replace(/\b(?:ytsave(?:\.to)?|youtube\s*media|y2mate|ytmp3(?:free)?|yt2mp3|savefrom|snappea|ssyoutube|snapinsta|snaptik|spotdl|workercdn|soundcloud|audiomack|anghami|albumaty|nogomi|dandanh|arabseed|melody4arab|mp3quran|matb3aa|sm3na|panet)\b/gi, ' ')
+    // Bracketed or parenthesized 11-char YouTube IDs like [IEPSOLO-iJ4] or (KLD2qe3p5EA)
+    .replace(/[\[\(][A-Za-z0-9_-]{11}[\]\)]/g, ' ')
+    // Bitrates & resolutions (including standalone 480, 720, 1080, 360, 240, 144 and trailing -p)
     .replace(/\b(?:128|160|192|256|320|48|64|96)\s*k(?:bps)?\b/gi, ' ')
-    .replace(/\b(?:mp3|m4a|flac|wav|aac|ogg|opus|webm|mp4|kbps|hq|hd|uhd|4k|1080p|720p|480p|audio|video|official|lyric(?:s)?|visualizer|music|clip|prod\.?|remix|cover|live|version|extended|radio\s*edit|full\s*song|free\s*download|download|mp3\s*free)\b/gi, ' ')
+    .replace(/\b(?:2160|1440|1080|720|480|360|240|144)\s*p?\b/gi, ' ')
+    // Standalone 11-char YouTube video IDs (must have mixed case or digits/dash so normal words aren't stripped)
+    .replace(/(?:^|[\s\-_])([A-Za-z0-9_-]{11})(?=$|[\s\-_])/g, (full, tok) => {
+      const hasUpper = /[A-Z]/.test(tok);
+      const hasLower = /[a-z]/.test(tok);
+      const hasDigitOrDash = /[0-9\-_]/.test(tok);
+      return (hasUpper && (hasLower || hasDigitOrDash)) || (hasLower && hasDigitOrDash && /[0-9]/.test(tok)) ? ' ' : full;
+    })
+    // Trailing stray single-letter resolution suffix like "-p", "_p", or " p"
+    .replace(/[\s\-_]+p(?=$|[\s\-_])/gi, ' ')
+    // Numeric padding like "003", "001", "01" at start/end or isolated
+    .replace(/(?:^|[\s\-_])0\d{1,3}(?=$|[\s\-_])/g, ' ')
+    .replace(/\b(?:mp3|m4a|flac|wav|aac|ogg|opus|webm|mp4|kbps|hq|hd|uhd|4k|audio|video|official|lyric(?:s)?|visualizer|music|clip|prod\.?|remix|cover|live|version|extended|radio\s*edit|full\s*song|free\s*download|download|mp3\s*free)\b/gi, ' ')
     .replace(/(?:حصرياً|حصريا|فيديو\s*كليب|كليب|بالكلمات|مترجمة|مترجم|كلمات|أغنية|اغنية|الأغنية|الاغنية|الاصليه|الأصلية|جديد|نسخة\s*أصلية|صوت\s*فقط|تحميل|مجاناً|مجانا|رسمي|الرسمية|بدون\s*حقوق|بدون\s*موسيقى)/g, ' ')
     .replace(/\((?:\s*|\d{4}|[^)]{0,3})\)/g, ' ')
     .replace(/\[(?:\s*|\d{4}|[^\]]{0,3})\]/g, ' ')
     .replace(/[\(\[\{]\s*[\)\]\}]/g, ' ')
     .replace(/\b(?:19|20)\d{2}\b/g, ' ')
     .replace(/[_•·]+/g, ' ')
+    .replace(/\s*[-–—]+\s*/g, ' - ')
     .replace(/\s+/g, ' ')
     .replace(/^[-–—|\s]+|[-–—|\s]+$/g, '')
     .trim();
+  return s;
+}
+
+/** Strips file extensions, download-site tags, bitrates, and Arabic/English noise from imported filenames. */
+export function cleanFilenameForLookup(raw: string): string {
+  const s = stripDownloaderJunk(raw || '');
   return s || cleanTrackTitle(raw || '');
+}
+
+/**
+ * Cleans a browser-downloaded filename & artist for display and storage.
+ * Never returns a domain name as artist; replaces stray hyphens/underscores with clean spaces.
+ */
+export function sanitizeDownloadedFilename(rawTitle: string, rawArtist?: string): { title: string; artist: string } {
+  const cleanArtist = isPlaceholderArtist(rawArtist) ? '' : (rawArtist || '').trim();
+  const stripped = stripDownloaderJunk(rawTitle || '');
+
+  // If formatted cleanly as "Artist - Title" with exactly 2 meaningful segments, split them
+  const hyphenParts = stripped.split(/\s+-\s+/).map((x) => x.trim()).filter((x) => x.length >= 2);
+  if (!cleanArtist && hyphenParts.length === 2) {
+    return {
+      artist: hyphenParts[0].replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim(),
+      title: hyphenParts[1].replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim(),
+    };
+  }
+
+  const finalTitle = (stripped || cleanTrackTitle(rawTitle || ''))
+    .replace(/[-–—_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    title: finalTitle || 'Audio',
+    artist: cleanArtist,
+  };
 }
 
 /** Extracts likely { artist, title } from a track whose artist may be a placeholder. */
@@ -229,20 +299,36 @@ export async function fetchCanonicalTrackMeta(
 }
 
 /**
- * Enriches an imported/local track with its official original cover art & clean artist name
- * when artwork is missing or artist is a placeholder like "Local File".
+ * Enriches an imported/downloaded local track with cleaned title/artist and high-res cover art
+ * when artwork is missing, artist is a placeholder/domain, or filename has downloader junk.
  */
 export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | null> {
   const needsArt = !track.artworkURL;
   const needsArtist = isPlaceholderArtist(track.artist);
-  if (!needsArt && !needsArtist) return null;
+  const needsTitle = hasMessyDownloadedTitle(track.title);
+  if (!needsArt && !needsArtist && !needsTitle) return null;
 
-  // Try full cleaned filename first
-  let meta = await fetchCanonicalTrackMeta(track.title, track.artist, track.duration);
+  const sanitized = sanitizeDownloadedFilename(track.title, track.artist);
+  const patch: Partial<Track> = {};
+  if (needsTitle && sanitized.title && sanitized.title !== track.title) {
+    patch.title = sanitized.title;
+  }
+  if (needsArtist && sanitized.artist) {
+    patch.artist = sanitized.artist;
+  } else if (needsArtist && track.artist && DOMAIN_ARTIST_RE.test(track.artist.trim())) {
+    // Never keep a domain name (e.g. files.workercdn.com) as artist
+    patch.artist = '';
+  }
+
+  const lookupTitle = sanitized.title || track.title;
+  const lookupArtist = sanitized.artist || (needsArtist ? '' : track.artist);
+
+  // 1. Try canonical iTunes / Deezer catalog lookup
+  let meta = await fetchCanonicalTrackMeta(lookupTitle, lookupArtist, track.duration);
 
   // If mixed Arabic + English filename didn't match, try each script independently
   if (!meta) {
-    const cleaned = cleanFilenameForLookup(track.title);
+    const cleaned = cleanFilenameForLookup(lookupTitle);
     const latin = cleaned.replace(/[\u0600-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
     const arabic = cleaned.replace(/[a-zA-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
     for (const part of [arabic, latin]) {
@@ -253,10 +339,30 @@ export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | n
     }
   }
 
-  if (!meta) return null;
-  const patch: Partial<Track> = {};
-  if (needsArt && meta.artworkURL) patch.artworkURL = meta.artworkURL;
-  if (needsArtist && meta.artist) patch.artist = meta.artist;
-  if (needsArtist && meta.album) patch.album = meta.album;
+  if (meta) {
+    if (needsArt && meta.artworkURL) patch.artworkURL = meta.artworkURL;
+    if (needsArtist && meta.artist) patch.artist = meta.artist;
+    if ((needsTitle || needsArtist) && meta.title) patch.title = meta.title;
+    if (needsArtist && meta.album) patch.album = meta.album;
+    return Object.keys(patch).length > 0 ? patch : null;
+  }
+
+  // 2. Fallback: YouTube search for high-res thumbnail & clean metadata
+  const q = `${lookupArtist} ${lookupTitle}`.trim();
+  if (q.length >= 3) {
+    try {
+      const yt = await searchYouTubeAPI(q, '', 3);
+      const hit = yt.tracks.find((x) => Boolean(x.artworkURL)) || yt.tracks[0];
+      if (hit) {
+        if (needsArt && hit.artworkURL) patch.artworkURL = hit.artworkURL;
+        if (needsArtist && hit.artist && !isPlaceholderArtist(hit.artist)) patch.artist = hit.artist;
+        if (needsTitle && hit.title) {
+          const cleanYt = sanitizeDownloadedFilename(hit.title, hit.artist);
+          if (cleanYt.title) patch.title = cleanYt.title;
+        }
+      }
+    } catch {}
+  }
+
   return Object.keys(patch).length > 0 ? patch : null;
 }

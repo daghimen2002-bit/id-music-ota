@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Dimensions,
   Image,
   Modal,
@@ -14,6 +15,7 @@ import {
 } from 'react-native';
 import { Artwork } from './Artwork';
 import { GlowingLyricLine } from './GlowingLyricLine';
+import { LyricsShareModal } from './LyricsShareModal';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
@@ -54,6 +56,8 @@ interface Props {
   onDownload: () => void;
   onSelectTrack: (t: Track) => void;
   onClearQueue: () => void;
+  onMoveQueueItem?: (fromIdx: number, toIdx: number) => void;
+  onRemoveQueueItem?: (idx: number) => void;
   onSaveLyrics: (text: string) => void;
   onSetSleep: (min: number) => void;
   sleepMinLeft: number;
@@ -97,13 +101,26 @@ export const NowPlayingModal: React.FC<Props> = ({
   onDownload,
   onSelectTrack,
   onClearQueue,
+  onMoveQueueItem,
+  onRemoveQueueItem,
   onSaveLyrics,
   onSetSleep,
   sleepMinLeft,
 }) => {
   const [panel, setPanel] = useState<'lyrics' | 'art' | 'queue'>('lyrics');
   const [editingLyrics, setEditingLyrics] = useState(false);
+  const [showShareLyrics, setShowShareLyrics] = useState(false);
   const [draft, setDraft] = useState('');
+  const ambientFade = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    ambientFade.setValue(0.35);
+    Animated.timing(ambientFade, {
+      toValue: 1,
+      duration: 520,
+      useNativeDriver: true,
+    }).start();
+  }, [track?.id, track?.artworkURL, ambientFade]);
   const [barWidth, setBarWidth] = useState(300);
   const [scrubPreview, setScrubPreview] = useState<number | null>(null);
   const scrubTargetRef = useRef<number | null>(null);
@@ -266,16 +283,18 @@ export const NowPlayingModal: React.FC<Props> = ({
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <View style={styles.root}>
-        {/* Ambient Blurred Cover Art Background */}
+        {/* Dynamic Cover-Art Ambient Background (Apple Music Style) */}
         {isCleanArtworkURL(track.artworkURL) && (
-          <Image
-            source={{ uri: track.artworkURL }}
-            style={StyleSheet.absoluteFillObject}
-            blurRadius={14}
-            resizeMode="cover"
-          />
+          <Animated.View style={[StyleSheet.absoluteFillObject, { opacity: ambientFade }]} pointerEvents="none">
+            <Image
+              source={{ uri: track.artworkURL }}
+              style={[StyleSheet.absoluteFillObject, { transform: [{ scale: 1.18 }] }]}
+              blurRadius={60}
+              resizeMode="cover"
+            />
+          </Animated.View>
         )}
-        <View style={styles.scrim} />
+        <View style={styles.scrim} pointerEvents="none" />
 
         <SafeAreaView style={styles.safe}>
           {/* Top Dismiss Bar */}
@@ -379,6 +398,13 @@ export const NowPlayingModal: React.FC<Props> = ({
                         <Text style={styles.syncStepTxt}>+</Text>
                       </TouchableOpacity>
                     </View>
+                  )}
+                  {!editingLyrics && (syncedLines.length > 0 || plainLyrics.trim().length > 0) && (
+                    <TouchableOpacity
+                      onPress={() => setShowShareLyrics(true)}
+                      style={styles.pillBtn}>
+                      <Text style={styles.pillTxt}>{isRTL ? 'مشاركة ↗' : 'Share ↗'}</Text>
+                    </TouchableOpacity>
                   )}
                   <TouchableOpacity
                     onPress={() => {
@@ -553,24 +579,53 @@ export const NowPlayingModal: React.FC<Props> = ({
               </View>
               <ScrollView showsVerticalScrollIndicator={false}>
                 {queue.map((item, idx) => (
-                  <TouchableOpacity
+                  <View
                     key={`${item.id}-${idx}`}
-                    onPress={() => onSelectTrack(item)}
                     style={[styles.queueRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                    <Artwork uri={item.artworkURL} size={44} radius={8} accent={accent} iconSize={16} />
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text
-                        numberOfLines={1}
-                        style={{
-                          color: idx === currentIndex ? '#FFFFFF' : '#DDDDDD',
-                          fontWeight: idx === currentIndex ? '800' : '500',
-                          fontSize: 15,
-                        }}>
-                        {cleanTrackTitle(item.title)}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: '#AAA', fontSize: 12 }}>{item.artist}</Text>
+                    <TouchableOpacity
+                      onPress={() => onSelectTrack(item)}
+                      style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                      <Artwork uri={item.artworkURL} size={44} radius={8} accent={accent} iconSize={16} />
+                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            color: idx === currentIndex ? '#FFFFFF' : '#DDDDDD',
+                            fontWeight: idx === currentIndex ? '800' : '500',
+                            fontSize: 15,
+                          }}>
+                          {cleanTrackTitle(item.title)}
+                        </Text>
+                        <Text numberOfLines={1} style={{ color: '#AAA', fontSize: 12 }}>{item.artist}</Text>
+                      </View>
+                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      {onMoveQueueItem && idx > 0 && (
+                        <TouchableOpacity
+                          onPress={() => onMoveQueueItem(idx, idx - 1)}
+                          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                          style={styles.syncStepBtn}>
+                          <Text style={{ color: '#FFFFFFCC', fontSize: 12, fontWeight: '800' }}>↑</Text>
+                        </TouchableOpacity>
+                      )}
+                      {onMoveQueueItem && idx < queue.length - 1 && (
+                        <TouchableOpacity
+                          onPress={() => onMoveQueueItem(idx, idx + 1)}
+                          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                          style={styles.syncStepBtn}>
+                          <Text style={{ color: '#FFFFFFCC', fontSize: 12, fontWeight: '800' }}>↓</Text>
+                        </TouchableOpacity>
+                      )}
+                      {onRemoveQueueItem && queue.length > 1 && idx !== currentIndex && (
+                        <TouchableOpacity
+                          onPress={() => onRemoveQueueItem(idx)}
+                          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                          style={[styles.syncStepBtn, { backgroundColor: 'rgba(255,69,58,0.20)' }]}>
+                          <Text style={{ color: '#FF6B6B', fontSize: 14, fontWeight: '800' }}>×</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
-                  </TouchableOpacity>
+                  </View>
                 ))}
               </ScrollView>
             </View>
@@ -682,6 +737,21 @@ export const NowPlayingModal: React.FC<Props> = ({
             </TouchableOpacity>
           </View>
         </SafeAreaView>
+        <LyricsShareModal
+          visible={showShareLyrics}
+          track={track}
+          lines={
+            syncedLines.length > 0
+              ? syncedLines.map((l) => l.text)
+              : plainLyrics
+                  .split(/\r?\n/)
+                  .map((x) => x.trim())
+                  .filter(Boolean)
+          }
+          accent={accent}
+          isRTL={isRTL}
+          onClose={() => setShowShareLyrics(false)}
+        />
       </View>
     </Modal>
   );
@@ -690,7 +760,7 @@ export const NowPlayingModal: React.FC<Props> = ({
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#0A0A0E' },
   safe: { flex: 1, paddingHorizontal: 22, paddingBottom: 14 },
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(6,6,12,0.70)' },
+  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(6,6,12,0.58)' },
   topBar: { alignItems: 'center', justifyContent: 'space-between', paddingTop: 6, paddingBottom: 8, gap: 8 },
   closeBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },
   closeTxt: { color: '#FFF', fontSize: 22, fontWeight: '700', marginTop: -6 },
