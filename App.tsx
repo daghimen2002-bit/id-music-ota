@@ -6,6 +6,7 @@ import {
   Clipboard,
   InteractionManager,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   RefreshControl,
@@ -22,7 +23,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -675,7 +676,6 @@ function AppInner() {
     const silent = Boolean(options?.silent);
 
     if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
-      // Show in NowPlaying immediately while resolving direct AVPlayer stream for background playback
       if (list && list.length > 0) {
         const mapped = list.map(resolveTrack);
         const i = mapped.findIndex((x) => x.id === fresh.id);
@@ -691,49 +691,29 @@ function AppInner() {
         setCurrentIndex(0);
       }
 
-      setActiveYTTrack(null);
-      setYtExpanded(false);
-      toggleGuardUntilRef.current = Date.now() + 550;
-      durationRef.current = fresh.duration || 0;
-      currentTrackRef.current = fresh;
-      isPlayingRef.current = true;
-      setAudioDebug('');
-      setCurrentTrack(fresh);
-      emitPlaybackTime(0);
-      setDuration(fresh.duration || 0);
-      setIsBuffering(true);
-      setIsPlaying(true);
-      if (!silent) setShowNowPlaying(true);
       NativeAudio.pause();
+      toggleGuardUntilRef.current = Date.now() + 550;
+      durationRef.current = 0;
+      currentTrackRef.current = null;
+      isPlayingRef.current = false;
+      setAudioDebug('');
+      setShowNowPlaying(false);
+      setCurrentTrack(null);
+      emitPlaybackTime(0);
+      setDuration(0);
+      setIsBuffering(false);
+      setIsPlaying(false);
+      setHapticsState('idle');
+      hapticsStateRef.current = 'idle';
+
+      setActiveYTTrack(fresh);
+      if (!silent) setYtExpanded(true);
 
       recordTrackPlay(fresh).catch(() => {});
       persist((prev) => ({
         ...prev,
         recentlyPlayed: [fresh, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
       }));
-
-      resolveYouTubeDirectStream(fresh.youtubeVideoId).then((streamURL) => {
-        if (ytResolveSeqRef.current !== seq) return;
-        if (streamURL) {
-          NativeAudio.play(streamURL, {
-            id: fresh.id,
-            title: cleanTrackTitle(fresh.title),
-            artist: fresh.artist,
-            album: fresh.album,
-            duration: fresh.duration,
-            artworkURL: fresh.artworkURL || '',
-            bpm: fresh.bpm || 0,
-          });
-        } else {
-          // Fallback to official YouTube IFrame player if direct stream cannot be extracted
-          setIsBuffering(false);
-          isPlayingRef.current = false;
-          setIsPlaying(false);
-          if (!silent) setShowNowPlaying(false);
-          setActiveYTTrack(fresh);
-          if (!silent) setYtExpanded(true);
-        }
-      });
       return;
     }
 
@@ -3767,7 +3747,102 @@ function AppInner() {
                 <Text style={{ color: '#FF453A', fontWeight: '700' }}>{s.clearDownloads}</Text>
               </TouchableOpacity>
             </View>
+
+            {/* Contact Us (WhatsApp) */}
+            <View style={[styles.setCard, { backgroundColor: theme.card, borderRadius: 18, borderWidth: 1, borderColor: colors.border }]}>
+              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'تواصل معنا' : 'CONTACT US'}
+              </Text>
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => {
+                  const prefill = isRTL
+                    ? 'مرحباً، لدي فكرة أو اقتراح لتطبيق iD Music:'
+                    : 'Hi, I have an idea or suggestion for iD Music:';
+                  const waUrl = `https://wa.me/201044161977?text=${encodeURIComponent(prefill)}`;
+                  Linking.openURL(waUrl).catch(() => {
+                    Clipboard.setString('+201044161977');
+                    showToast(isRTL ? 'تم نسخ الرقم +20 104 416 1977' : 'Copied +20 104 416 1977');
+                  });
+                }}
+                onLongPress={() => {
+                  Clipboard.setString('+201044161977');
+                  showToast(isRTL ? 'تم نسخ الرقم +20 104 416 1977' : 'Copied +20 104 416 1977');
+                }}
+                style={{
+                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  alignItems: 'center',
+                  gap: 12,
+                  paddingVertical: 6,
+                }}>
+                <View
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 14,
+                    backgroundColor: 'rgba(37, 211, 102, 0.12)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}>
+                  <WhatsAppIcon size={24} color="#25D366" />
+                </View>
+                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                  <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>
+                    iDaghamin
+                  </Text>
+                  <Text
+                    style={{
+                      color: '#25D366',
+                      fontSize: 13.5,
+                      fontWeight: '700',
+                      marginTop: 2,
+                      writingDirection: 'ltr',
+                      textAlign: 'left',
+                    }}>
+                    +20 104 416 1977
+                  </Text>
+                  <Text
+                    style={{
+                      color: colors.textSecondary,
+                      fontSize: 12.5,
+                      marginTop: 3,
+                      textAlign: isRTL ? 'right' : 'left',
+                    }}>
+                    {isRTL
+                      ? 'عندك فكرة أو اقتراح للبرنامج؟ راسلني على واتساب'
+                      : 'Have an idea or suggestion? Chat on WhatsApp'}
+                  </Text>
+                </View>
+                <Text style={{ color: colors.textSecondary, fontSize: 22, fontWeight: '600', paddingHorizontal: 4 }}>
+                  {isRTL ? '‹' : '›'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </ScrollView>
+
+          {toastMsg ? (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: 18,
+                alignSelf: 'center',
+                zIndex: 99,
+                backgroundColor: isDark ? 'rgba(28,28,32,0.94)' : 'rgba(24,24,28,0.92)',
+                paddingHorizontal: 16,
+                paddingVertical: 9,
+                borderRadius: 20,
+                borderWidth: 1,
+                borderColor: 'rgba(255,255,255,0.14)',
+                shadowColor: '#000',
+                shadowOpacity: 0.25,
+                shadowRadius: 8,
+                shadowOffset: { width: 0, height: 3 },
+              }}>
+              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
+            </View>
+          ) : null}
 
           {/* iOS-Style 12x10 Grid Color Picker Sheet */}
           {showAccentPicker && (

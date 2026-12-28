@@ -984,8 +984,72 @@ export const TrashIcon: React.FC<IconProps> = ({ size = 20, color = '#EF4444' })
   );
 };
 
-
-
-
-
-
+/** Crisp pure-View vector WhatsApp speech-bubble + phone handset icon */
+export const WhatsAppIcon: React.FC<IconProps> = ({ size = 24, color = '#25D366' }) => {
+  const stroke = Math.max(1.8, size * 0.095);
+  const bubble = size * 0.84;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {/* Outer speech bubble ring */}
+      <View
+        style={{
+          width: bubble,
+          height: bubble,
+          borderRadius: bubble / 2,
+          borderWidth: stroke,
+          borderColor: color,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        {/* Phone handset silhouette inside bubble */}
+        <View style={{ width: bubble * 0.46, height: bubble * 0.46, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-35deg' }] }}>
+          <View
+            style={{
+              width: bubble * 0.42,
+              height: bubble * 0.16,
+              borderRadius: bubble * 0.08,
+              backgroundColor: color,
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: bubble * 0.09,
+              width: bubble * 0.14,
+              height: bubble * 0.14,
+              borderRadius: bubble * 0.05,
+              backgroundColor: color,
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              right: 0,
+              top: bubble * 0.09,
+              width: bubble * 0.14,
+              height: bubble * 0.14,
+              borderRadius: bubble * 0.05,
+              backgroundColor: color,
+            }}
+          />
+        </View>
+      </View>
+      {/* Bottom-left speech tail */}
+      <View
+        style={{
+          position: 'absolute',
+          left: size * 0.06,
+          bottom: size * 0.06,
+          width: 0,
+          height: 0,
+          borderTopWidth: size * 0.16,
+          borderRightWidth: size * 0.16,
+          borderTopColor: color,
+          borderRightColor: 'transparent',
+          transform: [{ rotate: '12deg' }],
+        }}
+      />
+    </View>
+  );
+};

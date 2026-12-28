@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Platform,
   requireNativeComponent,
   ScrollView,
@@ -13,6 +14,7 @@ import {
   type ViewProps,
 } from 'react-native';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
+import { Artwork } from './Artwork';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { PauseIcon, PlayIcon } from './PlayerIcons';
 import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
@@ -79,6 +81,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [isYTAdvancing, setIsYTAdvancing] = useState(false);
   const [ytError, setYtError] = useState<number | null>(null);
   const [command, setCommand] = useState('');
+  const posterOpacity = useRef(new Animated.Value(1)).current;
 
   // Synced LRCLIB / Kugou lyrics underneath the official YouTube IFrame Player!
   const [loadingLyrics, setLoadingLyrics] = useState(false);
@@ -121,9 +124,18 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     setCommand(`${cmdSeqRef.current}|${cmd}`);
   };
 
+  const fadeOutPoster = () => {
+    Animated.timing(posterOpacity, {
+      toValue: 0,
+      duration: 220,
+      useNativeDriver: true,
+    }).start();
+  };
+
   useEffect(() => {
     if (!track?.youtubeVideoId) return;
     if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+    posterOpacity.setValue(1);
     setCurrentTime(0);
     setSmoothTime(0);
     anchorRef.current = { base: 0, at: Date.now() };
@@ -274,6 +286,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                 if (ev.state === 'playing') {
                   setIsYTPlaying(true);
                   setIsYTAdvancing(true);
+                  fadeOutPoster();
                 } else if (ev.state === 'buffering') {
                   setIsYTPlaying(true);
                   setIsYTAdvancing(false);
@@ -284,6 +297,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               } else if (ev.type === 'error') {
                 setIsYTAdvancing(false);
                 setYtError(Number(ev.code || 0));
+                fadeOutPoster();
               }
             }}
           />
@@ -306,6 +320,20 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               </TouchableOpacity>
             )}
           </View>
+        )}
+        {IDYouTubeNative && (
+          <Animated.View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFillObject, { opacity: posterOpacity, backgroundColor: '#0A0A0E', alignItems: 'center', justifyContent: 'center' }]}>
+            <Artwork
+              uri={track.artworkURL}
+              width={expanded ? winW : 104}
+              height={expanded ? Math.round((winW * 9) / 16) : 58}
+              radius={expanded ? 0 : 12}
+              accent={accent}
+              iconSize={expanded ? 42 : 20}
+            />
+          </Animated.View>
         )}
       </View>
 
