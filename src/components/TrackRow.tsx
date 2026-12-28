@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Artwork } from './Artwork';
-import { DownloadedCheckBadge } from './PlayerIcons';
+import { DownloadedCheckBadge, MoreDotsIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
 
@@ -15,7 +15,7 @@ interface Props {
   isRTL: boolean;
   indexNumber?: number;
   onPress: () => void;
-  onLongPress?: () => void;
+  onOpenMenu?: () => void;
   onDownload?: () => void;
   onFavorite?: () => void;
   onAddToPlaylist?: () => void;
@@ -34,7 +34,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   isRTL,
   indexNumber,
   onPress,
-  onLongPress,
+  onOpenMenu,
   onDownload,
   onFavorite,
   onAddToPlaylist,
@@ -76,8 +76,6 @@ export const TrackRow: React.FC<Props> = React.memo(({
     <TouchableOpacity
       activeOpacity={0.72}
       onPress={onPress}
-      onLongPress={onLongPress}
-      delayLongPress={320}
       style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
       {indexNumber !== undefined ? (
         <Text style={[styles.index, { color: isCurrent ? accent : colors.textMuted }]}>
@@ -122,13 +120,14 @@ export const TrackRow: React.FC<Props> = React.memo(({
 
       {((dlProgress !== undefined && dlProgress > 0 && dlProgress < 1) ||
         (!isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload) ||
-        onCopyLink) && (
+        onCopyLink ||
+        onOpenMenu) && (
         <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
             <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
           ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
             <TouchableOpacity
-              onPress={onDownload}
+              onPress={(e) => { e?.stopPropagation?.(); onDownload(); }}
               style={[styles.pillAction, { backgroundColor: colors.card, borderColor: colors.border }]}
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
               <Text style={[styles.iconBtn, { color: colors.text }]}>↓</Text>
@@ -137,7 +136,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
 
           {onCopyLink && (
             <TouchableOpacity
-              onPress={onCopyLink}
+              onPress={(e) => { e?.stopPropagation?.(); onCopyLink(); }}
               accessibilityLabel="Copy link"
               style={[
                 styles.pillAction,
@@ -153,6 +152,16 @@ export const TrackRow: React.FC<Props> = React.memo(({
                   <View style={[styles.copyFront, { borderColor: colors.text, backgroundColor: colors.bg }]} />
                 </View>
               )}
+            </TouchableOpacity>
+          )}
+
+          {onOpenMenu && (
+            <TouchableOpacity
+              onPress={(e) => { e?.stopPropagation?.(); onOpenMenu(); }}
+              accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+              hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+              style={{ width: 28, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+              <MoreDotsIcon size={17} color={colors.textSecondary} />
             </TouchableOpacity>
           )}
         </View>
@@ -176,7 +185,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   Boolean(prev.onDelete) === Boolean(next.onDelete) &&
   Boolean(prev.onDownload) === Boolean(next.onDownload) &&
   Boolean(prev.onCopyLink) === Boolean(next.onCopyLink) &&
-  Boolean(prev.onLongPress) === Boolean(next.onLongPress)
+  Boolean(prev.onOpenMenu) === Boolean(next.onOpenMenu)
 ));
 
 const styles = StyleSheet.create({

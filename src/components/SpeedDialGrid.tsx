@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { cleanTrackTitle, type Track } from '../types';
 import { Artwork } from './Artwork';
-import { DownloadedCheckBadge } from './PlayerIcons';
+import { DownloadedCheckBadge, MoreDotsIcon } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
@@ -106,8 +106,6 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                     key={t.id}
                     activeOpacity={0.82}
                     onPress={() => onPlayTrack(t, tracks)}
-                    onLongPress={() => (onOpenMenu ? onOpenMenu(t) : onTogglePin(t))}
-                    delayLongPress={300}
                     style={[styles.tile, { width: tileSize, height: tileSize, backgroundColor: colors.card }]}>
                     <Artwork
                       uri={t.artworkURL}
@@ -118,6 +116,28 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                     />
                     {/* Subtle bottom dark gradient scrim */}
                     <View style={styles.tileScrim} pointerEvents="none" />
+                    {/* Top-left three-dots menu button */}
+                    <TouchableOpacity
+                      onPress={(e) => {
+                        e?.stopPropagation?.();
+                        if (onOpenMenu) onOpenMenu(t);
+                        else onTogglePin(t);
+                      }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                      style={{
+                        position: 'absolute',
+                        top: 6,
+                        left: 6,
+                        width: 24,
+                        height: 20,
+                        borderRadius: 10,
+                        backgroundColor: 'rgba(0,0,0,0.52)',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}>
+                      <MoreDotsIcon size={14} color="#FFFFFF" />
+                    </TouchableOpacity>
                     {/* Top-right Pin badge alone when pinned */}
                     {isPinned && (
                       <View style={styles.pinBadge} pointerEvents="none">

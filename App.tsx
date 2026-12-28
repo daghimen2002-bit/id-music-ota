@@ -23,7 +23,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -49,7 +49,7 @@ import {
   searchJamendoAPI,
   searchYouTubeAPI,
 } from './src/services/youtube';
-import { clearEnrichAttemptedId, enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
+import { clearEnrichAttemptedId, enrichLocalTrack, fetchCanonicalTrackMeta, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   enableArtworkCachingAfterBoot,
@@ -355,9 +355,15 @@ function AppInner() {
   );
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
+  const [contextMenuMode, setContextMenuMode] = useState<'menu' | 'edit'>('menu');
+  const [editTitleDraft, setEditTitleDraft] = useState('');
+  const [editArtistDraft, setEditArtistDraft] = useState('');
+  const [editArtworkDraft, setEditArtworkDraft] = useState('');
+  const [editSearchingCover, setEditSearchingCover] = useState(false);
+  const editTitleInputRef = useRef<TextInput | null>(null);
+  const editFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [filesSelectMode, setFilesSelectMode] = useState(false);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
-  const [editTrack, setEditTrack] = useState<Track | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const playCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -381,18 +387,33 @@ function AppInner() {
     pendingDeleteTrackRef.current = null;
     confirmDeleteRef.current?.(tr);
   }, []);
-  const pendingEditTrackRef = useRef<Track | null>(null);
-  const pendingEditTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const flushPendingEditTrack = useCallback(() => {
-    if (pendingEditTimerRef.current) {
-      clearTimeout(pendingEditTimerRef.current);
-      pendingEditTimerRef.current = null;
+  const closeContextMenu = useCallback(() => {
+    if (editFocusTimerRef.current) {
+      clearTimeout(editFocusTimerRef.current);
+      editFocusTimerRef.current = null;
     }
-    const next = pendingEditTrackRef.current;
-    if (!next) return;
-    pendingEditTrackRef.current = null;
-    setEditTrack(next);
+    setContextMenuMode('menu');
+    setContextMenuTrack(null);
   }, []);
+  useEffect(() => {
+    if (editFocusTimerRef.current) {
+      clearTimeout(editFocusTimerRef.current);
+      editFocusTimerRef.current = null;
+    }
+    if (!contextMenuTrack || contextMenuMode !== 'edit') return;
+    const raf = requestAnimationFrame(() => {
+      editFocusTimerRef.current = setTimeout(() => {
+        editTitleInputRef.current?.focus();
+      }, 150);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      if (editFocusTimerRef.current) {
+        clearTimeout(editFocusTimerRef.current);
+        editFocusTimerRef.current = null;
+      }
+    };
+  }, [contextMenuTrack, contextMenuMode]);
   useEffect(() => {
     return () => {
       pendingDeleteTrackRef.current = null;
@@ -400,10 +421,9 @@ function AppInner() {
         clearTimeout(pendingDeleteTimerRef.current);
         pendingDeleteTimerRef.current = null;
       }
-      pendingEditTrackRef.current = null;
-      if (pendingEditTimerRef.current) {
-        clearTimeout(pendingEditTimerRef.current);
-        pendingEditTimerRef.current = null;
+      if (editFocusTimerRef.current) {
+        clearTimeout(editFocusTimerRef.current);
+        editFocusTimerRef.current = null;
       }
     };
   }, []);
@@ -1805,7 +1825,7 @@ function AppInner() {
             { text: ar ? 'لاحقاً' : 'Later', style: 'cancel' },
             {
               text: ar ? 'تعديل الاسم' : 'Edit Name',
-              onPress: () => setEditTrack(firstTagless),
+              onPress: () => openTrackEdit(firstTagless),
             },
           ],
         );
@@ -1943,7 +1963,18 @@ function AppInner() {
   confirmDeleteRef.current = confirmDeleteOfflineTrack;
 
   const openTrackMenu = useCallback((tr: Track) => {
+    setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
+  }, [resolveTrack]);
+
+  const openTrackEdit = useCallback((tr: Track) => {
+    const resolved = resolveTrack(tr);
+    setEditTitleDraft(cleanTrackTitle(resolved.title || ''));
+    setEditArtistDraft(resolved.artist || '');
+    setEditArtworkDraft(resolved.artworkURL || '');
+    setEditSearchingCover(false);
+    setContextMenuMode('edit');
+    setContextMenuTrack(resolved);
   }, [resolveTrack]);
 
   const handlePlayNext = useCallback((tr: Track) => {
@@ -2466,10 +2497,160 @@ function AppInner() {
       </TouchableOpacity>
     );
 
+    if (contextMenuMode === 'edit') {
+      const handleInlineCoverSearch = async () => {
+        const qTitle = editTitleDraft.trim() || resolved.title;
+        const qArtist = editArtistDraft.trim();
+        if (!qTitle) return;
+        setEditSearchingCover(true);
+        try {
+          const canon = await fetchCanonicalTrackMeta(qTitle, qArtist, resolved.duration);
+          if (canon?.artworkURL) {
+            setEditArtworkDraft(canon.artworkURL);
+            if (!qArtist && canon.artist) setEditArtistDraft(canon.artist);
+            setEditSearchingCover(false);
+            return;
+          }
+          const yt = await searchYouTubeAPI(`${qArtist} ${qTitle}`.trim(), '', 3);
+          const hit = yt.tracks.find((x) => Boolean(x.artworkURL));
+          if (hit?.artworkURL) {
+            setEditArtworkDraft(hit.artworkURL);
+            if (!qArtist && hit.artist) setEditArtistDraft(hit.artist);
+          } else {
+            Alert.alert('iD Music', isRTL ? 'لم يتم العثور على غلاف مطابق.' : 'No matching cover art found.');
+          }
+        } catch {
+          Alert.alert('iD Music', isRTL ? 'تعذّر البحث عن الغلاف حالياً.' : 'Could not search cover art right now.');
+        } finally {
+          setEditSearchingCover(false);
+        }
+      };
+
+      const handleInlineSave = () => {
+        const cleanT = editTitleDraft.trim();
+        if (!cleanT) {
+          Alert.alert('iD Music', isRTL ? 'يرجى إدخال اسم الأغنية.' : 'Please enter a track title.');
+          return;
+        }
+        const cleanArt = editArtworkDraft.trim();
+        handleSaveEditedTrack(resolved.id, {
+          title: cleanT,
+          artist: editArtistDraft.trim(),
+          artworkURL: /^https?:\/\//i.test(cleanArt) ? cleanArt : undefined,
+        });
+        closeContextMenu();
+      };
+
+      return (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay}>
+          <TouchableOpacity activeOpacity={1} onPress={closeContextMenu} style={StyleSheet.absoluteFillObject} />
+          <View style={[styles.sheetBox, { maxHeight: '86%' }]}>
+            <View style={{ flexDirection: rowDir, alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <TouchableOpacity onPress={closeContextMenu} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 15, fontWeight: '600' }}>
+                  {isRTL ? 'إلغاء' : 'Cancel'}
+                </Text>
+              </TouchableOpacity>
+              <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800' }}>
+                {isRTL ? 'تعديل بيانات الأغنية' : 'Edit Track Info'}
+              </Text>
+              <TouchableOpacity
+                onPress={handleInlineSave}
+                style={{ backgroundColor: theme.accent, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 14 }}>
+                <Text style={{ color: '#FFF', fontSize: 14, fontWeight: '800' }}>
+                  {isRTL ? 'حفظ' : 'Save'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingBottom: 6 }}>
+              <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 12 }}>
+                <Artwork uri={editArtworkDraft.trim() || undefined} size={64} radius={12} accent={theme.accent} iconSize={24} />
+                <TouchableOpacity
+                  disabled={editSearchingCover}
+                  onPress={handleInlineCoverSearch}
+                  style={{
+                    flex: 1,
+                    borderWidth: 1,
+                    borderColor: theme.accent,
+                    backgroundColor: tileBg,
+                    borderRadius: 12,
+                    paddingVertical: 10,
+                    paddingHorizontal: 12,
+                    alignItems: 'center',
+                  }}>
+                  {editSearchingCover ? (
+                    <ActivityIndicator color={theme.accent} size="small" />
+                  ) : (
+                    <Text style={{ color: theme.accent, fontSize: 13.5, fontWeight: '700' }}>
+                      {isRTL ? '🔍 بحث عن غلاف تلقائياً' : '🔍 Search Cover Art'}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ gap: 5 }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600', textAlign: txtAlign }}>
+                  {isRTL ? 'اسم الأغنية' : 'Track Title'}
+                </Text>
+                <TextInput
+                  ref={editTitleInputRef}
+                  value={editTitleDraft}
+                  onChangeText={setEditTitleDraft}
+                  selectTextOnFocus
+                  returnKeyType="done"
+                  onSubmitEditing={handleInlineSave}
+                  placeholder={isRTL ? 'اسم الأغنية' : 'Title'}
+                  placeholderTextColor={colors.placeholder}
+                  style={{
+                    backgroundColor: colors.inputBg,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: 12,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    fontSize: 15,
+                    color: colors.text,
+                    textAlign: txtAlign,
+                  }}
+                />
+              </View>
+
+              <View style={{ gap: 5 }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600', textAlign: txtAlign }}>
+                  {isRTL ? 'اسم الفنان' : 'Artist'}
+                </Text>
+                <TextInput
+                  value={editArtistDraft}
+                  onChangeText={setEditArtistDraft}
+                  returnKeyType="done"
+                  onSubmitEditing={handleInlineSave}
+                  placeholder={isRTL ? 'اسم الفنان' : 'Artist'}
+                  placeholderTextColor={colors.placeholder}
+                  style={{
+                    backgroundColor: colors.inputBg,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: 12,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    fontSize: 15,
+                    color: colors.text,
+                    textAlign: txtAlign,
+                  }}
+                />
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      );
+    }
+
     return (
       <TouchableOpacity
         activeOpacity={1}
-        onPress={() => setContextMenuTrack(null)}
+        onPress={closeContextMenu}
         style={insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay}>
         <TouchableOpacity activeOpacity={1} onPress={() => {}} style={styles.sheetBox}>
           {/* Compact Track Header */}
@@ -2579,21 +2760,14 @@ function AppInner() {
                   'edit',
                   isRTL ? 'تعديل' : 'Edit',
                   <EditPencilIcon size={20} color={ink} />,
-                  () => {
-                    if (pendingEditTimerRef.current) {
-                      clearTimeout(pendingEditTimerRef.current);
-                    }
-                    pendingEditTrackRef.current = resolved;
-                    setContextMenuTrack(null);
-                    pendingEditTimerRef.current = setTimeout(flushPendingEditTrack, 420);
-                  },
+                  () => openTrackEdit(resolved),
                 )}
               </View>
             );
           })()}
 
           {/* Bottom Cancel Button */}
-          <TouchableOpacity onPress={() => setContextMenuTrack(null)} style={[styles.sheetCancelBtn, { marginTop: 0 }]}>
+          <TouchableOpacity onPress={closeContextMenu} style={[styles.sheetCancelBtn, { marginTop: 0 }]}>
             <Text style={styles.sheetCancelTxt}>{s.cancel}</Text>
           </TouchableOpacity>
         </TouchableOpacity>
@@ -2617,7 +2791,7 @@ function AppInner() {
           onBeforePlay?.(tr);
           playTrack(tr, tracks);
         }}
-        onLongPress={() => openTrackMenu(tr)}
+        onOpenMenu={() => openTrackMenu(tr)}
         onDownload={() => startDownload(tr)}
         onFavorite={() => toggleFavorite(tr)}
         onAddToPlaylist={() => setPlaylistPickerTrack(tr)}
@@ -2639,11 +2813,16 @@ function AppInner() {
           <TouchableOpacity
             key={t.id}
             onPress={() => playTrack(t, tracks)}
-            onLongPress={() => openTrackMenu(t)}
-            delayLongPress={320}
             style={{ width: 144 }}>
             <View style={{ position: 'relative' }}>
               <Artwork uri={t.artworkURL} size={144} radius={12} accent={theme.accent} iconSize={30} />
+              <TouchableOpacity
+                onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                <MoreDotsIcon size={14} color="#FFFFFF" />
+              </TouchableOpacity>
               {isTrackDownloaded(t) && (
                 <View style={styles.cardCheckBadge} pointerEvents="none">
                   <DownloadedCheckBadge size={14} />
@@ -2790,11 +2969,16 @@ function AppInner() {
                       <TouchableOpacity
                         key={`rec-${t.id}`}
                         onPress={() => playTrack(t, state.recentlyPlayed)}
-                        onLongPress={() => openTrackMenu(t)}
-                        delayLongPress={320}
                         style={{ width: 142 }}>
                         <View style={{ position: 'relative' }}>
                           <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
+                          <TouchableOpacity
+                            onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                            style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                            <MoreDotsIcon size={14} color="#FFFFFF" />
+                          </TouchableOpacity>
                           {isTrackDownloaded(t) && (
                             <View style={styles.cardCheckBadge} pointerEvents="none">
                               <DownloadedCheckBadge size={14} />
@@ -2827,10 +3011,15 @@ function AppInner() {
                     <TouchableOpacity
                       key={t.id}
                       onPress={() => playTrack(t, trendingTracks)}
-                      onLongPress={() => openTrackMenu(t)}
-                      delayLongPress={320}
                       style={styles.heroCard}>
                       <Artwork uri={t.artworkURL} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
+                      <TouchableOpacity
+                        onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                        style={{ position: 'absolute', top: 8, left: 8, width: 28, height: 24, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                        <MoreDotsIcon size={15} color="#FFFFFF" />
+                      </TouchableOpacity>
                       {isTrackDownloaded(t) && (
                         <View style={[styles.cardCheckBadge, { bottom: 8, right: 8 }]} pointerEvents="none">
                           <DownloadedCheckBadge size={15} />
@@ -3443,11 +3632,16 @@ function AppInner() {
                             key={`rst-${t.id}`}
                             activeOpacity={0.8}
                             onPress={() => playTrack(t, state.recentSearchTracks || [])}
-                            onLongPress={() => openTrackMenu(t)}
-                            delayLongPress={320}
                             style={{ width: 110 }}>
                             <View style={{ position: 'relative' }}>
                               <Artwork uri={t.artworkURL} size={110} radius={10} accent={theme.accent} iconSize={26} />
+                              <TouchableOpacity
+                                onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                                style={{ position: 'absolute', top: 5, left: 5, width: 24, height: 20, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                                <MoreDotsIcon size={13} color="#FFFFFF" />
+                              </TouchableOpacity>
                               {isTrackDownloaded(t) && (
                                 <View style={{ position: 'absolute', bottom: 5, right: 5 }} pointerEvents="none">
                                   <DownloadedCheckBadge size={13} />
@@ -3780,18 +3974,8 @@ function AppInner() {
         onClose={() => setShowStats(false)}
       />
 
-      {/* Offline Track Metadata & Cover Editor */}
-      <TrackEditorModal
-        visible={Boolean(editTrack)}
-        track={editTrack}
-        accent={theme.accent}
-        isRTL={isRTL}
-        onClose={() => setEditTrack(null)}
-        onSave={handleSaveEditedTrack}
-      />
-
       {/* Playlist Detail Modal */}
-      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={() => { flushPendingDeleteConfirm(); flushPendingEditTrack(); }} onRequestClose={() => setActivePlaylist(null)}>
+      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={flushPendingDeleteConfirm} onRequestClose={() => setActivePlaylist(null)}>
         <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
           <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
             <TouchableOpacity onPress={() => setActivePlaylist(null)}>
@@ -3814,13 +3998,13 @@ function AppInner() {
         </SafeAreaView>
       </Modal>
 
-      {/* Long-Press Track Context Menu (Bottom Sheet) */}
+      {/* Long-Press / Three-Dots Track Context Menu & Inline Editor (Single Modal) */}
       <Modal
         visible={Boolean(contextMenuTrack) && !activePlaylist}
         animationType="fade"
         transparent
-        onDismiss={() => { flushPendingDeleteConfirm(); flushPendingEditTrack(); }}
-        onRequestClose={() => setContextMenuTrack(null)}>
+        onDismiss={flushPendingDeleteConfirm}
+        onRequestClose={closeContextMenu}>
         {renderContextMenuContent(false)}
       </Modal>
 

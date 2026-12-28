@@ -16,6 +16,7 @@ import { NativeBrowser } from '../services/native';
 import { cleanTrackTitle, fmtTime, type FileFolder, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { InAppBrowserModal } from './InAppBrowserModal';
+import { MoreDotsIcon } from './PlayerIcons';
 import { useAppTheme, type ThemeColors } from '../theme/ThemeContext';
 
 export interface ExtractFormat {
@@ -1217,8 +1218,6 @@ export const MediaFetcherSection: React.FC<Props> = ({
                 <TouchableOpacity
                   activeOpacity={0.75}
                   onPress={() => (selectMode ? onToggleSelectTrack?.(t.id) : onPlayTrack(t, filteredTracks))}
-                  onLongPress={() => !selectMode && onLongPressTrack?.(t)}
-                  delayLongPress={320}
                   style={[styles.fileMain, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                   {selectMode && (
                     <View
@@ -1262,6 +1261,18 @@ export const MediaFetcherSection: React.FC<Props> = ({
                 {!selectMode && folders.length > 0 && (
                   <TouchableOpacity onPress={() => setMoveTarget(t)} style={[styles.smallAction, { borderColor }]}>
                     <Text style={{ color: '#E5E5EA', fontSize: 12.5, fontWeight: '700' }}>▤</Text>
+                  </TouchableOpacity>
+                )}
+                {!selectMode && onLongPressTrack && (
+                  <TouchableOpacity
+                    onPress={(e) => {
+                      e?.stopPropagation?.();
+                      onLongPressTrack(t);
+                    }}
+                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+                    accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                    style={{ width: 30, height: 34, alignItems: 'center', justifyContent: 'center' }}>
+                    <MoreDotsIcon size={18} color={colors.textSecondary} />
                   </TouchableOpacity>
                 )}
               </View>

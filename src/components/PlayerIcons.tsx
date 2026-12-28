@@ -1182,4 +1182,17 @@ export const SelectCheckIcon: React.FC<IconProps> = ({ size = 20, color = '#FFFF
   );
 };
 
+/** Compact three-dots menu icon (⋯) */
+export const MoreDotsIcon: React.FC<IconProps> = ({ size = 18, color = '#FFFFFF' }) => {
+  const dot = Math.max(2.6, size * 0.17);
+  const gap = Math.max(2.4, size * 0.14);
+  return (
+    <View style={{ width: size, height: size, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap }}>
+      <View style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: color }} />
+      <View style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: color }} />
+      <View style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: color }} />
+    </View>
+  );
+};
+
 
