@@ -492,6 +492,17 @@ export const MediaFetcherSection: React.FC<Props> = ({
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderDraft, setNewFolderDraft] = useState('');
 
+  const makeReadableDownloadId = (title: string, artist: string, fallbackPrefix: string) => {
+    const cleanA = (artist || '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const cleanT = (title || '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const slug = (cleanA && cleanT ? `${cleanA}_-_${cleanT}` : cleanT || cleanA).slice(0, 52).replace(/_+$/g, '');
+    if (slug.replace(/_/g, '').length >= 3) {
+      const hash = Date.now().toString(36).slice(-4).padStart(4, '0');
+      return `${slug}--${hash}`;
+    }
+    return `${fallbackPrefix}-${Date.now()}`;
+  };
+
   const handleFetch = async () => {
     const target = urlInput.trim();
     if (!target || !/^https?:\/\//i.test(target)) {
@@ -503,10 +514,11 @@ export const MediaFetcherSection: React.FC<Props> = ({
     const directExt = directFileExt(target);
     if (directExt) {
       const nameGuess = decodeURIComponent(target.split('?')[0].split('/').pop() || `Media.${directExt}`);
-      const dlId = `direct-${Date.now()}`;
+      const cleanName = cleanTrackTitle(nameGuess);
+      const dlId = makeReadableDownloadId(cleanName, '', 'direct');
       const track: Track = {
         id: dlId,
-        title: cleanTrackTitle(nameGuess),
+        title: cleanName,
         artist: isRTL ? `رابط مباشر (${directExt.toUpperCase()})` : `Direct (${directExt.toUpperCase()})`,
         album: isRTL ? 'ملفاتي' : 'My Files',
         duration: 0,
@@ -745,7 +757,6 @@ export const MediaFetcherSection: React.FC<Props> = ({
         }
       : undefined;
 
-    const dlId = `fetch-${Date.now()}-${fmt.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const ext = (fmt.ext || 'mp3').toLowerCase();
     const parsed = splitArtistTitle(extracted.title);
     const trackTitle = parsed.title || cleanTrackTitle(extracted.title);
@@ -753,6 +764,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
       parsed.artist ||
       extracted.artist ||
       (isRTL ? `ملف محلي (${ext.toUpperCase()})` : `Downloaded (${ext.toUpperCase()})`);
+    const dlId = makeReadableDownloadId(trackTitle, parsed.artist || extracted.artist || '', 'fetch');
 
     // Full-speed direct download using WKWebView's exact cookies + User-Agent + bounded Range
     if (extracted.source === 'WKWebView' && NativeBrowser.isAvailable) {

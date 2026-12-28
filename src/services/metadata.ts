@@ -45,7 +45,8 @@ function stripDownloaderJunk(raw: string): string {
     .replace(/\b(?:ytsave(?:\.to)?|youtube\s*media|y2mate|ytmp3(?:free)?|yt2mp3|savefrom|snappea|ssyoutube|snapinsta|snaptik|spotdl|workercdn|soundcloud|audiomack|anghami|albumaty|nogomi|dandanh|arabseed|melody4arab|mp3quran|matb3aa|sm3na|panet)\b/gi, ' ')
     // Bracketed or parenthesized 11-char YouTube IDs like [IEPSOLO-iJ4] or (KLD2qe3p5EA)
     .replace(/[\[\(][A-Za-z0-9_-]{11}[\]\)]/g, ' ')
-    // Trailing duplicate copy suffixes like "(1)", "( 2 )", "- Copy"
+    // Trailing duplicate copy suffixes like "(1)", "( 2 )", "- Copy", or readable-filename dedupe "--k9x2"
+    .replace(/--[0-9a-z]{4}$/i, ' ')
     .replace(/\s*\(\s*\d{1,2}\s*\)\s*$/g, ' ')
     .replace(/\s*[-–—]\s*copy(?:\s*\d+)?\s*$/gi, ' ')
     // Bitrates & resolutions (including standalone 480, 720, 1080, 360, 240, 144 and trailing -p)
@@ -336,7 +337,30 @@ export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | n
   const lookupTitle = sanitized.title || track.title;
   const lookupArtist = sanitized.artist || (needsArtist ? '' : track.artist);
 
-  // 1. Try canonical iTunes / Deezer catalog lookup
+  // 1. Primary: YouTube search for original high-res thumbnail & clean metadata
+  const q = `${lookupArtist} ${lookupTitle}`.trim();
+  if (q.length >= 3) {
+    try {
+      const yt = await searchYouTubeAPI(q, '', 3);
+      const hit = yt.tracks.find((x) => Boolean(x.artworkURL)) || yt.tracks[0];
+      if (hit) {
+        if (needsArt && hit.artworkURL) patch.artworkURL = hit.artworkURL;
+        if (needsArtist && hit.artist && !isPlaceholderArtist(hit.artist)) patch.artist = hit.artist;
+        if (needsTitle && hit.title) {
+          const cleanYt = sanitizeDownloadedFilename(hit.title, hit.artist);
+          if (cleanYt.title) patch.title = cleanYt.title;
+        }
+        if (hit.youtubeVideoId && !track.youtubeVideoId) {
+          patch.youtubeVideoId = hit.youtubeVideoId;
+        }
+        if (patch.artworkURL || (!needsArt && Object.keys(patch).length > 0)) {
+          return Object.keys(patch).length > 0 ? patch : null;
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Fallback: Canonical iTunes / Deezer catalog lookup
   let meta = await fetchCanonicalTrackMeta(lookupTitle, lookupArtist, track.duration);
 
   // If mixed Arabic + English filename didn't match, try each script independently
@@ -357,24 +381,6 @@ export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | n
     if (needsArtist && meta.artist) patch.artist = meta.artist;
     if ((needsTitle || needsArtist) && meta.title) patch.title = meta.title;
     if (needsArtist && meta.album) patch.album = meta.album;
-    return Object.keys(patch).length > 0 ? patch : null;
-  }
-
-  // 2. Fallback: YouTube search for high-res thumbnail & clean metadata
-  const q = `${lookupArtist} ${lookupTitle}`.trim();
-  if (q.length >= 3) {
-    try {
-      const yt = await searchYouTubeAPI(q, '', 3);
-      const hit = yt.tracks.find((x) => Boolean(x.artworkURL)) || yt.tracks[0];
-      if (hit) {
-        if (needsArt && hit.artworkURL) patch.artworkURL = hit.artworkURL;
-        if (needsArtist && hit.artist && !isPlaceholderArtist(hit.artist)) patch.artist = hit.artist;
-        if (needsTitle && hit.title) {
-          const cleanYt = sanitizeDownloadedFilename(hit.title, hit.artist);
-          if (cleanYt.title) patch.title = cleanYt.title;
-        }
-      }
-    } catch {}
   }
 
   return Object.keys(patch).length > 0 ? patch : null;
