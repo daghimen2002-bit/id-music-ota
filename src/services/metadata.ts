@@ -305,7 +305,9 @@ export async function fetchCanonicalTrackMeta(
 
 export function isTaglessUUIDTrack(track: Pick<Track, 'title' | 'artist'>): boolean {
   const t = (track.title || '').trim();
-  const isUuid = /^(?:local|web|dl|file)-[0-9a-f-]{6,}$/i.test(t) || /^[0-9a-f]{8}-[0-9a-f-]{12,}$/i.test(t);
+  const isUuid =
+    /^(?:local|web|dl|file)[-\s][0-9a-f-\s]{6,}$/i.test(t) ||
+    /^[0-9a-f]{8}[-\s][0-9a-f-\s]{12,}$/i.test(t);
   return isUuid && isPlaceholderArtist(track.artist);
 }
 
@@ -314,6 +316,7 @@ export function isTaglessUUIDTrack(track: Pick<Track, 'title' | 'artist'>): bool
  * when artwork is missing, artist is a placeholder/domain, or filename has downloader junk.
  */
 export async function enrichLocalTrack(track: Track): Promise<Partial<Track> | null> {
+  if (isTaglessUUIDTrack(track)) return null;
   const needsArt = !track.artworkURL;
   const needsArtist = isPlaceholderArtist(track.artist);
   const needsTitle = hasMessyDownloadedTitle(track.title);
