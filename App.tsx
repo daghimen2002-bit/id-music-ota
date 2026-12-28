@@ -381,12 +381,29 @@ function AppInner() {
     pendingDeleteTrackRef.current = null;
     confirmDeleteRef.current?.(tr);
   }, []);
+  const pendingEditTrackRef = useRef<Track | null>(null);
+  const pendingEditTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushPendingEditTrack = useCallback(() => {
+    if (pendingEditTimerRef.current) {
+      clearTimeout(pendingEditTimerRef.current);
+      pendingEditTimerRef.current = null;
+    }
+    const next = pendingEditTrackRef.current;
+    if (!next) return;
+    pendingEditTrackRef.current = null;
+    setEditTrack(next);
+  }, []);
   useEffect(() => {
     return () => {
       pendingDeleteTrackRef.current = null;
       if (pendingDeleteTimerRef.current) {
         clearTimeout(pendingDeleteTimerRef.current);
         pendingDeleteTimerRef.current = null;
+      }
+      pendingEditTrackRef.current = null;
+      if (pendingEditTimerRef.current) {
+        clearTimeout(pendingEditTimerRef.current);
+        pendingEditTimerRef.current = null;
       }
     };
   }, []);
@@ -2563,8 +2580,12 @@ function AppInner() {
                   isRTL ? 'تعديل' : 'Edit',
                   <EditPencilIcon size={20} color={ink} />,
                   () => {
+                    if (pendingEditTimerRef.current) {
+                      clearTimeout(pendingEditTimerRef.current);
+                    }
+                    pendingEditTrackRef.current = resolved;
                     setContextMenuTrack(null);
-                    setTimeout(() => setEditTrack(resolved), 200);
+                    pendingEditTimerRef.current = setTimeout(flushPendingEditTrack, 420);
                   },
                 )}
               </View>
@@ -3770,7 +3791,7 @@ function AppInner() {
       />
 
       {/* Playlist Detail Modal */}
-      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={flushPendingDeleteConfirm} onRequestClose={() => setActivePlaylist(null)}>
+      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={() => { flushPendingDeleteConfirm(); flushPendingEditTrack(); }} onRequestClose={() => setActivePlaylist(null)}>
         <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
           <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
             <TouchableOpacity onPress={() => setActivePlaylist(null)}>
@@ -3798,7 +3819,7 @@ function AppInner() {
         visible={Boolean(contextMenuTrack) && !activePlaylist}
         animationType="fade"
         transparent
-        onDismiss={flushPendingDeleteConfirm}
+        onDismiss={() => { flushPendingDeleteConfirm(); flushPendingEditTrack(); }}
         onRequestClose={() => setContextMenuTrack(null)}>
         {renderContextMenuContent(false)}
       </Modal>
