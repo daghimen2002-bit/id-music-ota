@@ -17,9 +17,9 @@ import {
 import { Artwork } from './Artwork';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { LyricsShareModal } from './LyricsShareModal';
-import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SleepMoonIcon } from './PlayerIcons';
+import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
-import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getContrastTextColor } from '../theme/ThemeContext';
 
@@ -264,6 +264,9 @@ export const NowPlayingModal: React.FC<Props> = ({
         setSyncedLines(res.synced);
         setPlainLyrics(res.plain);
         setLyricsSource(res.source);
+        if (typeof res.offsetSec === 'number' && res.offsetSec !== 0) {
+          setLyricOffsetSec(res.offsetSec);
+        }
       })
       .finally(() => {
         if (alive) setLoadingLyrics(false);
@@ -273,6 +276,16 @@ export const NowPlayingModal: React.FC<Props> = ({
       alive = false;
     };
   }, [track?.id, track?.title, track?.artist, lyrics]);
+
+  const [doubleTapSide, setDoubleTapSide] = useState<'left' | 'right' | null>(null);
+  const lastTapRef = useRef<{ side: 'left' | 'right'; at: number }>({ side: 'left', at: 0 });
+  const doubleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
+    };
+  }, []);
 
   const [liveTime, setLiveTime] = useState(() => propCurrentTime ?? getPlaybackTime());
   useEffect(() => {
@@ -379,6 +392,31 @@ export const NowPlayingModal: React.FC<Props> = ({
     resumeScrollTimer.current = setTimeout(() => {
       userScrolling.current = false;
     }, 3500);
+  };
+
+  const seekBy = (deltaSeconds: number) => {
+    const base = scrubPreview !== null ? scrubPreview : currentTime;
+    const maxDur = total > 0 ? total : duration || track.duration || 0;
+    const rawTarget = Math.max(0, base + deltaSeconds);
+    const targetSec = maxDur > 0 ? Math.min(maxDur, rawTarget) : rawTarget;
+    userScrolling.current = false;
+    lastScrolledIdx.current = -1;
+    anchorRef.current = { base: targetSec, at: Date.now() };
+    setSmoothTime(targetSec);
+    onSeek(targetSec, false);
+  };
+
+  const handleCoverSideTap = (side: 'left' | 'right') => {
+    const now = Date.now();
+    if (lastTapRef.current.side === side && now - lastTapRef.current.at <= 320) {
+      lastTapRef.current = { side, at: 0 };
+      seekBy(side === 'left' ? -10 : 10);
+      setDoubleTapSide(side);
+      if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
+      doubleTapTimerRef.current = setTimeout(() => setDoubleTapSide(null), 650);
+    } else {
+      lastTapRef.current = { side, at: now };
+    }
   };
 
   if (!visible) return null;
@@ -512,20 +550,35 @@ export const NowPlayingModal: React.FC<Props> = ({
                   {syncedLines.length > 0 && !editingLyrics && (
                     <View style={styles.syncCtrlRow}>
                       <TouchableOpacity
-                        onPress={() => setLyricOffsetSec((v) => Math.max(-10, Number((v - 0.5).toFixed(1))))}
+                        onPress={() =>
+                          setLyricOffsetSec((v) => {
+                            const next = Math.max(-10, Number((v - 0.5).toFixed(1)));
+                            saveLyricOffset(track, next).catch(() => {});
+                            return next;
+                          })
+                        }
                         hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                         style={styles.syncStepBtn}>
                         <Text style={styles.syncStepTxt}>−</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() => setLyricOffsetSec(0)}
+                        onPress={() => {
+                          setLyricOffsetSec(0);
+                          saveLyricOffset(track, 0).catch(() => {});
+                        }}
                         hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
                         <Text style={styles.syncValTxt}>
                           {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() => setLyricOffsetSec((v) => Math.min(10, Number((v + 0.5).toFixed(1))))}
+                        onPress={() =>
+                          setLyricOffsetSec((v) => {
+                            const next = Math.min(10, Number((v + 0.5).toFixed(1)));
+                            saveLyricOffset(track, next).catch(() => {});
+                            return next;
+                          })
+                        }
                         hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                         style={styles.syncStepBtn}>
                         <Text style={styles.syncStepTxt}>+</Text>
@@ -854,10 +907,54 @@ export const NowPlayingModal: React.FC<Props> = ({
           {/* Artwork View */}
           {panel === 'art' && (
             <>
-              <View style={styles.artWrap}>
+              <View style={[styles.artWrap, { direction: 'ltr' }]}>
                 <View style={{ transform: [{ scale: isPlaying ? 1 : 0.90 }] }}>
                   <Artwork uri={track.artworkURL} size={artSize} radius={20} accent={accent} iconSize={72} />
                 </View>
+                {/* Physical LEFT double-tap zone (-10s even in RTL) */}
+                <TouchableOpacity
+                  activeOpacity={1}
+                  onPress={() => handleCoverSideTap('left')}
+                  accessibilityLabel="Double tap left to seek back 10 seconds"
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    left: 0,
+                    width: '40%',
+                    alignItems: 'flex-start',
+                    justifyContent: 'center',
+                    paddingLeft: 14,
+                  }}>
+                  {doubleTapSide === 'left' && (
+                    <View style={{ backgroundColor: 'rgba(0,0,0,0.68)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <SeekBack10Icon size={18} color="#FFFFFF" />
+                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>-10s</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+                {/* Physical RIGHT double-tap zone (+10s even in RTL) */}
+                <TouchableOpacity
+                  activeOpacity={1}
+                  onPress={() => handleCoverSideTap('right')}
+                  accessibilityLabel="Double tap right to seek forward 10 seconds"
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    right: 0,
+                    width: '40%',
+                    alignItems: 'flex-end',
+                    justifyContent: 'center',
+                    paddingRight: 14,
+                  }}>
+                  {doubleTapSide === 'right' && (
+                    <View style={{ backgroundColor: 'rgba(0,0,0,0.68)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <SeekForward10Icon size={18} color="#FFFFFF" />
+                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>+10s</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
               </View>
               <View style={[styles.titleRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
@@ -981,22 +1078,28 @@ export const NowPlayingModal: React.FC<Props> = ({
             )}
           </View>
 
-          {/* Transport Controls */}
-          <View style={styles.transport}>
-            <TouchableOpacity onPress={onToggleShuffle} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-              <Text style={[styles.sideIcon, { color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
+          {/* Transport Controls (strict LTR: Shuffle | Prev | -10s | Play/Pause | +10s | Next | Repeat) */}
+          <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 2 }]}>
+            <TouchableOpacity onPress={onToggleShuffle} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
+              <Text style={[styles.sideIcon, { fontSize: 18, padding: 4, color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={onPrev} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.stepTouch}>
-              <PrevIcon size={28} color="#FFFFFF" />
+            <TouchableOpacity onPress={onPrev} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+              <PrevIcon size={24} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={onTogglePlay} activeOpacity={0.8} style={styles.playBtn}>
-              {isPlaying ? <PauseIcon size={28} color="#FFFFFF" /> : <PlayIcon size={28} color="#FFFFFF" />}
+            <TouchableOpacity onPress={() => seekBy(-10)} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek backward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+              <SeekBack10Icon size={24} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={onNext} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.stepTouch}>
-              <NextIcon size={28} color="#FFFFFF" />
+            <TouchableOpacity onPress={onTogglePlay} activeOpacity={0.8} style={[styles.playBtn, { width: 58, height: 58, borderRadius: 29 }]}>
+              {isPlaying ? <PauseIcon size={26} color="#FFFFFF" /> : <PlayIcon size={26} color="#FFFFFF" />}
             </TouchableOpacity>
-            <TouchableOpacity onPress={onCycleRepeat} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-              <Text style={[styles.sideIcon, { color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
+            <TouchableOpacity onPress={() => seekBy(10)} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek forward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+              <SeekForward10Icon size={24} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={onNext} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+              <NextIcon size={24} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={onCycleRepeat} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
+              <Text style={[styles.sideIcon, { fontSize: 18, padding: 4, color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
                 {repeatMode === 'one' ? '↻1' : '↻'}
               </Text>
             </TouchableOpacity>

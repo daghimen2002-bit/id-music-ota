@@ -16,8 +16,8 @@ import {
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { GlowingLyricLine } from './GlowingLyricLine';
-import { PauseIcon, PlayIcon } from './PlayerIcons';
-import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
+import { PauseIcon, PlayIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
+import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
 import { NativeStorage } from '../services/native';
 import { useAppTheme } from '../theme/ThemeContext';
 
@@ -151,11 +151,19 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     setLoadingLyrics(true);
     setSyncedLines([]);
     setPlainLyrics('');
+    getSavedLyricOffset(track)
+      .then((off) => {
+        if (alive && off) setLyricOffsetSec(off);
+      })
+      .catch(() => {});
     fetchSyncedLyrics(track, customLyrics || '')
       .then((res) => {
         if (!alive) return;
         setSyncedLines(res.synced);
         setPlainLyrics(res.plain);
+        if (typeof res.offsetSec === 'number' && res.offsetSec !== 0) {
+          setLyricOffsetSec(res.offsetSec);
+        }
       })
       .finally(() => {
         if (alive) setLoadingLyrics(false);
@@ -208,6 +216,25 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     } else {
       setIsYTPlaying(true);
       sendCmd('play');
+    }
+  };
+
+  const seekBy = (deltaSeconds: number) => {
+    const maxDur = duration || track.duration || 0;
+    const rawTarget = Math.max(0, currentTime + deltaSeconds);
+    const targetSec = maxDur > 0 ? Math.min(maxDur, rawTarget) : rawTarget;
+    if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+    const wasPlaying = isYTPlaying;
+    lastScrolledIdx.current = -1;
+    seekGuardRef.current = { target: targetSec, until: Date.now() + 900 };
+    anchorRef.current = { base: targetSec, at: Date.now() };
+    setCurrentTime(targetSec);
+    setSmoothTime(targetSec);
+    sendCmd(`seek:${targetSec.toFixed(1)}`);
+    if (wasPlaying) {
+      seekResumeTimerRef.current = setTimeout(() => {
+        sendCmd('play');
+      }, 300);
     }
   };
 
@@ -348,6 +375,29 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                 {track.artist} · {fmtTime(currentTime)} / {fmtTime(duration || track.duration || 0)}
               </Text>
             </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, direction: 'ltr' }}>
+              <TouchableOpacity
+                onPress={() => seekBy(-10)}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                accessibilityLabel="Seek backward 10 seconds"
+                style={styles.miniBtn}>
+                <SeekBack10Icon size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={togglePlayPause}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                accessibilityLabel={isYTPlaying ? 'Pause' : 'Play'}
+                style={[styles.miniBtn, { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.20)' }]}>
+                {isYTPlaying ? <PauseIcon size={18} color="#FFFFFF" /> : <PlayIcon size={18} color="#FFFFFF" />}
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => seekBy(10)}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                accessibilityLabel="Seek forward 10 seconds"
+                style={styles.miniBtn}>
+                <SeekForward10Icon size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
           </View>
 
           {ytError !== null && (
@@ -380,20 +430,35 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               {syncedLines.length > 0 && (
                 <View style={styles.syncCtrlRow}>
                   <TouchableOpacity
-                    onPress={() => setLyricOffsetSec((v) => Math.max(-10, Number((v - 0.5).toFixed(1))))}
+                    onPress={() =>
+                      setLyricOffsetSec((v) => {
+                        const next = Math.max(-10, Number((v - 0.5).toFixed(1)));
+                        saveLyricOffset(track, next).catch(() => {});
+                        return next;
+                      })
+                    }
                     hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                     style={styles.syncStepBtn}>
                     <Text style={styles.syncStepTxt}>−</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    onPress={() => setLyricOffsetSec(0)}
+                    onPress={() => {
+                      setLyricOffsetSec(0);
+                      saveLyricOffset(track, 0).catch(() => {});
+                    }}
                     hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
                     <Text style={styles.syncValTxt}>
                       {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    onPress={() => setLyricOffsetSec((v) => Math.min(10, Number((v + 0.5).toFixed(1))))}
+                    onPress={() =>
+                      setLyricOffsetSec((v) => {
+                        const next = Math.min(10, Number((v + 0.5).toFixed(1)));
+                        saveLyricOffset(track, next).catch(() => {});
+                        return next;
+                      })
+                    }
                     hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                     style={styles.syncStepBtn}>
                     <Text style={styles.syncStepTxt}>+</Text>

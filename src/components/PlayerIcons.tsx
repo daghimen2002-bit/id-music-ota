@@ -1053,3 +1053,104 @@ export const WhatsAppIcon: React.FC<IconProps> = ({ size = 24, color = '#25D366'
     </View>
   );
 };
+
+/** Pure-View YouTube-style curved-arrow -10s seek icon (↺ 10) */
+export const SeekBack10Icon: React.FC<IconProps> = ({ size = 26, color = '#FFFFFF' }) => {
+  const { Text } = require('react-native');
+  const stroke = Math.max(1.8, size * 0.085);
+  const ring = size * 0.84;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', direction: 'ltr' }}>
+      <View
+        style={{
+          width: ring,
+          height: ring,
+          borderRadius: ring / 2,
+          borderWidth: stroke,
+          borderColor: color,
+          borderTopColor: 'transparent',
+          transform: [{ rotate: '-45deg' }],
+        }}
+      />
+      {/* Arrowhead pointing counter-clockwise at top-left */}
+      <View
+        style={{
+          position: 'absolute',
+          top: size * 0.07,
+          left: size * 0.16,
+          width: 0,
+          height: 0,
+          borderTopWidth: size * 0.15,
+          borderBottomWidth: size * 0.15,
+          borderRightWidth: size * 0.22,
+          borderTopColor: 'transparent',
+          borderBottomColor: 'transparent',
+          borderRightColor: color,
+          transform: [{ rotate: '-18deg' }],
+        }}
+      />
+      <Text
+        style={{
+          position: 'absolute',
+          color,
+          fontSize: Math.max(9, Math.round(size * 0.34)),
+          fontWeight: '800',
+          fontVariant: ['tabular-nums'],
+          marginTop: 1,
+        }}>
+        10
+      </Text>
+    </View>
+  );
+};
+
+/** Pure-View YouTube-style curved-arrow +10s seek icon (↻ 10) */
+export const SeekForward10Icon: React.FC<IconProps> = ({ size = 26, color = '#FFFFFF' }) => {
+  const { Text } = require('react-native');
+  const stroke = Math.max(1.8, size * 0.085);
+  const ring = size * 0.84;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', direction: 'ltr' }}>
+      <View
+        style={{
+          width: ring,
+          height: ring,
+          borderRadius: ring / 2,
+          borderWidth: stroke,
+          borderColor: color,
+          borderTopColor: 'transparent',
+          transform: [{ rotate: '45deg' }],
+        }}
+      />
+      {/* Arrowhead pointing clockwise at top-right */}
+      <View
+        style={{
+          position: 'absolute',
+          top: size * 0.07,
+          right: size * 0.16,
+          width: 0,
+          height: 0,
+          borderTopWidth: size * 0.15,
+          borderBottomWidth: size * 0.15,
+          borderLeftWidth: size * 0.22,
+          borderTopColor: 'transparent',
+          borderBottomColor: 'transparent',
+          borderLeftColor: color,
+          transform: [{ rotate: '18deg' }],
+        }}
+      />
+      <Text
+        style={{
+          position: 'absolute',
+          color,
+          fontSize: Math.max(9, Math.round(size * 0.34)),
+          fontWeight: '800',
+          fontVariant: ['tabular-nums'],
+          marginTop: 1,
+        }}>
+        10
+      </Text>
+    </View>
+  );
+};
+

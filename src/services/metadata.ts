@@ -58,7 +58,7 @@ function stripDownloaderJunk(raw: string): string {
     .replace(/[\s\-_]+p(?=$|[\s\-_])/gi, ' ')
     // Numeric padding like "003", "001", "01" at start/end or isolated
     .replace(/(?:^|[\s\-_])0\d{1,3}(?=$|[\s\-_])/g, ' ')
-    .replace(/\b(?:mp3|m4a|flac|wav|aac|ogg|opus|webm|mp4|kbps|hq|hd|uhd|4k|audio|video|official|lyric(?:s)?|visualizer|music|clip|prod\.?|remix|cover|live|version|extended|radio\s*edit|full\s*song|free\s*download|download|mp3\s*free)\b/gi, ' ')
+    .replace(/\b(?:mp3|m4a|flac|wav|aac|ogg|opus|webm|mp4|kbps|hq|hd|uhd|4k|8k|audio|video|official|lyric(?:s)?|visualizer|music|clip|prod\.?|remix|cover|live|version|extended|radio\s*edit|full\s*song|free\s*download|download|mp3\s*free|tiktok|viral|ddd|slowed|reverb|sped\s*up|speed\s*up|bass\s*boosted)\b/gi, ' ')
     .replace(/(?:حصرياً|حصريا|فيديو\s*كليب|كليب|بالكلمات|مترجمة|مترجم|كلمات|أغنية|اغنية|الأغنية|الاغنية|الاصليه|الأصلية|جديد|نسخة\s*أصلية|صوت\s*فقط|تحميل|مجاناً|مجانا|رسمي|الرسمية|بدون\s*حقوق|بدون\s*موسيقى)/g, ' ')
     .replace(/\((?:\s*|\d{4}|[^)]{0,3})\)/g, ' ')
     .replace(/\[(?:\s*|\d{4}|[^\]]{0,3})\]/g, ' ')

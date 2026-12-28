@@ -670,9 +670,22 @@ function AppInner() {
     return { ...onlineOnly, isOffline: false };
   }, []);
 
-  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean }) => {
+  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean }) => {
     const seq = ++ytResolveSeqRef.current;
-    const fresh = resolveTrack(track);
+    const baseResolved = resolveTrack(track);
+    const fresh: Track = options?.forceOriginal
+      ? {
+          ...baseResolved,
+          source: 'youtube',
+          youtubeVideoId:
+            baseResolved.youtubeVideoId ||
+            (baseResolved.externalURL && baseResolved.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+            track.youtubeVideoId,
+          localPath: undefined,
+          localFileName: undefined,
+          isOffline: false,
+        }
+      : baseResolved;
     const silent = Boolean(options?.silent);
 
     if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
@@ -1418,6 +1431,8 @@ function AppInner() {
             }));
             // Immediately enrich with high-res cover artwork and canonical artist/title in the background
             enrichLocalBatchRef.current?.([newTrack]);
+            // Pre-fetch/link synced lyrics from YouTube/LRCLIB cache for immediate offline availability
+            require('./src/services/lyrics').fetchSyncedLyrics(newTrack).catch(() => {});
           }
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
@@ -2207,33 +2222,52 @@ function AppInner() {
             )}
           </View>
 
-          {/* Row 2: Copy Link (online) or Delete (downloaded), and Edit (2 equal balanced tiles) */}
-          <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 12 }}>
-            {downloaded
-              ? renderTile(
-                  'delete',
-                  isRTL ? 'حذف' : 'Delete',
-                  <TrashIcon size={20} color={delColor} />,
-                  handleDeleteTilePress,
-                  false,
-                  delColor,
-                )
-              : renderTile(
-                  'copy',
-                  isRTL ? 'نسخ الرابط' : 'Copy Link',
-                  <CopyLinkIcon size={20} color={ink} />,
-                  handleCopyLinkTilePress,
+          {/* Row 2: Copy Link (online) or Delete (downloaded) + Play Original (when YouTube source exists) + Edit */}
+          {(() => {
+            const origYTId =
+              resolved.youtubeVideoId ||
+              (resolved.externalURL && resolved.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+              '';
+            const showPlayOriginal = Boolean(downloaded && origYTId);
+            return (
+              <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 12 }}>
+                {downloaded
+                  ? renderTile(
+                      'delete',
+                      isRTL ? 'حذف' : 'Delete',
+                      <TrashIcon size={20} color={delColor} />,
+                      handleDeleteTilePress,
+                      false,
+                      delColor,
+                    )
+                  : renderTile(
+                      'copy',
+                      isRTL ? 'نسخ الرابط' : 'Copy Link',
+                      <CopyLinkIcon size={20} color={ink} />,
+                      handleCopyLinkTilePress,
+                    )}
+                {showPlayOriginal &&
+                  renderTile(
+                    'play_original',
+                    isRTL ? 'التشغيل من المصدر الأصلي' : 'Play Original',
+                    <PlayIcon size={17} color={theme.accent} />,
+                    () => {
+                      setContextMenuTrack(null);
+                      playTrack(resolved, undefined, { forceOriginal: true });
+                    },
+                  )}
+                {renderTile(
+                  'edit',
+                  isRTL ? 'تعديل' : 'Edit',
+                  <EditPencilIcon size={20} color={ink} />,
+                  () => {
+                    setContextMenuTrack(null);
+                    setTimeout(() => setEditTrack(resolved), 200);
+                  },
                 )}
-            {renderTile(
-              'edit',
-              isRTL ? 'تعديل' : 'Edit',
-              <EditPencilIcon size={20} color={ink} />,
-              () => {
-                setContextMenuTrack(null);
-                setTimeout(() => setEditTrack(resolved), 200);
-              },
-            )}
-          </View>
+              </View>
+            );
+          })()}
 
           {/* Bottom Cancel Button */}
           <TouchableOpacity onPress={() => setContextMenuTrack(null)} style={[styles.sheetCancelBtn, { marginTop: 0 }]}>

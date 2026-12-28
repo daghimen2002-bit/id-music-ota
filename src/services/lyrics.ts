@@ -17,6 +17,7 @@ export interface LyricLine {
 export interface LyricsResult {
   synced: LyricLine[];
   plain: string;
+  offsetSec?: number;
   source:
     | 'lrclib'
     | 'kugou'
@@ -30,9 +31,57 @@ export interface LyricsResult {
 }
 
 const CACHE_KEY = 'idmusic_lrc_cache_v6';
-const MAX_CACHE = 100;
+const OFFSET_CACHE_KEY = 'idmusic_lyrics_offsets_v1';
+const MAX_CACHE = 250;
 
 let memCache: Record<string, { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string; ts: number }> | null = null;
+let memOffsets: Record<string, number> | null = null;
+
+function getLyricsCacheKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): string[] {
+  const keys: string[] = [];
+  if (track.id) keys.push(track.id);
+  const ytId =
+    track.youtubeVideoId ||
+    (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  if (ytId) keys.push(`yt:${ytId}`);
+  const cleanA = normText(cleanChannelArtist(track.artist || ''));
+  const cleanT = normText(cleanFilenameForLookup(track.title || ''));
+  if (cleanA && cleanT) keys.push(`meta:${cleanA}|${cleanT}`);
+  return keys;
+}
+
+export async function getSavedLyricOffset(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): Promise<number> {
+  if (!memOffsets) {
+    try {
+      const raw = await NativeStorage.getItem(OFFSET_CACHE_KEY);
+      memOffsets = raw ? JSON.parse(raw) : {};
+    } catch {
+      memOffsets = {};
+    }
+  }
+  for (const k of getLyricsCacheKeys(track)) {
+    if (typeof memOffsets?.[k] === 'number' && Number.isFinite(memOffsets[k])) {
+      return memOffsets[k];
+    }
+  }
+  return 0;
+}
+
+export async function saveLyricOffset(
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>,
+  offsetSec: number,
+): Promise<void> {
+  if (!memOffsets) await getSavedLyricOffset(track);
+  if (!memOffsets) memOffsets = {};
+  const val = Number(offsetSec.toFixed(1));
+  for (const k of getLyricsCacheKeys(track)) {
+    memOffsets[k] = val;
+  }
+  try {
+    await NativeStorage.setItem(OFFSET_CACHE_KEY, JSON.stringify(memOffsets));
+  } catch {}
+}
 
 function decodeBase64UTF8(b64: string): string {
   if (!b64) return '';
@@ -89,7 +138,7 @@ async function loadCache() {
   return memCache;
 }
 
-async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string }) {
+async function saveCacheEntry(idOrKeys: string | string[], entry: { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string }) {
   const hasSynced = Boolean(entry.rawSynced && entry.rawSynced.trim().length > 20);
   const hasListenedPlain =
     Boolean(entry.plain && entry.plain.trim().length > 15) &&
@@ -99,12 +148,16 @@ async function saveCacheEntry(id: string, entry: { rawSynced?: string; plain?: s
       entry.src === 'ai-transcribed');
   if (!hasSynced && !hasListenedPlain) return;
   const cache = await loadCache();
-  cache[id] = { ...entry, ts: Date.now() };
-  const keys = Object.keys(cache);
-  if (keys.length > MAX_CACHE) {
-    keys
+  const keys = Array.isArray(idOrKeys) ? idOrKeys : [idOrKeys];
+  for (const k of keys) {
+    if (!k) continue;
+    cache[k] = { ...entry, ts: Date.now() };
+  }
+  const allKeys = Object.keys(cache);
+  if (allKeys.length > MAX_CACHE) {
+    allKeys
       .sort((a, b) => (cache[a]?.ts || 0) - (cache[b]?.ts || 0))
-      .slice(0, keys.length - MAX_CACHE)
+      .slice(0, allKeys.length - MAX_CACHE)
       .forEach((k) => delete cache[k]);
   }
   try {
@@ -456,6 +509,7 @@ function pickBestLRCLIBItem(
   targetArtist = '',
   targetTitle = '',
   maxDurDiff = STRICT_DUR_TOLERANCE_SEC,
+  ignoreDuration = false,
 ): any | null {
   if (!Array.isArray(items) || !items.length) return null;
   const hasTitle = normText(targetTitle).length >= 2;
@@ -475,7 +529,7 @@ function pickBestLRCLIBItem(
     const ca = String(x?.artistName || '');
     if (!titleMatches(ct, targetTitle, minTitleSim)) return false;
     if (hasArtist && !artistMatches(ca, ct, targetArtist)) return false;
-    if (targetDur && targetDur > 30 && targetDur < 900) {
+    if (!ignoreDuration && targetDur && targetDur > 30 && targetDur < 900) {
       const cd = Number(x?.duration) || 0;
       if (cd > 0 && Math.abs(cd - targetDur) > maxDurDiff) return false;
     }
@@ -635,23 +689,28 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
 
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   const cache = await loadCache();
-  const hit = cache[track.id];
-  if (
-    hit &&
-    hit.sig === sig &&
-    ((hit.rawSynced && hit.rawSynced.trim().length > 20) ||
-      ((hit.src === 'shazam-lrclib' ||
-        hit.src === 'shazam-plain' ||
-        hit.src === 'ai-transcribed' ||
-        hit.src === 'recognized-lrclib') &&
-        hit.plain &&
-        hit.plain.trim().length > 15))
-  ) {
-    return {
-      synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
-      plain: hit.plain || '',
-      source: hit.src || 'lrclib',
-    };
+  const savedOffset = await getSavedLyricOffset(track);
+  const cacheKeys = getLyricsCacheKeys(track);
+  for (const ck of cacheKeys) {
+    const hit = cache[ck];
+    if (
+      hit &&
+      (ck !== track.id || hit.sig === sig) &&
+      ((hit.rawSynced && hit.rawSynced.trim().length > 20) ||
+        ((hit.src === 'shazam-lrclib' ||
+          hit.src === 'shazam-plain' ||
+          hit.src === 'ai-transcribed' ||
+          hit.src === 'recognized-lrclib') &&
+          hit.plain &&
+          hit.plain.trim().length > 15))
+    ) {
+      return {
+        synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
+        plain: hit.plain || '',
+        offsetSec: savedOffset,
+        source: hit.src || 'lrclib',
+      };
+    }
   }
 
   const dur = track.duration && track.duration > 30 ? track.duration : undefined;
@@ -742,19 +801,26 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   const tryLRCLIBPair = async (t: string, a: string, allowTitleOnly = false): Promise<any | null> => {
     if (!t) return null;
     if (a) {
-      const direct = await queryLRCLIBGet(t, a, dur);
+      let direct = await queryLRCLIBGet(t, a, dur);
+      if (!direct && dur) {
+        direct = await queryLRCLIBGet(t, a, undefined);
+      }
       if (direct && matchesExact(direct, t, a)) {
         if (hasSynced(direct)) return direct;
         notePlain(direct);
       }
       const list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${t} ${a}`)}`);
-      const hit1 = pickBestLRCLIBItem(list, dur, a, t, STRICT_DUR_TOLERANCE_SEC);
+      const hit1 =
+        pickBestLRCLIBItem(list, dur, a, t, STRICT_DUR_TOLERANCE_SEC) ||
+        pickBestLRCLIBItem(list, dur, a, t, STRICT_DUR_TOLERANCE_SEC, true);
       if (hit1) {
         if (hasSynced(hit1)) return hit1;
         notePlain(hit1);
       }
       const list2 = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(t)}`);
-      const hit2 = pickBestLRCLIBItem(list2, dur, a, t, STRICT_DUR_TOLERANCE_SEC);
+      const hit2 =
+        pickBestLRCLIBItem(list2, dur, a, t, STRICT_DUR_TOLERANCE_SEC) ||
+        pickBestLRCLIBItem(list2, dur, a, t, STRICT_DUR_TOLERANCE_SEC, true);
       if (hit2) {
         if (hasSynced(hit2)) return hit2;
         notePlain(hit2);
@@ -770,7 +836,10 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     return null;
   };
 
-  // Pass 1: Direct LRCLIB lookups on all strong (title, artist) pairs (keep searching if only plain hit found!)
+  // Pass 1: Direct LRCLIB lookups on all strong (title, artist) pairs (plus swapped fallback if needed)
+  if (titleFromRaw && artistFromRaw) {
+    pushPair(artistFromRaw, titleFromRaw);
+  }
   let found: any | null = null;
   for (const p of pairs) {
     if (!p.artist) continue;
@@ -847,10 +916,11 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   if (found && hasSynced(found)) {
     const rawSynced = typeof found.syncedLyrics === 'string' ? found.syncedLyrics.trim() : '';
     const plain = typeof found.plainLyrics === 'string' ? found.plainLyrics.trim() : '';
-    await saveCacheEntry(track.id, { rawSynced, plain, src: 'lrclib', sig });
+    await saveCacheEntry(cacheKeys, { rawSynced, plain, src: 'lrclib', sig });
     return {
       synced: parseLRC(rawSynced),
       plain,
+      offsetSec: savedOffset,
       source: 'lrclib',
     };
   }
@@ -860,10 +930,11 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   for (const kp of kugouPairs.slice(0, 3)) {
     const kg = await fetchKugouSyncedLyrics(kp.title, kp.artist, dur);
     if (kg && kg.rawSynced.trim().length > 20) {
-      await saveCacheEntry(track.id, { rawSynced: kg.rawSynced, plain: kg.plain, src: 'kugou', sig });
+      await saveCacheEntry(cacheKeys, { rawSynced: kg.rawSynced, plain: kg.plain, src: 'kugou', sig });
       return {
         synced: parseLRC(kg.rawSynced),
         plain: kg.plain,
+        offsetSec: savedOffset,
         source: 'kugou',
       };
     }
