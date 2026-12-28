@@ -19,7 +19,7 @@ import { GlowingLyricLine } from './GlowingLyricLine';
 import { LyricsShareModal } from './LyricsShareModal';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
-import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
+import { fetchSyncedLyrics, findActiveLyricIndex, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine } from '../services/lyrics';
 import { getContrastTextColor } from '../theme/ThemeContext';
 
 interface Props {
@@ -118,6 +118,34 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [showShareLyrics, setShowShareLyrics] = useState(false);
   const [showHapticPicker, setShowHapticPicker] = useState(false);
   const [draft, setDraft] = useState('');
+  const [showLrcSearch, setShowLrcSearch] = useState(false);
+  const [lrcSearchTitle, setLrcSearchTitle] = useState('');
+  const [lrcSearchArtist, setLrcSearchArtist] = useState('');
+  const [lrcSearching, setLrcSearching] = useState(false);
+  const [lrcResults, setLrcResults] = useState<LRCLIBSearchCandidate[]>([]);
+  const [lrcSearchedOnce, setLrcSearchedOnce] = useState(false);
+
+  const openLyricsEditor = (initialText: string) => {
+    setDraft(initialText);
+    setLrcSearchTitle(track ? cleanTrackTitle(track.title) : '');
+    setLrcSearchArtist(track?.artist ? track.artist.trim() : '');
+    setLrcResults([]);
+    setLrcSearchedOnce(false);
+    setShowLrcSearch(false);
+    setEditingLyrics(true);
+  };
+
+  const runLrcSearch = async () => {
+    if (lrcSearching || (!lrcSearchTitle.trim() && !lrcSearchArtist.trim())) return;
+    setLrcSearching(true);
+    setLrcSearchedOnce(true);
+    try {
+      const res = await searchLRCLIBManual(lrcSearchTitle, lrcSearchArtist);
+      setLrcResults(res);
+    } finally {
+      setLrcSearching(false);
+    }
+  };
   const ambientFade = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
@@ -152,6 +180,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     if (!track) return;
     setPanel('lyrics');
     setEditingLyrics(false);
+    setShowLrcSearch(false);
     setLyricOffsetSec(0);
     setScrubPreview(null);
     scrubTargetRef.current = null;
@@ -415,8 +444,12 @@ export const NowPlayingModal: React.FC<Props> = ({
                   )}
                   <TouchableOpacity
                     onPress={() => {
-                      setDraft(lyrics || plainLyrics || '');
-                      setEditingLyrics(!editingLyrics);
+                      if (editingLyrics) {
+                        setEditingLyrics(false);
+                        setShowLrcSearch(false);
+                      } else {
+                        openLyricsEditor(lyrics || plainLyrics || '');
+                      }
                     }}
                     style={styles.pillBtn}>
                     <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : s.editLyrics}</Text>
@@ -426,11 +459,111 @@ export const NowPlayingModal: React.FC<Props> = ({
 
               {editingLyrics ? (
                 <View style={{ flex: 1, gap: 10 }}>
-                  <Text style={{ color: '#FFFFFFAA', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
-                    {isRTL
-                      ? 'يمكنك لصق كلمات عادية أو متزامنة بصيغة LRC مثل: [00:12.50] نص السطر'
-                      : 'Paste plain lyrics or LRC synced lines like: [00:12.50] Lyric line'}
-                  </Text>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <Text style={{ flex: 1, color: '#FFFFFFAA', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
+                      {isRTL
+                        ? 'يمكنك لصق كلمات عادية أو متزامنة بصيغة LRC'
+                        : 'Paste plain lyrics or LRC synced lines'}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => setShowLrcSearch((v) => !v)}
+                      style={[
+                        styles.pillBtn,
+                        showLrcSearch && { backgroundColor: accent, borderColor: accent },
+                      ]}>
+                      <Text style={[styles.pillTxt, showLrcSearch && { color: getContrastTextColor(accent) }]}>
+                        {isRTL ? 'بحث في LRCLIB' : 'Search LRCLIB'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {showLrcSearch ? (
+                    <View style={styles.lrcSearchBox}>
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
+                        <TextInput
+                          value={lrcSearchTitle}
+                          onChangeText={setLrcSearchTitle}
+                          placeholder={isRTL ? 'اسم الأغنية' : 'Song title'}
+                          placeholderTextColor="#888"
+                          style={[styles.lrcSearchInput, { flex: 1.2, textAlign: isRTL ? 'right' : 'left' }]}
+                          returnKeyType="search"
+                          onSubmitEditing={runLrcSearch}
+                        />
+                        <TextInput
+                          value={lrcSearchArtist}
+                          onChangeText={setLrcSearchArtist}
+                          placeholder={isRTL ? 'الفنان (اختياري)' : 'Artist (optional)'}
+                          placeholderTextColor="#888"
+                          style={[styles.lrcSearchInput, { flex: 1, textAlign: isRTL ? 'right' : 'left' }]}
+                          returnKeyType="search"
+                          onSubmitEditing={runLrcSearch}
+                        />
+                        <TouchableOpacity
+                          onPress={runLrcSearch}
+                          disabled={lrcSearching}
+                          style={[styles.lrcSearchBtn, { backgroundColor: accent }]}>
+                          {lrcSearching ? (
+                            <ActivityIndicator size="small" color={getContrastTextColor(accent)} />
+                          ) : (
+                            <Text style={[styles.lrcSearchBtnTxt, { color: getContrastTextColor(accent) }]}>
+                              {isRTL ? 'بحث' : 'Go'}
+                            </Text>
+                          )}
+                        </TouchableOpacity>
+                      </View>
+
+                      <ScrollView
+                        style={{ maxHeight: 230 }}
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={false}
+                        contentContainerStyle={{ gap: 6, paddingTop: 6 }}>
+                        {lrcResults.map((cand) => (
+                          <TouchableOpacity
+                            key={cand.id}
+                            onPress={() => {
+                              const chosen = cand.syncedLyrics || cand.plainLyrics;
+                              if (chosen) {
+                                onSaveLyrics(chosen);
+                                setShowLrcSearch(false);
+                                setEditingLyrics(false);
+                              }
+                            }}
+                            style={[styles.lrcResultRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                            <View style={{ flex: 1 }}>
+                              <Text numberOfLines={1} style={[styles.lrcResultTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                                {cand.trackName || (isRTL ? 'بدون عنوان' : 'Untitled')}
+                              </Text>
+                              <Text numberOfLines={1} style={[styles.lrcResultSub, { textAlign: isRTL ? 'right' : 'left' }]}>
+                                {cand.artistName || (isRTL ? 'فنان غير معروف' : 'Unknown Artist')}
+                                {cand.duration > 0 ? ` · ${fmtTime(cand.duration)}` : ''}
+                              </Text>
+                            </View>
+                            <View
+                              style={[
+                                styles.lrcBadge,
+                                cand.isSynced
+                                  ? { backgroundColor: accent }
+                                  : { backgroundColor: 'rgba(255,255,255,0.14)' },
+                              ]}>
+                              <Text
+                                style={[
+                                  styles.lrcBadgeTxt,
+                                  { color: cand.isSynced ? getContrastTextColor(accent) : '#FFFFFFDD' },
+                                ]}>
+                                {cand.isSynced ? (isRTL ? 'متزامنة' : 'Synced') : isRTL ? 'نصية' : 'Plain'}
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                        ))}
+                        {lrcSearchedOnce && !lrcSearching && lrcResults.length === 0 && (
+                          <Text style={{ color: '#FFFFFF88', fontSize: 12.5, textAlign: 'center', paddingVertical: 12 }}>
+                            {isRTL ? 'لم يتم العثور على نتائج في LRCLIB' : 'No LRCLIB results found'}
+                          </Text>
+                        )}
+                      </ScrollView>
+                    </View>
+                  ) : null}
+
                   <TextInput
                     multiline
                     value={draft}
@@ -442,10 +575,11 @@ export const NowPlayingModal: React.FC<Props> = ({
                   <TouchableOpacity
                     onPress={() => {
                       onSaveLyrics(draft);
+                      setShowLrcSearch(false);
                       setEditingLyrics(false);
                     }}
                     style={[styles.saveBtn, { backgroundColor: accent }]}>
-                    <Text style={styles.saveTxt}>{s.save}</Text>
+                    <Text style={[styles.saveTxt, { color: getContrastTextColor(accent) }]}>{s.save}</Text>
                   </TouchableOpacity>
                 </View>
               ) : loadingLyrics && syncedLines.length === 0 && !plainLyrics ? (
@@ -532,13 +666,10 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={styles.centerEmpty}>
                   <Text style={{ fontSize: 38, color: 'rgba(255,255,255,0.28)' }}>❞</Text>
                   <Text style={styles.emptyTxt}>
-                    {isRTL ? 'لا تتوفر كلمات مطابقة' : 'No matching lyrics found'}
+                    {isRTL ? 'لم يتم العثور على كلمات مطابقة' : 'No matching lyrics found'}
                   </Text>
                   <TouchableOpacity
-                    onPress={() => {
-                      setDraft(lyrics || '');
-                      setEditingLyrics(true);
-                    }}
+                    onPress={() => openLyricsEditor(lyrics || '')}
                     style={[styles.pillBtn, { marginTop: 10, paddingHorizontal: 18, paddingVertical: 10 }]}>
                     <Text style={[styles.pillTxt, { fontSize: 13 }]}>
                       {isRTL ? '+ إضافة كلمات يدوياً' : '+ Add Lyrics Manually'}
@@ -891,6 +1022,15 @@ const styles = StyleSheet.create({
   emptyTxt: { color: 'rgba(255,255,255,0.7)', fontSize: 15, textAlign: 'center', fontWeight: '600' },
   lyricsBody: { color: '#FFFFFFEE', fontSize: 21, fontWeight: '600', lineHeight: 36 },
   lyricsInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 14, color: '#FFF', padding: 14, fontSize: 15, textAlignVertical: 'top' },
+  lrcSearchBox: { backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 14, padding: 10, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+  lrcSearchInput: { backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 10, color: '#FFF', paddingHorizontal: 10, paddingVertical: 8, fontSize: 13 },
+  lrcSearchBtn: { borderRadius: 10, paddingHorizontal: 14, justifyContent: 'center', alignItems: 'center' },
+  lrcSearchBtnTxt: { fontSize: 13, fontWeight: '700' },
+  lrcResultRow: { alignItems: 'center', gap: 8, backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
+  lrcResultTitle: { color: '#FFF', fontSize: 13.5, fontWeight: '700' },
+  lrcResultSub: { color: '#FFFFFFAA', fontSize: 11.5, marginTop: 2 },
+  lrcBadge: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  lrcBadgeTxt: { fontSize: 11, fontWeight: '700' },
   saveBtn: { paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
   saveTxt: { color: '#FFF', fontWeight: '700', fontSize: 15 },
   queueRow: { alignItems: 'center', gap: 12, paddingVertical: 7 },

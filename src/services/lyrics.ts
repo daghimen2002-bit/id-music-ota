@@ -412,7 +412,7 @@ function artistMatches(candidateArtist: string, candidateTitle: string, targetAr
   return artistSimilarity(candidateArtist, candidateTitle, targetArtist) >= 0.7;
 }
 
-const STRICT_DUR_TOLERANCE_SEC = 8;
+const STRICT_DUR_TOLERANCE_SEC = 14;
 const TITLE_ONLY_DUR_TOLERANCE_SEC = 6;
 
 function scoreLRCLIBItem(
@@ -850,18 +850,88 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     return plainFallback;
   }
 
-  // Source #3: free legal plain-lyrics fallback api.lyrics.ovh (requires exact artist + title!)
-  for (const op of kugouPairs.slice(0, 2)) {
-    if (!op.artist || !op.title) continue;
-    const ovh = await fetchJSON(
-      `https://api.lyrics.ovh/v1/${encodeURIComponent(op.artist)}/${encodeURIComponent(op.title)}`,
-      5000,
-    );
-    const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
-    if (ovhText.length > 30 && !isJunkSavedLyrics(ovhText)) {
-      return { synced: [], plain: ovhText, source: 'lyricsovh' };
+  // Source #3: free legal plain-lyrics fallback api.lyrics.ovh (requires credible non-placeholder artist + title!)
+  const FALLBACK_PLACEHOLDER_ARTIST_RE =
+    /^(?:bad|unknown|various|various\s*artists|artist|none|null|n\/a|na|test|sample|demo|track|song|audio|music|mp3|m4a|wav|untitled|no\s*artist|default|user|admin|me|imported|local|downloaded|offline|online|غير\s*معروف|مجهول|فنان|متنوع)$/i;
+  const isPlaceholderFallbackArtist = (rawArtist: string): boolean => {
+    const clean = normText(cleanChannelArtist(rawArtist || '') || rawArtist || '');
+    return !clean || clean.length < 2 || FALLBACK_PLACEHOLDER_ARTIST_RE.test(clean);
+  };
+
+  if (!isPlaceholderFallbackArtist(track.artist || '') && !isPlaceholderFallbackArtist(artistFromRaw)) {
+    const expectedTitle = titleFromRaw || cleanTrackTitle(track.title);
+    for (const op of kugouPairs.slice(0, 2)) {
+      if (!op.artist || !op.title) continue;
+      if (isPlaceholderFallbackArtist(op.artist)) continue;
+      if (!titleMatches(op.title, expectedTitle, 0.78)) continue;
+      if (artistFromRaw && !artistMatches(op.artist, op.title, artistFromRaw)) continue;
+      const ovh = await fetchJSON(
+        `https://api.lyrics.ovh/v1/${encodeURIComponent(op.artist)}/${encodeURIComponent(op.title)}`,
+        5000,
+      );
+      const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
+      const ovhLines = ovhText.split(/\r?\n/).filter((l: string) => l.trim().length > 0);
+      if (
+        ovhText.length > 50 &&
+        ovhLines.length >= 3 &&
+        !/lyrics?\s+not\s+found/i.test(ovhText) &&
+        !isJunkSavedLyrics(ovhText)
+      ) {
+        return { synced: [], plain: ovhText, source: 'lyricsovh' };
+      }
     }
   }
 
   return { synced: [], plain: '', source: 'none' };
 }
+
+export interface LRCLIBSearchCandidate {
+  id: number;
+  trackName: string;
+  artistName: string;
+  albumName?: string;
+  duration: number;
+  syncedLyrics: string;
+  plainLyrics: string;
+  isSynced: boolean;
+}
+
+/** Manual LRCLIB search for the lyrics Edit modal (user-triggered, no strict auto-filtering). */
+export async function searchLRCLIBManual(titleQuery: string, artistQuery = ''): Promise<LRCLIBSearchCandidate[]> {
+  const t = titleQuery.trim();
+  const a = artistQuery.trim();
+  if (!t && !a) return [];
+  const params: string[] = [];
+  if (t && a) {
+    params.push(`track_name=${encodeURIComponent(t)}`, `artist_name=${encodeURIComponent(a)}`);
+  } else {
+    params.push(`q=${encodeURIComponent(`${t} ${a}`.trim())}`);
+  }
+  let list = await fetchJSON(`https://lrclib.net/api/search?${params.join('&')}`, 7000);
+  if ((!Array.isArray(list) || !list.length) && t && a) {
+    list = await fetchJSON(`https://lrclib.net/api/search?q=${encodeURIComponent(`${t} ${a}`)}`, 7000);
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(
+      (x) =>
+        (typeof x?.syncedLyrics === 'string' && x.syncedLyrics.trim().length > 20) ||
+        (typeof x?.plainLyrics === 'string' && x.plainLyrics.trim().length > 20),
+    )
+    .slice(0, 15)
+    .map((x, idx) => {
+      const syncedLyrics = typeof x?.syncedLyrics === 'string' ? x.syncedLyrics.trim() : '';
+      const plainLyrics = typeof x?.plainLyrics === 'string' ? x.plainLyrics.trim() : '';
+      return {
+        id: Number(x?.id) || idx + 1,
+        trackName: String(x?.trackName || ''),
+        artistName: String(x?.artistName || ''),
+        albumName: typeof x?.albumName === 'string' ? x.albumName : undefined,
+        duration: Number(x?.duration) || 0,
+        syncedLyrics,
+        plainLyrics,
+        isSynced: syncedLyrics.length > 20,
+      };
+    });
+}
+
