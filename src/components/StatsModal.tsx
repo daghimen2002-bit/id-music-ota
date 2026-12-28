@@ -17,6 +17,7 @@ import {
   type ListeningStats,
 } from '../services/listeningStats';
 import { Artwork } from './Artwork';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
   visible: boolean;
@@ -47,6 +48,7 @@ export const StatsModal: React.FC<Props> = ({
   isRTL,
   onClose,
 }) => {
+  const { colors } = useAppTheme();
   const [stats, setStats] = useState<ListeningStats>({
     totalSeconds: 0,
     totalPlays: 0,
@@ -86,7 +88,7 @@ export const StatsModal: React.FC<Props> = ({
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={[styles.root, { backgroundColor: bg }]}>
         <View style={[styles.header, { borderBottomColor: borderColor, flexDirection: rowDir }]}>
-          <Text style={styles.headTitle}>{isRTL ? '✨ إحصائياتي' : '✨ My Listening Stats'}</Text>
+          <Text style={[styles.headTitle, { color: colors.text }]}>{isRTL ? '✨ إحصائياتي' : '✨ My Listening Stats'}</Text>
           <TouchableOpacity onPress={onClose}>
             <Text style={[styles.closeTxt, { color: accent }]}>{isRTL ? 'إغلاق' : 'Close'}</Text>
           </TouchableOpacity>
@@ -97,37 +99,37 @@ export const StatsModal: React.FC<Props> = ({
           <View style={[styles.heroRow, { flexDirection: rowDir }]}>
             <View style={[styles.heroCard, { backgroundColor: cardBg, borderColor }]}>
               <Text style={[styles.heroNum, { color: accent }]}>{fmtHoursMin(stats.totalSeconds, isRTL)}</Text>
-              <Text style={styles.heroLbl}>{isRTL ? 'إجمالي وقت الاستماع' : 'Total Listening Time'}</Text>
+              <Text style={[styles.heroLbl, { color: colors.textSecondary }]}>{isRTL ? 'إجمالي وقت الاستماع' : 'Total Listening Time'}</Text>
             </View>
             <View style={[styles.heroCard, { backgroundColor: cardBg, borderColor }]}>
               <Text style={[styles.heroNum, { color: accent }]}>{stats.totalPlays}</Text>
-              <Text style={styles.heroLbl}>{isRTL ? 'مرات التشغيل' : 'Total Plays'}</Text>
+              <Text style={[styles.heroLbl, { color: colors.textSecondary }]}>{isRTL ? 'مرات التشغيل' : 'Total Plays'}</Text>
             </View>
           </View>
 
           {/* Top 5 Tracks */}
           <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor }]}>
-            <Text style={[styles.sectionTitle, { textAlign: txtAlign }]}>
+            <Text style={[styles.sectionTitle, { color: colors.text, textAlign: txtAlign }]}>
               {isRTL ? '🏆 أكثر 5 أغاني استماعاً' : '🏆 Top 5 Tracks'}
             </Text>
             {topTracks.length === 0 ? (
-              <Text style={styles.emptyTxt}>
+              <Text style={[styles.emptyTxt, { color: colors.textMuted }]}>
                 {isRTL ? 'ابدأ بالاستماع لتظهر أغانيك المفضلة هنا.' : 'Play some music to see your top tracks here.'}
               </Text>
             ) : (
               topTracks.map((t, idx) => (
                 <View key={t.id} style={[styles.rankRow, { flexDirection: rowDir, borderTopColor: borderColor }]}>
-                  <Text style={[styles.rankNum, { color: idx === 0 ? accent : 'rgba(255,255,255,0.55)' }]}>
+                  <Text style={[styles.rankNum, { color: idx === 0 ? accent : colors.textMuted }]}>
                     {idx + 1}
                   </Text>
                   <Artwork uri={t.artworkURL} size={42} radius={9} accent={accent} iconSize={16} />
                   <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                    <Text numberOfLines={1} style={[styles.rowTitle, { textAlign: txtAlign }]}>{t.title}</Text>
-                    <Text numberOfLines={1} style={[styles.rowSub, { textAlign: txtAlign }]}>
+                    <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text, textAlign: txtAlign }]}>{t.title}</Text>
+                    <Text numberOfLines={1} style={[styles.rowSub, { color: colors.textSecondary, textAlign: txtAlign }]}>
                       {t.artist || 'iD Music'}
                     </Text>
                   </View>
-                  <Text style={styles.playsPill}>
+                  <Text style={[styles.playsPill, { color: colors.textSecondary }]}>
                     {isRTL ? `${t.plays} تشغيل` : `${t.plays} plays`}
                   </Text>
                 </View>
@@ -137,29 +139,29 @@ export const StatsModal: React.FC<Props> = ({
 
           {/* Top 5 Artists */}
           <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor }]}>
-            <Text style={[styles.sectionTitle, { textAlign: txtAlign }]}>
+            <Text style={[styles.sectionTitle, { color: colors.text, textAlign: txtAlign }]}>
               {isRTL ? '🎤 أكثر 5 فنانين استماعاً' : '🎤 Top 5 Artists'}
             </Text>
             {topArtists.length === 0 ? (
-              <Text style={styles.emptyTxt}>
+              <Text style={[styles.emptyTxt, { color: colors.textMuted }]}>
                 {isRTL ? 'لا توجد بيانات فنانين بعد.' : 'No artist stats yet.'}
               </Text>
             ) : (
               topArtists.map((a, idx) => (
                 <View key={a.name} style={[styles.rankRow, { flexDirection: rowDir, borderTopColor: borderColor }]}>
-                  <Text style={[styles.rankNum, { color: idx === 0 ? accent : 'rgba(255,255,255,0.55)' }]}>
+                  <Text style={[styles.rankNum, { color: idx === 0 ? accent : colors.textMuted }]}>
                     {idx + 1}
                   </Text>
                   <View style={[styles.artistAvatar, { backgroundColor: accent + '26', borderColor: accent + '55' }]}>
                     <Text style={[styles.artistInitial, { color: accent }]}>{a.name.slice(0, 1).toUpperCase()}</Text>
                   </View>
                   <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                    <Text numberOfLines={1} style={[styles.rowTitle, { textAlign: txtAlign }]}>{a.name}</Text>
-                    <Text numberOfLines={1} style={[styles.rowSub, { textAlign: txtAlign }]}>
+                    <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text, textAlign: txtAlign }]}>{a.name}</Text>
+                    <Text numberOfLines={1} style={[styles.rowSub, { color: colors.textSecondary, textAlign: txtAlign }]}>
                       {fmtHoursMin(a.seconds, isRTL)}
                     </Text>
                   </View>
-                  <Text style={styles.playsPill}>
+                  <Text style={[styles.playsPill, { color: colors.textSecondary }]}>
                     {isRTL ? `${a.plays} تشغيل` : `${a.plays} plays`}
                   </Text>
                 </View>

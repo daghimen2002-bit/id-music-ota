@@ -18,7 +18,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { NextIcon, PauseIcon, PlayIcon, SettingsGearIcon } from './src/components/PlayerIcons';
+import { NextIcon, PauseIcon, PlayIcon, SettingsGearIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -66,7 +66,7 @@ import {
   loadPinnedTracks,
   savePinnedTracks,
 } from './src/services/ytmSpeedDial';
-import { ACCENT_PRESETS, ThemeProvider, applyThemePrefs, useAppTheme } from './src/theme/ThemeContext';
+import { ACCENT_PRESETS, ThemeProvider, applyThemePrefs, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
   GENRES,
@@ -246,7 +246,8 @@ function AppInner() {
   const [cloudMsg, setCloudMsg] = useState<string | null>(null);
   const syncTimerRef = useRef<any>(null);
 
-  const { prefs: themePrefs, accentColor, setOledBlack, setAccentKey } = useAppTheme();
+  const { prefs: themePrefs, isDark, colors, accentColor, setColorMode, setAccentKey } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const theme = useMemo(
     () => applyThemePrefs(THEMES[state.themeStyle], themePrefs, accentColor),
     [state.themeStyle, themePrefs, accentColor],
@@ -1826,7 +1827,7 @@ function AppInner() {
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <AcrylicBackdrop themeStyle={state.themeStyle} accent={theme.accent} />
       <SafeAreaView style={styles.root}>
-        <StatusBar barStyle="light-content" />
+        <StatusBar barStyle={colors.statusBar} />
 
       {/* Live OTA Update Banner */}
       {otaUpdate && (
@@ -1857,7 +1858,7 @@ function AppInner() {
           activeOpacity={0.7}
           hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
           style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
-          <SettingsGearIcon size={22} color="#FFFFFF" />
+          <SettingsGearIcon size={22} color={colors.text} bgColor={colors.bg} />
         </TouchableOpacity>
       </View>
 
@@ -2063,7 +2064,7 @@ function AppInner() {
                         paddingHorizontal: 16,
                       },
                     ]}>
-                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 15 }}>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>
                       {isRTL ? '✨ إحصائياتي' : '✨ My Listening Stats'}
                     </Text>
                     <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 13 }}>
@@ -2269,7 +2270,7 @@ function AppInner() {
                     onChangeText={setNewPlaylistName}
                     placeholder={s.playlistName}
                     placeholderTextColor="#777"
-                    style={[styles.input, { flex: 1, backgroundColor: theme.card, color: '#FFF', textAlign: isRTL ? 'right' : 'left' }]}
+                    style={[styles.input, { flex: 1, backgroundColor: theme.card, color: colors.text, textAlign: isRTL ? 'right' : 'left' }]}
                   />
                   <TouchableOpacity
                     onPress={() => {
@@ -2329,7 +2330,7 @@ function AppInner() {
                 returnKeyType="search"
                 placeholder={s.searchPlaceholder}
                 placeholderTextColor="#71717A"
-                style={[styles.input, { backgroundColor: theme.card, color: '#FFF', textAlign: isRTL ? 'right' : 'left' }]}
+                style={[styles.input, { backgroundColor: theme.card, color: colors.text, textAlign: isRTL ? 'right' : 'left' }]}
               />
             </View>
 
@@ -2354,7 +2355,7 @@ function AppInner() {
             ) : hasSearched ? (
               searchResults.length === 0 && !loadingArch ? (
                 <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
-                  <Text style={{ color: '#999', textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
+                  <Text style={{ color: colors.textSecondary, textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
                   <TouchableOpacity
                     onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
                     style={[styles.actionBtn, { backgroundColor: theme.card, paddingHorizontal: 20 }]}>
@@ -2368,7 +2369,7 @@ function AppInner() {
                   {loadingArch && (
                     <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 }}>
                       <ActivityIndicator size="small" color={theme.accent} />
-                      <Text style={{ color: '#AAA', fontSize: 12 }}>{s.loadingArchive}</Text>
+                      <Text style={{ color: colors.textSecondary, fontSize: 12 }}>{s.loadingArchive}</Text>
                     </View>
                   )}
                   <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
@@ -2383,7 +2384,7 @@ function AppInner() {
                           {isRTL ? '▶ فتح البحث في YouTube Music (داخل التطبيق)' : '▶ Open Search in YouTube Music (In-App)'}
                         </Text>
                       </TouchableOpacity>
-                      <Text style={{ color: '#888', fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
+                      <Text style={{ color: colors.textMuted, fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
                         {isRTL
                           ? 'ملاحظة: يفتح YouTube Music الآن داخل التطبيق مباشرة عبر متصفح مدمج آمن يدعم تسجيل الدخول بـ Google، بينما المقاطع القابلة للتنزيل والكلمات المتزامنة تعمل من Archive وAudius وملفاتك.'
                           : 'YouTube Music now opens right inside the app via the built-in secure browser (supporting Google sign-in), while full downloads & synced lyrics work from Archive, Audius, and your Files.'}
@@ -2397,7 +2398,7 @@ function AppInner() {
                 {state.recentSearches.length > 0 && (
                   <View style={styles.section}>
                     <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between', paddingHorizontal: 16, marginBottom: 8 }}>
-                      <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 15 }}>{s.recentSearches}</Text>
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>{s.recentSearches}</Text>
                       <TouchableOpacity onPress={() => persist((prev) => ({ ...prev, recentSearches: [] }))}>
                         <Text style={{ color: theme.accent, fontSize: 13 }}>{s.clear}</Text>
                       </TouchableOpacity>
@@ -2405,7 +2406,7 @@ function AppInner() {
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}>
                       {state.recentSearches.map((r) => (
                         <TouchableOpacity key={r} onPress={() => { setQuery(r); runSearch(r); }} style={[styles.chip, { backgroundColor: theme.card }]}>
-                          <Text style={{ color: '#FFF', fontSize: 13 }}>{r}</Text>
+                          <Text style={{ color: colors.text, fontSize: 13 }}>{r}</Text>
                         </TouchableOpacity>
                       ))}
                     </ScrollView>
@@ -2425,9 +2426,9 @@ function AppInner() {
           style={[
             styles.mini,
             {
-              backgroundColor: 'rgba(26,26,38,0.76)',
-              borderColor: 'rgba(255,255,255,0.22)',
-              borderTopColor: 'rgba(255,255,255,0.36)',
+              backgroundColor: colors.miniBg,
+              borderColor: colors.miniBorder,
+              borderTopColor: colors.borderStrong,
               flexDirection: isRTL ? 'row-reverse' : 'row',
             },
           ]}>
@@ -2437,10 +2438,10 @@ function AppInner() {
             <Text numberOfLines={1} style={styles.miniSub}>{currentTrack.artist}</Text>
           </View>
           <TouchableOpacity onPress={togglePlay} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
-            {isPlaying ? <PauseIcon size={18} color="#FFFFFF" /> : <PlayIcon size={18} color="#FFFFFF" />}
+            {isPlaying ? <PauseIcon size={18} color={colors.text} /> : <PlayIcon size={18} color={colors.text} />}
           </TouchableOpacity>
           <TouchableOpacity onPress={playNext} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
-            <NextIcon size={18} color="#FFFFFF" />
+            <NextIcon size={18} color={colors.text} />
           </TouchableOpacity>
           <View style={styles.miniProgressTrack}>
             <View style={{ height: 2, backgroundColor: theme.accent, width: `${Math.min(100, (currentTime / Math.max(duration || 1, 1)) * 100)}%` }} />
@@ -2462,39 +2463,36 @@ function AppInner() {
         onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
       />
 
-      {/* Floating Liquid Glass Tab Bar Pill */}
+      {/* Instagram-Style Floating Acrylic Bottom Tab Bar (Icons Only) */}
       <View
         style={[
           styles.tabBar,
           {
-            backgroundColor: theme.tabBar,
-            borderColor: theme.border,
-            borderTopColor: 'rgba(255,255,255,0.34)',
+            backgroundColor: colors.tabBar,
+            borderColor: colors.tabBarBorder,
+            borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.96)',
             flexDirection: isRTL ? 'row-reverse' : 'row',
           },
         ]}>
-        {([
-          ['home', '⌂', s.tabHome],
-          ['browse', '⊞', s.tabBrowse],
-          ['library', '♫', s.tabLibrary],
-          ['search', '⌕', s.tabSearch],
-        ] as ['home' | 'browse' | 'library' | 'search', string, string][]).map(([id, icon, lbl]) => {
+        {(['home', 'browse', 'library', 'search'] as const).map((id) => {
           const active = tab === id;
+          const iconColor = active ? colors.tabIconActive : colors.tabIconInactive;
+          const label =
+            id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
           return (
             <TouchableOpacity
               key={id}
               onPress={() => handleTabPress(id)}
-              activeOpacity={0.78}
+              activeOpacity={0.75}
+              accessibilityLabel={label}
               style={[
                 styles.tabItem,
-                active && {
-                  backgroundColor: 'rgba(255,255,255,0.14)',
-                  borderWidth: 0.7,
-                  borderColor: 'rgba(255,255,255,0.24)',
-                },
+                active && { backgroundColor: colors.tabActivePill },
               ]}>
-              <Text style={{ fontSize: 19, color: active ? theme.accent : 'rgba(255,255,255,0.68)' }}>{icon}</Text>
-              <Text style={{ fontSize: 10.5, fontWeight: active ? '800' : '600', color: active ? '#FFFFFF' : 'rgba(255,255,255,0.62)' }}>{lbl}</Text>
+              {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
+              {id === 'browse' && <TabExploreIcon size={21} color={iconColor} active={active} />}
+              {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={colors.bg} />}
+              {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
             </TouchableOpacity>
           );
         })}
@@ -2601,7 +2599,7 @@ function AppInner() {
           <ScrollView contentContainerStyle={{ paddingBottom: 60 }}>
             <View style={{ alignItems: 'center', padding: 20, gap: 12 }}>
               <Artwork uri={activePlaylist?.artworkURL || activePlaylistTracks[0]?.artworkURL} size={200} radius={16} accent={theme.accent} iconSize={52} />
-              <Text style={{ color: '#FFF', fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{activePlaylist?.name}</Text>
+              <Text style={{ color: colors.text, fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{activePlaylist?.name}</Text>
               <TouchableOpacity
                 onPress={() => activePlaylistTracks[0] && playTrack(activePlaylistTracks[0], activePlaylistTracks)}
                 style={[styles.playAllBtn, { backgroundColor: theme.accent }]}>
@@ -2644,7 +2642,7 @@ function AppInner() {
                   setPlaylistPickerTrack(null);
                 }}
                 style={{ paddingVertical: 12, borderBottomWidth: 0.5, borderBottomColor: theme.border }}>
-                <Text style={{ color: '#FFF', fontSize: 15, textAlign: isRTL ? 'right' : 'left' }}>{pl.name}</Text>
+                <Text style={{ color: colors.text, fontSize: 15, textAlign: isRTL ? 'right' : 'left' }}>{pl.name}</Text>
               </TouchableOpacity>
             ))}
             <TouchableOpacity onPress={() => setPlaylistPickerTrack(null)} style={{ marginTop: 12, alignItems: 'center' }}>
@@ -2685,12 +2683,12 @@ function AppInner() {
             </TouchableOpacity>
           </View>
           <View style={{ gap: 12, paddingHorizontal: 16 }}>
-            <Text style={{ color: '#AAA', fontSize: 13 }}>{s.urlHint}</Text>
-            <TextInput value={urlInput} onChangeText={setUrlInput} placeholder="https://example.com/audio.mp3" placeholderTextColor="#666" style={[styles.input, { backgroundColor: theme.card, color: '#FFF' }]} autoCapitalize="none" />
-            <TextInput value={urlTitle} onChangeText={setUrlTitle} placeholder="Title" placeholderTextColor="#666" style={[styles.input, { backgroundColor: theme.card, color: '#FFF' }]} />
-            <TextInput value={urlArtist} onChangeText={setUrlArtist} placeholder="Artist" placeholderTextColor="#666" style={[styles.input, { backgroundColor: theme.card, color: '#FFF' }]} />
+            <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{s.urlHint}</Text>
+            <TextInput value={urlInput} onChangeText={setUrlInput} placeholder="https://example.com/audio.mp3" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} autoCapitalize="none" />
+            <TextInput value={urlTitle} onChangeText={setUrlTitle} placeholder="Title" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} />
+            <TextInput value={urlArtist} onChangeText={setUrlArtist} placeholder="Artist" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} />
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ color: '#FFF', fontSize: 15 }}>{s.saveOffline}</Text>
+              <Text style={{ color: colors.text, fontSize: 15 }}>{s.saveOffline}</Text>
               <Switch value={urlSaveOffline} onValueChange={setUrlSaveOffline} trackColor={{ true: theme.accent }} />
             </View>
           </View>
@@ -2701,7 +2699,7 @@ function AppInner() {
       <Modal visible={showSettings} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowSettings(false)}>
         <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
           <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
-            <Text style={{ color: '#FFF', fontSize: 18, fontWeight: '700' }}>{s.settings}</Text>
+            <Text style={{ color: colors.text, fontSize: 18, fontWeight: '700' }}>{s.settings}</Text>
             <TouchableOpacity onPress={() => setShowSettings(false)}>
               <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.done}</Text>
             </TouchableOpacity>
@@ -2715,10 +2713,10 @@ function AppInner() {
               </Text>
               {cloudSession ? (
                 <>
-                  <Text style={{ color: '#FFF', fontSize: 16, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
+                  <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
                     {cloudSession.displayName}
                   </Text>
-                  <Text style={{ color: '#AAA', fontSize: 13, textAlign: isRTL ? 'right' : 'left' }}>
+                  <Text style={{ color: colors.textSecondary, fontSize: 13, textAlign: isRTL ? 'right' : 'left' }}>
                     {cloudSession.email}
                   </Text>
                   {cloudSession.lastSyncedAt && (
@@ -2758,22 +2756,22 @@ function AppInner() {
                         setCloudSession(null);
                         setCloudMsg(null);
                       }}
-                      style={[styles.playAllBtn, { backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                      style={[styles.playAllBtn, { backgroundColor: colors.chipBg }]}>
                       <Text style={{ color: '#FF5C67', fontWeight: '700' }}>{isRTL ? 'خروج' : 'Sign Out'}</Text>
                     </TouchableOpacity>
                   </View>
                 </>
               ) : (
                 <>
-                  <Text style={{ color: 'rgba(255,255,255,0.68)', fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
+                  <Text style={{ color: colors.textSecondary, fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
                     {isRTL
                       ? 'سجّل دخولك بحساب Google لمزامنة التنزيلات والمجلدات والمفضلة والقوائم تلقائياً بين الآيفون والآيباد.'
                       : 'Sign in with Google to automatically sync downloads, folders, favorites, and playlists across iPhone & iPad.'}
                   </Text>
                   <TouchableOpacity
                     onPress={() => NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`)}
-                    style={[styles.playAllBtn, { backgroundColor: '#FFFFFF', width: '100%', marginTop: 8 }]}>
-                    <Text style={{ color: '#111111', fontWeight: '800', fontSize: 15 }}>
+                    style={[styles.playAllBtn, { backgroundColor: isDark ? '#FFFFFF' : '#111111', width: '100%', marginTop: 8 }]}>
+                    <Text style={{ color: isDark ? '#111111' : '#FFFFFF', fontWeight: '800', fontSize: 15 }}>
                       {isRTL ? 'تسجيل الدخول بحساب Google' : 'Sign in with Google'}
                     </Text>
                   </TouchableOpacity>
@@ -2782,10 +2780,10 @@ function AppInner() {
                       value={pairingCode}
                       onChangeText={setPairingCode}
                       placeholder={isRTL ? 'رمز الربط (6 أرقام)' : '6-digit pairing code'}
-                      placeholderTextColor="#666"
+                      placeholderTextColor={colors.placeholder}
                       keyboardType="number-pad"
                       maxLength={6}
-                      style={[styles.input, { flex: 1, backgroundColor: 'rgba(255,255,255,0.09)', color: '#FFF', textAlign: 'center', letterSpacing: 4, fontWeight: '700' }]}
+                      style={[styles.input, { flex: 1, backgroundColor: colors.inputBg, color: colors.text, textAlign: 'center', letterSpacing: 4, fontWeight: '700' }]}
                     />
                     <TouchableOpacity
                       disabled={cloudBusy || pairingCode.replace(/\D/g, '').length !== 6}
@@ -2817,36 +2815,53 @@ function AppInner() {
                   </View>
                 </>
               )}
-              {cloudMsg && <Text style={{ color: '#4ADE80', fontSize: 12.5, marginTop: 6, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
+              {cloudMsg && <Text style={{ color: isDark ? '#4ADE80' : '#16A34A', fontSize: 12.5, marginTop: 6, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
             </View>
 
-            {/* Theme: المظهر والألوان (OLED Pure Black + Custom Accent Colors) */}
+            {/* Theme: المظهر والألوان (Light Mode / Dark Mode + Custom Accent Colors) */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
                 {isRTL ? 'المظهر والألوان' : 'Appearance & Colors'}
               </Text>
 
-              {/* Default Dark vs OLED Pure Black (#000000) */}
-              <View style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                  <Text style={{ color: '#FFF', fontSize: 15, fontWeight: '700' }}>
-                    {themePrefs.oledBlack
-                      ? isRTL ? 'أسود OLED خالص (#000000)' : 'OLED Pure Black (#000000)'
-                      : isRTL ? 'الوضع الداكن الافتراضي' : 'Default Dark Mode'}
-                  </Text>
-                  <Text style={{ color: '#8E8E93', fontSize: 12, marginTop: 2 }}>
-                    {isRTL ? 'بدّل إلى أسود خالص لتوفير طاقة شاشة OLED' : 'Switch to true #000000 OLED black'}
-                  </Text>
-                </View>
-                <Switch
-                  value={themePrefs.oledBlack}
-                  onValueChange={setOledBlack}
-                  trackColor={{ true: theme.accent }}
-                />
+              {/* Light Mode / Dark Mode Selector */}
+              <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '700', marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }}>
+                {isRTL ? 'وضع العرض' : 'Display Mode'}
+              </Text>
+              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginBottom: 10 }}>
+                {([
+                  { mode: 'light' as const, icon: '☀️', labelAr: 'الوضع الفاتح', labelEn: 'Light Mode' },
+                  { mode: 'dark' as const, icon: '🌙', labelAr: 'الوضع الداكن', labelEn: 'Dark Mode' },
+                ]).map((opt) => {
+                  const selected = themePrefs.colorMode === opt.mode;
+                  return (
+                    <TouchableOpacity
+                      key={opt.mode}
+                      onPress={() => setColorMode(opt.mode)}
+                      activeOpacity={0.8}
+                      style={{
+                        flex: 1,
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 7,
+                        paddingVertical: 11,
+                        borderRadius: 14,
+                        backgroundColor: selected ? theme.accent + '22' : colors.chipBg,
+                        borderWidth: 1.4,
+                        borderColor: selected ? theme.accent : colors.border,
+                      }}>
+                      <Text style={{ fontSize: 15 }}>{opt.icon}</Text>
+                      <Text style={{ color: selected ? theme.accent : colors.text, fontSize: 13.5, fontWeight: selected ? '800' : '600' }}>
+                        {isRTL ? opt.labelAr : opt.labelEn}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
 
               {/* Custom Accent Color Picker */}
-              <Text style={{ color: '#999', fontSize: 12.5, fontWeight: '700', marginTop: 10, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }}>
+              <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '700', marginTop: 10, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }}>
                 {isRTL ? 'اللون المميز للتطبيق' : 'Accent Color'}
               </Text>
               <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
@@ -2863,12 +2878,12 @@ function AppInner() {
                         paddingHorizontal: 12,
                         paddingVertical: 8,
                         borderRadius: 14,
-                        backgroundColor: active ? preset.color + '2E' : 'rgba(255,255,255,0.06)',
+                        backgroundColor: active ? preset.color + '2E' : colors.chipBg,
                         borderWidth: 1.2,
-                        borderColor: active ? preset.color : 'rgba(255,255,255,0.12)',
+                        borderColor: active ? preset.color : colors.border,
                       }}>
                       <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: preset.color }} />
-                      <Text style={{ color: '#FFF', fontSize: 12.5, fontWeight: active ? '800' : '600' }}>
+                      <Text style={{ color: colors.text, fontSize: 12.5, fontWeight: active ? '800' : '600' }}>
                         {isRTL ? preset.labelAr : preset.labelEn}
                       </Text>
                     </TouchableOpacity>
@@ -2878,7 +2893,7 @@ function AppInner() {
 
               {(['appleMusic', 'youtubeMusic', 'idBlue'] as ThemeStyle[]).map((k) => (
                 <TouchableOpacity key={k} onPress={() => persist((prev) => ({ ...prev, themeStyle: k }))} style={styles.setRow}>
-                  <Text style={{ color: '#FFF', fontSize: 14.5 }}>{THEMES[k].name}</Text>
+                  <Text style={{ color: colors.text, fontSize: 14.5 }}>{THEMES[k].name}</Text>
                   <Text style={{ color: state.themeStyle === k ? theme.accent : '#666', fontSize: 18 }}>{state.themeStyle === k ? '✓' : ''}</Text>
                 </TouchableOpacity>
               ))}
@@ -2889,7 +2904,7 @@ function AppInner() {
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.language}</Text>
               {(['ar', 'en'] as AppLang[]).map((l) => (
                 <TouchableOpacity key={l} onPress={() => persist((prev) => ({ ...prev, language: l }))} style={styles.setRow}>
-                  <Text style={{ color: '#FFF', fontSize: 15 }}>{l === 'ar' ? 'العربية' : 'English'}</Text>
+                  <Text style={{ color: colors.text, fontSize: 15 }}>{l === 'ar' ? 'العربية' : 'English'}</Text>
                   <Text style={{ color: state.language === l ? theme.accent : '#666', fontSize: 18 }}>{state.language === l ? '✓' : ''}</Text>
                 </TouchableOpacity>
               ))}
@@ -2901,28 +2916,28 @@ function AppInner() {
               {supportsHaptics ? (
                 <>
                   <View style={styles.setRow}>
-                    <Text style={{ color: '#FFF', fontSize: 15 }}>Haptic Music</Text>
+                    <Text style={{ color: colors.text, fontSize: 15 }}>Haptic Music</Text>
                     <Switch value={state.hapticsEnabled} onValueChange={(v) => persist((prev) => ({ ...prev, hapticsEnabled: v }))} trackColor={{ true: theme.accent }} />
                   </View>
                   {state.hapticsEnabled && (
                     <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                       {(['light', 'medium', 'strong'] as HapticsIntensity[]).map((lv) => (
-                        <TouchableOpacity key={lv} onPress={() => persist((prev) => ({ ...prev, hapticsIntensity: lv }))} style={[styles.chip, { flex: 1, alignItems: 'center', backgroundColor: state.hapticsIntensity === lv ? theme.accent : '#2A2A34' }]}>
-                          <Text style={{ color: '#FFF', fontWeight: '700' }}>{s[lv]}</Text>
+                        <TouchableOpacity key={lv} onPress={() => persist((prev) => ({ ...prev, hapticsIntensity: lv }))} style={[styles.chip, { flex: 1, alignItems: 'center', backgroundColor: state.hapticsIntensity === lv ? theme.accent : colors.chipBg }]}>
+                          <Text style={{ color: state.hapticsIntensity === lv ? '#FFFFFF' : colors.text, fontWeight: '700' }}>{s[lv]}</Text>
                         </TouchableOpacity>
                       ))}
                     </View>
                   )}
                 </>
               ) : (
-                <Text style={{ color: '#888', fontSize: 13 }}>{s.hapticsUnsupported}</Text>
+                <Text style={{ color: colors.textMuted, fontSize: 13 }}>{s.hapticsUnsupported}</Text>
               )}
             </View>
 
             {/* Instant OTA Updates */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.otaSection}</Text>
-              <Text style={{ color: '#AAA', fontSize: 13, marginBottom: 8 }}>
+              <Text style={{ color: colors.textSecondary, fontSize: 13, marginBottom: 8 }}>
                 Binary v{otaInfo?.binaryVersion || '2.0.0'} · OTA #{otaInfo?.otaVersion || 1} {otaInfo?.isUsingOTA ? '(Active)' : '(Embedded)'}
               </Text>
               <TouchableOpacity onPress={handleCheckOTA} disabled={otaChecking} style={[styles.playAllBtn, { backgroundColor: theme.accent, width: '100%' }]}>
@@ -2940,8 +2955,8 @@ function AppInner() {
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.storage}</Text>
               <View style={styles.setRow}>
-                <Text style={{ color: '#FFF', fontSize: 15 }}>{s.usedSpace}</Text>
-                <Text style={{ color: '#AAA' }}>{mb}</Text>
+                <Text style={{ color: colors.text, fontSize: 15 }}>{s.usedSpace}</Text>
+                <Text style={{ color: colors.textSecondary }}>{mb}</Text>
               </View>
               <TouchableOpacity
                 onPress={async () => {
@@ -2973,7 +2988,7 @@ function AppInner() {
               </TouchableOpacity>
             </View>
 
-            <Text style={{ color: '#777', fontSize: 12, textAlign: 'center', lineHeight: 18 }}>{s.legalNote}</Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12, textAlign: 'center', lineHeight: 18 }}>{s.legalNote}</Text>
           </ScrollView>
         </SafeAreaView>
       </Modal>
@@ -2982,7 +2997,7 @@ function AppInner() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create({
   root: { flex: 1 },
   otaBanner: {
     flexDirection: 'row',
@@ -3001,7 +3016,7 @@ const styles = StyleSheet.create({
   otaBtn: { backgroundColor: '#FFF', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 14 },
   otaBtnTxt: { fontWeight: '800', fontSize: 12.5 },
   header: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 },
-  headerTitle: { fontSize: 32, fontWeight: '800', color: '#FFF' },
+  headerTitle: { fontSize: 32, fontWeight: '800', color: colors.text },
   gearBtn: {
     width: 36,
     height: 36,
@@ -3009,20 +3024,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 0.9,
-    borderColor: 'rgba(255,255,255,0.24)',
-    borderTopColor: 'rgba(255,255,255,0.36)',
+    borderColor: colors.border,
+    borderTopColor: colors.borderStrong,
   },
   section: { marginBottom: 24 },
-  secTitle: { fontSize: 21, fontWeight: '800', color: '#FFF', paddingHorizontal: 16, marginBottom: 12 },
-  cardTitle: { color: '#FFF', fontWeight: '600', fontSize: 13.5, marginTop: 6 },
-  cardSub: { color: 'rgba(255,255,255,0.62)', fontSize: 12, marginTop: 2 },
+  secTitle: { fontSize: 21, fontWeight: '800', color: colors.text, paddingHorizontal: 16, marginBottom: 12 },
+  cardTitle: { color: colors.text, fontWeight: '600', fontSize: 13.5, marginTop: 6 },
+  cardSub: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
   heroCard: {
     width: 220,
     height: 240,
     borderRadius: 20,
     overflow: 'hidden',
     borderWidth: 0.9,
-    borderColor: 'rgba(255,255,255,0.22)',
+    borderColor: colors.border,
   },
   heroOverlay: {
     position: 'absolute',
@@ -3030,7 +3045,7 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     padding: 12,
-    backgroundColor: 'rgba(12,12,20,0.58)',
+    backgroundColor: 'rgba(12,12,20,0.62)',
     borderTopWidth: 0.6,
     borderTopColor: 'rgba(255,255,255,0.24)',
   },
@@ -3045,19 +3060,19 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     padding: 12,
     borderWidth: 0.9,
-    borderColor: 'rgba(255,255,255,0.22)',
-    borderTopColor: 'rgba(255,255,255,0.34)',
+    borderColor: colors.border,
+    borderTopColor: colors.borderStrong,
   },
   genreTxt: { color: '#FFF', fontSize: 16, fontWeight: '800' },
   libRow: { alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 0.5 },
   libIcon: { fontSize: 20, width: 26, textAlign: 'center', fontWeight: '700' },
-  libLabel: { flex: 1, color: '#FFF', fontSize: 17, fontWeight: '500' },
+  libLabel: { flex: 1, color: colors.text, fontSize: 17, fontWeight: '500' },
   actionBtn: {
     paddingVertical: 14,
     borderRadius: 16,
     alignItems: 'center',
     borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.20)',
+    borderColor: colors.border,
   },
   input: {
     borderRadius: 16,
@@ -3065,7 +3080,7 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     fontSize: 15,
     borderWidth: 0.9,
-    borderColor: 'rgba(255,255,255,0.20)',
+    borderColor: colors.border,
   },
   addBtn: { paddingHorizontal: 16, borderRadius: 14, justifyContent: 'center' },
   chip: {
@@ -3073,7 +3088,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 18,
     borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.20)',
+    borderColor: colors.border,
   },
   mini: {
     marginHorizontal: 12,
@@ -3087,26 +3102,30 @@ const styles = StyleSheet.create({
     gap: 10,
     overflow: 'hidden',
   },
-  miniTitle: { color: '#FFF', fontWeight: '700', fontSize: 14 },
-  miniSub: { color: 'rgba(255,255,255,0.68)', fontSize: 12 },
-  miniIcon: { color: '#FFF', fontSize: 20, paddingHorizontal: 4 },
-  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: 'rgba(255,255,255,0.16)' },
+  miniTitle: { color: colors.text, fontWeight: '700', fontSize: 14 },
+  miniSub: { color: colors.textSecondary, fontSize: 12 },
+  miniIcon: { color: colors.text, fontSize: 20, paddingHorizontal: 4 },
+  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: colors.border },
   tabBar: {
     flexDirection: 'row',
-    marginHorizontal: 14,
+    marginHorizontal: 20,
     marginBottom: 0,
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
     paddingVertical: 5,
-    borderRadius: 28,
+    borderRadius: 32,
     borderWidth: 1,
+    shadowColor: '#000000',
+    shadowOpacity: isDark ? 0.45 : 0.12,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 10,
   },
   tabItem: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
-    paddingVertical: 6,
-    borderRadius: 22,
+    paddingVertical: 9,
+    borderRadius: 24,
   },
   modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 0.5 },
   playAllBtn: { paddingVertical: 12, paddingHorizontal: 28, borderRadius: 16, alignItems: 'center' },
@@ -3115,19 +3134,19 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     padding: 18,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.24)',
-    borderTopColor: 'rgba(255,255,255,0.36)',
+    borderColor: colors.border,
+    borderTopColor: colors.borderStrong,
   },
-  dialogTitle: { color: '#FFF', fontSize: 18, fontWeight: '800', marginBottom: 10, textAlign: 'center' },
+  dialogTitle: { color: colors.text, fontSize: 18, fontWeight: '800', marginBottom: 10, textAlign: 'center' },
   setCard: {
     borderRadius: 20,
     padding: 15,
     gap: 6,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.20)',
-    borderTopColor: 'rgba(255,255,255,0.32)',
+    borderColor: colors.border,
+    borderTopColor: colors.borderStrong,
   },
-  setHead: { color: 'rgba(255,255,255,0.68)', fontSize: 12, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase' },
+  setHead: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase' },
   setRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
   sheetOverlay: {
     flex: 1,
@@ -3147,10 +3166,10 @@ const styles = StyleSheet.create({
   sheetBox: {
     width: '100%',
     maxWidth: 360,
-    backgroundColor: '#141926',
+    backgroundColor: colors.sheetBg,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: colors.border,
     paddingVertical: 14,
     paddingHorizontal: 16,
   },
@@ -3160,25 +3179,25 @@ const styles = StyleSheet.create({
     paddingBottom: 14,
     marginBottom: 4,
     borderBottomWidth: 0.8,
-    borderBottomColor: 'rgba(255, 255, 255, 0.08)',
+    borderBottomColor: colors.border,
   },
-  sheetTrackTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-  sheetTrackSub: { color: 'rgba(255, 255, 255, 0.66)', fontSize: 12.5, marginTop: 2 },
+  sheetTrackTitle: { color: colors.text, fontSize: 16, fontWeight: '800' },
+  sheetTrackSub: { color: colors.textSecondary, fontSize: 12.5, marginTop: 2 },
   sheetAction: {
     alignItems: 'center',
     gap: 14,
     paddingVertical: 14,
     borderBottomWidth: 0.8,
-    borderBottomColor: 'rgba(255, 255, 255, 0.08)',
+    borderBottomColor: colors.border,
   },
   sheetIcon: { width: 28, textAlign: 'center', fontSize: 19, fontWeight: '700' },
-  sheetActionTxt: { flex: 1, color: '#FFFFFF', fontSize: 15.5, fontWeight: '600' },
+  sheetActionTxt: { flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '600' },
   sheetCancelBtn: {
     marginTop: 10,
     paddingVertical: 13,
     borderRadius: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    backgroundColor: colors.chipBg,
     alignItems: 'center',
   },
-  sheetCancelTxt: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '700' },
+  sheetCancelTxt: { color: colors.text, fontSize: 15.5, fontWeight: '700' },
 });

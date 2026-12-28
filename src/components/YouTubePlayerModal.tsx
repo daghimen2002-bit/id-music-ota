@@ -17,6 +17,7 @@ import { GlowingLyricLine } from './GlowingLyricLine';
 import { PauseIcon, PlayIcon } from './PlayerIcons';
 import { fetchSyncedLyrics, findActiveLyricIndex, type LyricLine } from '../services/lyrics';
 import { NativeStorage } from '../services/native';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface IDYTProps extends ViewProps {
   videoId: string;
@@ -55,6 +56,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   onClose,
 }) => {
   const { width: winW, height: winH } = useWindowDimensions();
+  const { colors } = useAppTheme();
   const isPortrait = winH >= winW;
   const isIPad = Platform.OS === 'ios' && (Platform as any).isPad;
   const safeTopPad =
@@ -200,7 +202,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   return (
     <View
       style={[
-        expanded ? styles.rootFull : styles.miniDock,
+        expanded ? styles.rootFull : [styles.miniDock, { backgroundColor: colors.miniBg, borderColor: colors.miniBorder, borderTopColor: colors.borderStrong }],
         !expanded && { flexDirection: isRTL ? 'row-reverse' : 'row' },
       ]}>
       {/* Slot 0: Top Bar (only rendered when expanded; index 1 stays mounted!) */}
@@ -437,16 +439,16 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             onPress={onExpand}
             activeOpacity={0.75}
             style={{ flex: 1, justifyContent: 'center', alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-            <Text numberOfLines={1} style={styles.miniTitle}>{cleanTrackTitle(track.title)}</Text>
-            <Text numberOfLines={1} style={styles.miniSub}>
+            <Text numberOfLines={1} style={[styles.miniTitle, { color: colors.text }]}>{cleanTrackTitle(track.title)}</Text>
+            <Text numberOfLines={1} style={[styles.miniSub, { color: colors.textSecondary }]}>
               {track.artist} · {fmtTime(currentTime)}
             </Text>
           </TouchableOpacity>
-          <TouchableOpacity onPress={togglePlayPause} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={styles.miniBtn}>
-            {isYTPlaying ? <PauseIcon size={17} color="#FFFFFF" /> : <PlayIcon size={17} color="#FFFFFF" />}
+          <TouchableOpacity onPress={togglePlayPause} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            {isYTPlaying ? <PauseIcon size={17} color={colors.text} /> : <PlayIcon size={17} color={colors.text} />}
           </TouchableOpacity>
-          <TouchableOpacity onPress={handleCloseStop} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={styles.miniBtn}>
-            <Text style={{ color: '#FFFFFF', fontSize: 19, fontWeight: '700', marginTop: -2 }}>×</Text>
+          <TouchableOpacity onPress={handleCloseStop} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={{ color: colors.text, fontSize: 19, fontWeight: '700', marginTop: -2 }}>×</Text>
           </TouchableOpacity>
         </View>
       )}

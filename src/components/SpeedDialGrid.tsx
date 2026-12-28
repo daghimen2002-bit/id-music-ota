@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { cleanTrackTitle, type Track } from '../types';
 import { Artwork } from './Artwork';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
   tracks: Track[];
@@ -39,6 +40,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
   onOpenMenu,
 }) => {
   const { width: winW } = useWindowDimensions();
+  const { colors, isDark } = useAppTheme();
   const [activePage, setActivePage] = useState(0);
 
   const pages = useMemo(() => {
@@ -82,10 +84,10 @@ export const SpeedDialGrid: React.FC<Props> = ({
       {/* Header Row */}
       <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
         <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.kicker}>
+          <Text style={[styles.kicker, { color: colors.textSecondary }]}>
             {isRTL ? 'الاستماع السريع' : 'LISTEN AGAIN'}
           </Text>
-          <Text style={styles.title}>
+          <Text style={[styles.title, { color: colors.text }]}>
             {isRTL ? 'الاختيار السريع' : 'Speed Dial'}
           </Text>
         </View>
@@ -93,7 +95,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
           onPress={onRefresh}
           disabled={refreshing}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          style={styles.refreshBtn}>
+          style={[styles.refreshBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
           {refreshing ? (
             <ActivityIndicator size="small" color={accent} />
           ) : (
@@ -125,7 +127,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
                     onPress={() => onPlayTrack(t, tracks)}
                     onLongPress={() => handleLongPressTile(t)}
                     delayLongPress={300}
-                    style={[styles.tile, { width: tileSize, height: tileSize }]}>
+                    style={[styles.tile, { width: tileSize, height: tileSize, backgroundColor: colors.card }]}>
                     <Artwork
                       uri={t.artworkURL}
                       size={tileSize}
@@ -165,7 +167,7 @@ export const SpeedDialGrid: React.FC<Props> = ({
                 styles.dot,
                 idx === activePage
                   ? { backgroundColor: accent, width: 16 }
-                  : { backgroundColor: 'rgba(255,255,255,0.28)', width: 6 },
+                  : { backgroundColor: isDark ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.20)', width: 6 },
               ]}
             />
           ))}

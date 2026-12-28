@@ -15,6 +15,7 @@ import { fetchCanonicalTrackMeta } from '../services/metadata';
 import { searchYouTubeAPI } from '../services/youtube';
 import { cleanTrackTitle, type Track } from '../types';
 import { Artwork } from './Artwork';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
   visible: boolean;
@@ -33,6 +34,7 @@ export const TrackEditorModal: React.FC<Props> = ({
   onClose,
   onSave,
 }) => {
+  const { colors } = useAppTheme();
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [artworkURL, setArtworkURL] = useState('');
@@ -93,12 +95,12 @@ export const TrackEditorModal: React.FC<Props> = ({
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <SafeAreaView style={styles.root}>
-        <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+      <SafeAreaView style={[styles.root, { backgroundColor: colors.modalBg }]}>
+        <View style={[styles.header, { borderBottomColor: colors.border, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity onPress={onClose}>
-            <Text style={styles.cancelTxt}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
+            <Text style={[styles.cancelTxt, { color: colors.textSecondary }]}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
           </TouchableOpacity>
-          <Text style={styles.headTitle}>{isRTL ? 'تعديل بيانات الأغنية' : 'Edit Track Info'}</Text>
+          <Text style={[styles.headTitle, { color: colors.text }]}>{isRTL ? 'تعديل بيانات الأغنية' : 'Edit Track Info'}</Text>
           <TouchableOpacity onPress={handleSave} style={[styles.saveBtn, { backgroundColor: accent }]}>
             <Text style={styles.saveTxt}>{isRTL ? 'حفظ' : 'Save'}</Text>
           </TouchableOpacity>
@@ -110,7 +112,7 @@ export const TrackEditorModal: React.FC<Props> = ({
             <TouchableOpacity
               disabled={searchingCover}
               onPress={handleSearchCover}
-              style={[styles.searchCoverBtn, { borderColor: accent }]}>
+              style={[styles.searchCoverBtn, { borderColor: accent, backgroundColor: colors.card }]}>
               {searchingCover ? (
                 <ActivityIndicator color={accent} size="small" />
               ) : (
@@ -122,33 +124,33 @@ export const TrackEditorModal: React.FC<Props> = ({
           </View>
 
           <View style={styles.field}>
-            <Text style={[styles.label, { textAlign: isRTL ? 'right' : 'left' }]}>
+            <Text style={[styles.label, { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' }]}>
               {isRTL ? 'اسم الأغنية' : 'Track Title'}
             </Text>
             <TextInput
               value={title}
               onChangeText={setTitle}
               placeholder={isRTL ? 'اسم الأغنية' : 'Title'}
-              placeholderTextColor="rgba(255,255,255,0.35)"
-              style={[styles.input, { textAlign: isRTL ? 'right' : 'left' }]}
+              placeholderTextColor={colors.placeholder}
+              style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text, textAlign: isRTL ? 'right' : 'left' }]}
             />
           </View>
 
           <View style={styles.field}>
-            <Text style={[styles.label, { textAlign: isRTL ? 'right' : 'left' }]}>
+            <Text style={[styles.label, { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' }]}>
               {isRTL ? 'اسم الفنان' : 'Artist'}
             </Text>
             <TextInput
               value={artist}
               onChangeText={setArtist}
               placeholder={isRTL ? 'اسم الفنان' : 'Artist'}
-              placeholderTextColor="rgba(255,255,255,0.35)"
-              style={[styles.input, { textAlign: isRTL ? 'right' : 'left' }]}
+              placeholderTextColor={colors.placeholder}
+              style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text, textAlign: isRTL ? 'right' : 'left' }]}
             />
           </View>
 
           <View style={styles.field}>
-            <Text style={[styles.label, { textAlign: isRTL ? 'right' : 'left' }]}>
+            <Text style={[styles.label, { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' }]}>
               {isRTL ? 'رابط صورة الغلاف (اختياري)' : 'Cover Image URL (optional)'}
             </Text>
             <TextInput
@@ -158,8 +160,8 @@ export const TrackEditorModal: React.FC<Props> = ({
               autoCorrect={false}
               keyboardType="url"
               placeholder="https://..."
-              placeholderTextColor="rgba(255,255,255,0.35)"
-              style={[styles.input, { textAlign: 'left' }]}
+              placeholderTextColor={colors.placeholder}
+              style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text, textAlign: 'left' }]}
             />
           </View>
         </ScrollView>

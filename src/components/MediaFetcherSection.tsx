@@ -16,6 +16,7 @@ import { NativeBrowser } from '../services/native';
 import { cleanTrackTitle, fmtTime, type FileFolder, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { InAppBrowserModal } from './InAppBrowserModal';
+import { useAppTheme, type ThemeColors } from '../theme/ThemeContext';
 
 export interface ExtractFormat {
   id: string;
@@ -403,6 +404,8 @@ export const MediaFetcherSection: React.FC<Props> = ({
   onMoveTrackToFolder,
   onRemoveDuplicates,
 }) => {
+  const { colors, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [urlInput, setUrlInput] = useState('');
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -846,7 +849,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
     );
   };
 
-  const glassCard = [styles.card, { backgroundColor: cardBg, borderColor, borderTopColor: 'rgba(255,255,255,0.30)' }];
+  const glassCard = [styles.card, { backgroundColor: cardBg, borderColor, borderTopColor: colors.borderStrong }];
 
   return (
     <View style={styles.wrap}>
@@ -916,14 +919,14 @@ export const MediaFetcherSection: React.FC<Props> = ({
             alignItems: 'center',
             justifyContent: 'center',
           }}>
-          <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '800' }}>
+          <Text style={{ color: colors.text, fontSize: 15, fontWeight: '800' }}>
             {isRTL ? '⬇ تحميل ملف موسيقى عبر رابط خارجي' : '⬇ Download Music via External Link'}
           </Text>
         </TouchableOpacity>
 
         <Text
           style={{
-            color: 'rgba(255,255,255,0.68)',
+            color: colors.textSecondary,
             fontSize: 12,
             lineHeight: 18,
             marginTop: 10,
@@ -1030,7 +1033,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
               value={fileQuery}
               onChangeText={setFileQuery}
               placeholder={isRTL ? 'ابحث داخل ملفاتك...' : 'Search inside your files...'}
-              placeholderTextColor="rgba(255,255,255,0.40)"
+              placeholderTextColor={colors.placeholder}
               style={[styles.miniSearch, { textAlign: isRTL ? 'right' : 'left', borderColor }]}
             />
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 6, flexWrap: 'wrap' }}>
@@ -1045,9 +1048,9 @@ export const MediaFetcherSection: React.FC<Props> = ({
                   style={[
                     styles.sortPill,
                     { borderColor },
-                    sortKey === k && { backgroundColor: 'rgba(255,255,255,0.18)', borderColor: 'rgba(255,255,255,0.38)' },
+                    sortKey === k && { backgroundColor: accent + '22', borderColor: accent },
                   ]}>
-                  <Text style={[styles.sortTxt, sortKey === k && { color: '#FFF', fontWeight: '800' }]}>{lbl}</Text>
+                  <Text style={[styles.sortTxt, sortKey === k && { color: accent, fontWeight: '800' }]}>{lbl}</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -1136,7 +1139,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
                         style={[
                           styles.fmtRow,
                           {
-                            backgroundColor: unsupported ? 'rgba(255,69,58,0.10)' : 'rgba(255,255,255,0.09)',
+                            backgroundColor: unsupported ? 'rgba(255,69,58,0.10)' : colors.card,
                             borderColor: unsupported ? 'rgba(255,69,58,0.35)' : borderColor,
                             flexDirection: isRTL ? 'row-reverse' : 'row',
                           },
@@ -1149,7 +1152,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
                           {unsupported ? (isRTL ? ' · غير مدعوم على iOS' : ' · Not iOS') : ''}
                         </Text>
                         {f.filesize ? <Text style={styles.fmtSize}>{formatSize(f.filesize)}</Text> : null}
-                        <Text style={{ color: unsupported ? '#FF6B6B' : '#FFF', fontWeight: '800', fontSize: 16 }}>
+                        <Text style={{ color: unsupported ? '#FF6B6B' : colors.text, fontWeight: '800', fontSize: 16 }}>
                           {unsupported ? '!' : '↓'}
                         </Text>
                       </TouchableOpacity>
@@ -1167,13 +1170,13 @@ export const MediaFetcherSection: React.FC<Props> = ({
                     <TouchableOpacity
                       key={`vid-${f.id}`}
                       onPress={() => handleSelectFormat(f)}
-                      style={[styles.fmtRow, { backgroundColor: 'rgba(255,255,255,0.09)', borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      style={[styles.fmtRow, { backgroundColor: colors.card, borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                       <View style={[styles.fmtBadge, { backgroundColor: '#0A84FF33' }]}>
                         <Text style={[styles.fmtBadgeTxt, { color: '#5AC8FA' }]}>{f.ext.toUpperCase()}</Text>
                       </View>
                       <Text style={[styles.fmtQuality, { textAlign: isRTL ? 'right' : 'left' }]}>{f.quality}</Text>
                       {f.filesize ? <Text style={styles.fmtSize}>{formatSize(f.filesize)}</Text> : null}
-                      <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 16 }}>↓</Text>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>↓</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -1200,13 +1203,13 @@ export const MediaFetcherSection: React.FC<Props> = ({
               autoFocus
               style={[styles.input, { textAlign: isRTL ? 'right' : 'left', borderColor }]}
               placeholder={isRTL ? 'مثال: موسيقى السيارة، دراسة...' : 'e.g. Workout, Study...'}
-              placeholderTextColor="rgba(255,255,255,0.40)"
+              placeholderTextColor={colors.placeholder}
             />
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <TouchableOpacity
                 onPress={() => setShowNewFolder(false)}
-                style={[styles.btn, { flex: 1, backgroundColor: 'rgba(255,255,255,0.12)' }]}>
-                <Text style={styles.btnTxt}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
+                style={[styles.btn, { flex: 1, backgroundColor: colors.chipBg }]}>
+                <Text style={[styles.btnTxt, { color: colors.text }]}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
@@ -1260,8 +1263,8 @@ export const MediaFetcherSection: React.FC<Props> = ({
             ))}
             <TouchableOpacity
               onPress={() => setMoveTarget(null)}
-              style={[styles.btn, { backgroundColor: 'rgba(255,255,255,0.12)', marginTop: 4 }]}>
-              <Text style={styles.btnTxt}>{isRTL ? 'إغلاق' : 'Close'}</Text>
+              style={[styles.btn, { backgroundColor: colors.chipBg, marginTop: 4 }]}>
+              <Text style={[styles.btnTxt, { color: colors.text }]}>{isRTL ? 'إغلاق' : 'Close'}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1284,13 +1287,13 @@ export const MediaFetcherSection: React.FC<Props> = ({
               autoFocus
               style={[styles.input, { textAlign: isRTL ? 'right' : 'left', borderColor }]}
               placeholder={isRTL ? 'الاسم الجديد' : 'New title'}
-              placeholderTextColor="rgba(255,255,255,0.40)"
+              placeholderTextColor={colors.placeholder}
             />
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <TouchableOpacity
                 onPress={() => setRenameTarget(null)}
-                style={[styles.btn, { flex: 1, backgroundColor: 'rgba(255,255,255,0.12)' }]}>
-                <Text style={styles.btnTxt}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
+                style={[styles.btn, { flex: 1, backgroundColor: colors.chipBg }]}>
+                <Text style={[styles.btnTxt, { color: colors.text }]}>{isRTL ? 'إلغاء' : 'Cancel'}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
@@ -1309,7 +1312,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create({
   wrap: { paddingHorizontal: 16, gap: 14, paddingTop: 4 },
   card: {
     borderRadius: 22,
@@ -1317,38 +1320,38 @@ const styles = StyleSheet.create({
     gap: 11,
     borderWidth: 1,
   },
-  cardTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  cardTitle: { color: colors.text, fontSize: 16, fontWeight: '800' },
   listHead: { alignItems: 'center', justifyContent: 'space-between' },
   statsRow: { alignItems: 'center', justifyContent: 'space-between', paddingVertical: 2 },
   statBox: { flex: 1, alignItems: 'center', gap: 2 },
-  statVal: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  statLbl: { color: 'rgba(255,255,255,0.58)', fontSize: 11.5, fontWeight: '600' },
-  statDivider: { width: 0.7, height: 26, backgroundColor: 'rgba(255,255,255,0.18)' },
+  statVal: { color: colors.text, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  statLbl: { color: colors.textSecondary, fontSize: 11.5, fontWeight: '600' },
+  statDivider: { width: 0.7, height: 26, backgroundColor: colors.border },
   toolRow: { gap: 8 },
   toolPill: {
     flex: 1,
     paddingVertical: 9,
     borderRadius: 14,
     borderWidth: 0.9,
-    backgroundColor: 'rgba(255,255,255,0.09)',
+    backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  toolTxt: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' },
+  toolTxt: { color: colors.text, fontSize: 12.5, fontWeight: '700' },
   inputRow: { gap: 8, alignItems: 'center' },
   input: {
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: colors.inputBg,
     borderWidth: 0.8,
-    color: '#FFFFFF',
+    color: colors.text,
     borderRadius: 14,
     paddingHorizontal: 13,
     paddingVertical: 11,
     fontSize: 14,
   },
   miniSearch: {
-    backgroundColor: 'rgba(255,255,255,0.07)',
+    backgroundColor: colors.inputBg,
     borderWidth: 0.8,
-    color: '#FFFFFF',
+    color: colors.text,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 9,
@@ -1359,61 +1362,61 @@ const styles = StyleSheet.create({
     paddingVertical: 6.5,
     borderRadius: 16,
     borderWidth: 0.8,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: colors.chipBg,
   },
-  chipTxt: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' },
+  chipTxt: { color: colors.text, fontSize: 12.5, fontWeight: '700' },
   sortPill: {
     paddingHorizontal: 10,
     paddingVertical: 4.5,
     borderRadius: 12,
     borderWidth: 0.7,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: colors.chipBg,
   },
-  sortTxt: { color: 'rgba(255,255,255,0.68)', fontSize: 11.5, fontWeight: '600' },
+  sortTxt: { color: colors.textSecondary, fontSize: 11.5, fontWeight: '600' },
   btn: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 14, alignItems: 'center', justifyContent: 'center', minWidth: 72 },
   btnTxt: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
-  errorTxt: { color: '#FF7D8E', fontSize: 12.5, lineHeight: 18 },
-  lastResult: { padding: 10, borderRadius: 12, borderWidth: 0.9, backgroundColor: 'rgba(255,255,255,0.07)' },
-  lastResultTxt: { color: '#FFFFFFEE', fontSize: 13, fontWeight: '600' },
+  errorTxt: { color: isDark ? '#FF7D8E' : '#D92D20', fontSize: 12.5, lineHeight: 18 },
+  lastResult: { padding: 10, borderRadius: 12, borderWidth: 0.9, backgroundColor: colors.cardAlt },
+  lastResultTxt: { color: colors.text, fontSize: 13, fontWeight: '600' },
   dlItem: { gap: 6, paddingVertical: 4 },
   dlTop: { alignItems: 'center', gap: 8 },
-  dlTitle: { color: '#FFF', fontSize: 13.5, fontWeight: '700' },
-  dlMeta: { color: 'rgba(255,255,255,0.62)', fontSize: 11.5 },
+  dlTitle: { color: colors.text, fontSize: 13.5, fontWeight: '700' },
+  dlMeta: { color: colors.textSecondary, fontSize: 11.5 },
   dlPct: { fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  progressTrack: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.14)', overflow: 'hidden' },
+  progressTrack: { height: 6, borderRadius: 3, backgroundColor: colors.border, overflow: 'hidden' },
   progressFill: { height: 6, borderRadius: 3 },
-  emptyTxt: { color: 'rgba(255,255,255,0.58)', fontSize: 13, lineHeight: 19 },
+  emptyTxt: { color: colors.textMuted, fontSize: 13, lineHeight: 19 },
   fileRow: { alignItems: 'center', gap: 8, paddingTop: 10, borderTopWidth: 0.6 },
   fileMain: { flex: 1, alignItems: 'center', gap: 10 },
-  fileTitle: { color: '#FFF', fontSize: 14.5, fontWeight: '700' },
-  fileSub: { color: 'rgba(255,255,255,0.62)', fontSize: 12, marginTop: 1 },
+  fileTitle: { color: colors.text, fontSize: 14.5, fontWeight: '700' },
+  fileSub: { color: colors.textSecondary, fontSize: 12, marginTop: 1 },
   smallAction: {
     width: 32,
     height: 32,
     borderRadius: 16,
     borderWidth: 0.8,
-    backgroundColor: 'rgba(255,255,255,0.10)',
+    backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sheetRoot: { flex: 1, backgroundColor: 'rgba(10,10,18,0.96)' },
-  sheetHeader: { alignItems: 'center', justifyContent: 'space-between', padding: 16, borderBottomWidth: 0.8, borderBottomColor: 'rgba(255,255,255,0.16)' },
-  sheetTitle: { color: '#FFF', fontSize: 18, fontWeight: '800' },
+  sheetRoot: { flex: 1, backgroundColor: colors.modalBg },
+  sheetHeader: { alignItems: 'center', justifyContent: 'space-between', padding: 16, borderBottomWidth: 0.8, borderBottomColor: colors.border },
+  sheetTitle: { color: colors.text, fontSize: 18, fontWeight: '800' },
   previewRow: { alignItems: 'center', gap: 12 },
-  previewThumb: { width: 68, height: 68, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.08)' },
-  previewTitle: { flex: 1, color: '#FFF', fontSize: 15.5, fontWeight: '700', lineHeight: 22 },
+  previewThumb: { width: 68, height: 68, borderRadius: 12, backgroundColor: colors.card },
+  previewTitle: { flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '700', lineHeight: 22 },
   group: { gap: 8 },
-  groupTitle: { color: 'rgba(255,255,255,0.75)', fontSize: 13.5, fontWeight: '700', marginBottom: 2 },
+  groupTitle: { color: colors.textSecondary, fontSize: 13.5, fontWeight: '700', marginBottom: 2 },
   fmtRow: { alignItems: 'center', gap: 10, padding: 13, borderRadius: 14, borderWidth: 0.8 },
   fmtBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
   fmtBadgeTxt: { fontSize: 11.5, fontWeight: '800' },
-  fmtQuality: { flex: 1, color: '#FFF', fontSize: 14.5, fontWeight: '700' },
-  fmtSize: { color: 'rgba(255,255,255,0.62)', fontSize: 12 },
+  fmtQuality: { flex: 1, color: colors.text, fontSize: 14.5, fontWeight: '700' },
+  fmtSize: { color: colors.textSecondary, fontSize: 12 },
   overlayBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', justifyContent: 'center', padding: 24 },
   renameBox: {
-    backgroundColor: 'rgba(24,24,36,0.90)',
+    backgroundColor: colors.sheetBg,
     borderWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.32)',
+    borderTopColor: colors.borderStrong,
     borderRadius: 22,
     padding: 18,
     gap: 12,
@@ -1423,7 +1426,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 12,
     borderWidth: 0.8,
-    backgroundColor: 'rgba(255,255,255,0.07)',
+    backgroundColor: colors.card,
   },
-  moveTxt: { color: '#FFFFFF', fontSize: 14.5, fontWeight: '700' },
+  moveTxt: { color: colors.text, fontSize: 14.5, fontWeight: '700' },
 });

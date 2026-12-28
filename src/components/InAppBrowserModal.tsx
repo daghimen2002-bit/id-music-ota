@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { NativeBrowser } from '../services/native';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface LaunchBarProps {
   isRTL: boolean;
@@ -22,6 +23,7 @@ export const InAppBrowserModal: React.FC<LaunchBarProps> = ({
   loginRequired,
   onDismissLoginPrompt,
 }) => {
+  const { colors, isDark } = useAppTheme();
   const openYouTubeBrowser = () => {
     onDismissLoginPrompt?.();
     NativeBrowser.openBrowser('https://m.youtube.com');
@@ -46,14 +48,14 @@ export const InAppBrowserModal: React.FC<LaunchBarProps> = ({
         <TouchableOpacity
           activeOpacity={0.82}
           onPress={openGoogleBrowser}
-          style={[styles.googleBtn, { borderColor }]}>
-          <Text style={styles.googleBtnTxt}>{isRTL ? 'Google' : 'Google'}</Text>
+          style={[styles.googleBtn, { backgroundColor: colors.card, borderColor }]}>
+          <Text style={[styles.googleBtnTxt, { color: colors.text }]}>{isRTL ? 'Google' : 'Google'}</Text>
         </TouchableOpacity>
       </View>
 
       {loginRequired ? (
         <View style={styles.loginCard}>
-          <Text style={[styles.loginMsg, { textAlign: isRTL ? 'right' : 'left' }]}>
+          <Text style={[styles.loginMsg, { color: isDark ? '#FFE082' : '#854D0E', textAlign: isRTL ? 'right' : 'left' }]}>
             {isRTL
               ? 'يطلب YouTube تسجيل الدخول مرة واحدة لتأكيد أنك لست روبوتاً. سجّل دخولك داخل المتصفح وستعمل جميع التنزيلات تلقائياً.'
               : 'YouTube requires a one-time sign-in to confirm you are not a bot. Sign in once in the In-App Browser and future fetches will work automatically.'}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { isCleanArtworkURL } from '../types';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
   uri?: string;
@@ -21,6 +22,7 @@ export const Artwork: React.FC<Props> = ({
   accent = '#FA2D48',
   iconSize = 22,
 }) => {
+  const { colors } = useAppTheme();
   const [failed, setFailed] = useState(false);
   const w = width ?? size;
   const h = height ?? size;
@@ -30,7 +32,7 @@ export const Artwork: React.FC<Props> = ({
     <View
       style={[
         styles.box,
-        { width: w, height: h, borderRadius: radius, backgroundColor: '#1E1E28' },
+        { width: w, height: h, borderRadius: radius, backgroundColor: colors.card },
       ]}>
       {valid ? (
         <Image
@@ -40,8 +42,8 @@ export const Artwork: React.FC<Props> = ({
           onError={() => setFailed(true)}
         />
       ) : (
-        <View style={[styles.fallback, { backgroundColor: accent + '33' }]}>
-          <Text style={{ fontSize: iconSize, color: '#FFFFFFDD' }}>♫</Text>
+        <View style={[styles.fallback, { backgroundColor: accent + '26' }]}>
+          <Text style={{ fontSize: iconSize, color: accent }}>♫</Text>
         </View>
       )}
     </View>

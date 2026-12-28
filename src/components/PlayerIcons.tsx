@@ -96,8 +96,8 @@ export const PrevIcon: React.FC<IconProps> = ({ size = 24, color = '#FFFFFF' }) 
   );
 };
 
-/** Minimalist YouTube Music-style outline gear icon (thin white stroke, no filled background) */
-export const SettingsGearIcon: React.FC<IconProps> = ({ size = 22, color = '#FFFFFF' }) => {
+/** Minimalist YouTube Music-style outline gear icon (thin stroke, no filled background) */
+export const SettingsGearIcon: React.FC<IconProps & { bgColor?: string }> = ({ size = 22, color = '#FFFFFF', bgColor = '#000000' }) => {
   const stroke = Math.max(1.5, size * 0.085);
   const outer = size * 0.72;
   const inner = size * 0.30;
@@ -125,7 +125,7 @@ export const SettingsGearIcon: React.FC<IconProps> = ({ size = 22, color = '#FFF
           width: outer,
           height: outer,
           borderRadius: outer / 2,
-          backgroundColor: '#0A0B10',
+          backgroundColor: bgColor,
           borderWidth: stroke,
           borderColor: color,
           alignItems: 'center',
@@ -144,3 +144,210 @@ export const SettingsGearIcon: React.FC<IconProps> = ({ size = 22, color = '#FFF
     </View>
   );
 };
+
+interface TabIconProps {
+  size?: number;
+  color: string;
+  active: boolean;
+  bgColor?: string;
+}
+
+/** Instagram-style Home icon: solid filled when active, clean outline when inactive */
+export const TabHomeIcon: React.FC<TabIconProps> = ({ size = 22, color, active, bgColor = '#000000' }) => {
+  const stroke = 1.9;
+  const roofW = size * 0.92;
+  const roofH = size * 0.40;
+  const bodyW = size * 0.72;
+  const bodyH = size * 0.48;
+
+  if (active) {
+    return (
+      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+        <View
+          style={{
+            width: 0,
+            height: 0,
+            borderLeftWidth: roofW * 0.5,
+            borderRightWidth: roofW * 0.5,
+            borderBottomWidth: roofH,
+            borderLeftColor: 'transparent',
+            borderRightColor: 'transparent',
+            borderBottomColor: color,
+            marginBottom: -1,
+          }}
+        />
+        <View
+          style={{
+            width: bodyW,
+            height: bodyH,
+            backgroundColor: color,
+            borderBottomLeftRadius: 3.5,
+            borderBottomRightRadius: 3.5,
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+          }}>
+          <View
+            style={{
+              width: size * 0.24,
+              height: size * 0.25,
+              backgroundColor: bgColor,
+              borderTopLeftRadius: 2.5,
+              borderTopRightRadius: 2.5,
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: roofW, height: roofH, alignItems: 'center', justifyContent: 'flex-end' }}>
+        <View
+          style={{
+            position: 'absolute',
+            left: size * 0.04,
+            top: roofH * 0.42,
+            width: roofW * 0.54,
+            height: stroke,
+            borderRadius: stroke / 2,
+            backgroundColor: color,
+            transform: [{ rotate: '-35deg' }],
+          }}
+        />
+        <View
+          style={{
+            position: 'absolute',
+            right: size * 0.04,
+            top: roofH * 0.42,
+            width: roofW * 0.54,
+            height: stroke,
+            borderRadius: stroke / 2,
+            backgroundColor: color,
+            transform: [{ rotate: '35deg' }],
+          }}
+        />
+      </View>
+      <View
+        style={{
+          width: bodyW,
+          height: bodyH,
+          borderLeftWidth: stroke,
+          borderRightWidth: stroke,
+          borderBottomWidth: stroke,
+          borderColor: color,
+          borderBottomLeftRadius: 3.5,
+          borderBottomRightRadius: 3.5,
+          alignItems: 'center',
+          justifyContent: 'flex-end',
+        }}>
+        <View
+          style={{
+            width: size * 0.22,
+            height: size * 0.22,
+            borderTopWidth: stroke * 0.85,
+            borderLeftWidth: stroke * 0.85,
+            borderRightWidth: stroke * 0.85,
+            borderColor: color,
+            borderTopLeftRadius: 2,
+            borderTopRightRadius: 2,
+          }}
+        />
+      </View>
+    </View>
+  );
+};
+
+/** Instagram-style Explore 2x2 grid icon: solid filled when active, clean outline when inactive */
+export const TabExploreIcon: React.FC<TabIconProps> = ({ size = 22, color, active }) => {
+  const box = size * 0.38;
+  const gap = Math.max(2.5, size * 0.12);
+  const cellStyle = active
+    ? { width: box, height: box, borderRadius: 2.8, backgroundColor: color }
+    : { width: box, height: box, borderRadius: 2.8, borderWidth: 1.85, borderColor: color };
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', gap }}>
+      <View style={{ flexDirection: 'row', gap }}>
+        <View style={cellStyle} />
+        <View style={cellStyle} />
+      </View>
+      <View style={{ flexDirection: 'row', gap }}>
+        <View style={cellStyle} />
+        <View style={cellStyle} />
+      </View>
+    </View>
+  );
+};
+
+/** Stacked Library icon: solid filled when active, clean outline when inactive */
+export const TabLibraryIcon: React.FC<TabIconProps> = ({ size = 22, color, active, bgColor = '#000000' }) => {
+  const stroke = 1.85;
+  const cardW = size * 0.84;
+  const cardH = size * 0.56;
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', gap: 2 }}>
+      <View style={{ width: size * 0.52, height: stroke, borderRadius: 1, backgroundColor: color }} />
+      <View style={{ width: size * 0.68, height: stroke, borderRadius: 1, backgroundColor: color }} />
+      <View
+        style={[
+          {
+            width: cardW,
+            height: cardH,
+            borderRadius: 3.5,
+            alignItems: 'center',
+            justifyContent: 'center',
+          },
+          active
+            ? { backgroundColor: color }
+            : { borderWidth: stroke, borderColor: color },
+        ]}>
+        <View
+          style={{
+            width: size * 0.28,
+            height: 2,
+            borderRadius: 1,
+            backgroundColor: active ? bgColor : color,
+          }}
+        />
+      </View>
+    </View>
+  );
+};
+
+/** Instagram-style Search magnifying glass: bold/filled ring when active, clean outline when inactive */
+export const TabSearchIcon: React.FC<TabIconProps> = ({ size = 22, color, active }) => {
+  const lens = size * 0.66;
+  const stroke = active ? 2.6 : 1.9;
+  const handleW = active ? 2.7 : 2.0;
+  const handleH = size * 0.34;
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          width: lens,
+          height: lens,
+          borderRadius: lens / 2,
+          borderWidth: stroke,
+          borderColor: color,
+          transform: [{ translateX: -size * 0.08 }, { translateY: -size * 0.08 }],
+        }}
+      />
+      <View
+        style={{
+          position: 'absolute',
+          right: size * 0.14,
+          bottom: size * 0.11,
+          width: handleW,
+          height: handleH,
+          borderRadius: handleW / 2,
+          backgroundColor: color,
+          transform: [{ rotate: '-45deg' }],
+        }}
+      />
+    </View>
+  );
+};
+

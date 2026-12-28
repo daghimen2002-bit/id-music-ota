@@ -2,6 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Artwork } from './Artwork';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
   track: Track;
@@ -40,6 +41,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   copied,
   onDelete,
 }) => {
+  const { colors } = useAppTheme();
   const badgeColor =
     track.source === 'youtube'
       ? '#FF0033'
@@ -77,7 +79,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
       delayLongPress={320}
       style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
       {indexNumber !== undefined ? (
-        <Text style={[styles.index, { color: isCurrent ? accent : '#8E8E93' }]}>
+        <Text style={[styles.index, { color: isCurrent ? accent : colors.textMuted }]}>
           {isCurrent ? '♪' : indexNumber}
         </Text>
       ) : (
@@ -90,7 +92,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
           style={[
             styles.title,
             {
-              color: isCurrent ? accent : '#FFFFFF',
+              color: isCurrent ? accent : colors.text,
               textAlign: isRTL ? 'right' : 'left',
             },
           ]}>
@@ -100,11 +102,11 @@ export const TrackRow: React.FC<Props> = React.memo(({
           <View style={[styles.badge, { backgroundColor: badgeColor + '2B' }]}>
             <Text style={[styles.badgeTxt, { color: badgeColor }]}>{badgeLabel}</Text>
           </View>
-          <Text numberOfLines={1} style={styles.artist}>
+          <Text numberOfLines={1} style={[styles.artist, { color: colors.textSecondary }]}>
             {track.artist}
           </Text>
           {track.duration > 0 && (
-            <Text style={styles.dur}>· {fmtTime(track.duration)}</Text>
+            <Text style={[styles.dur, { color: colors.textMuted }]}>· {fmtTime(track.duration)}</Text>
           )}
         </View>
       </View>
@@ -116,8 +118,11 @@ export const TrackRow: React.FC<Props> = React.memo(({
           {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
             <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
           ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
-            <TouchableOpacity onPress={onDownload} style={styles.pillAction} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-              <Text style={[styles.iconBtn, { color: '#FFFFFF' }]}>↓</Text>
+            <TouchableOpacity
+              onPress={onDownload}
+              style={[styles.pillAction, { backgroundColor: colors.card, borderColor: colors.border }]}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+              <Text style={[styles.iconBtn, { color: colors.text }]}>↓</Text>
             </TouchableOpacity>
           ) : null}
 
@@ -127,6 +132,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
               accessibilityLabel="Copy link"
               style={[
                 styles.pillAction,
+                { backgroundColor: colors.card, borderColor: colors.border },
                 copied ? { backgroundColor: '#30D15833' } : null,
               ]}
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
@@ -134,8 +140,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
                 <Text style={[styles.copyCheck, { color: '#30D158' }]}>✓</Text>
               ) : (
                 <View style={styles.copyIconWrap}>
-                  <View style={styles.copyBack} />
-                  <View style={styles.copyFront} />
+                  <View style={[styles.copyBack, { borderColor: colors.textSecondary }]} />
+                  <View style={[styles.copyFront, { borderColor: colors.text, backgroundColor: colors.bg }]} />
                 </View>
               )}
             </TouchableOpacity>
