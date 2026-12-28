@@ -21,7 +21,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { BackChevronIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, DownloadTrayIcon, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -48,7 +48,7 @@ import {
   searchYouTubeAPI,
 } from './src/services/youtube';
 import { enrichLocalTrack, hasMessyDownloadedTitle, isPlaceholderArtist, sanitizeDownloadedFilename } from './src/services/metadata';
-import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeBrowser, NativeOTA, NativeStorage } from './src/services/native';
+import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
 import {
   exchangePairingCode,
   loadCloudSession,
@@ -117,6 +117,21 @@ function extractYTIdFromTrack(t: Track): string | null {
     if (m) return m[1];
   }
   return null;
+}
+
+function getCopyableSourceUrl(t: Track): string {
+  const ytId = extractYTIdFromTrack(t);
+  if (ytId) return `https://www.youtube.com/watch?v=${ytId}`;
+  const isBadUrl = (u: string) =>
+    !u ||
+    !/^https?:\/\//i.test(u) ||
+    /(?:googlevideo\.com|workercdn\.com|ytsave\.|\/extract(?:\?|$))/i.test(u);
+  const candidates = [t.externalURL, t.downloadURL, t.streamURL];
+  for (const raw of candidates) {
+    const u = (raw || '').trim();
+    if (!isBadUrl(u)) return u;
+  }
+  return '';
 }
 
 function normMatchStr(s: string): string {
@@ -314,24 +329,25 @@ function AppInner() {
   const [editTrack, setEditTrack] = useState<Track | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingOpenBrowserUrlRef = useRef<string | null>(null);
-  const pendingOpenBrowserTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const flushPendingBrowserOpen = useCallback(() => {
-    if (pendingOpenBrowserTimerRef.current) {
-      clearTimeout(pendingOpenBrowserTimerRef.current);
-      pendingOpenBrowserTimerRef.current = null;
+  const pendingDeleteTrackRef = useRef<Track | null>(null);
+  const pendingDeleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const confirmDeleteRef = useRef<((tr: Track) => void) | null>(null);
+  const flushPendingDeleteConfirm = useCallback(() => {
+    if (pendingDeleteTimerRef.current) {
+      clearTimeout(pendingDeleteTimerRef.current);
+      pendingDeleteTimerRef.current = null;
     }
-    const url = pendingOpenBrowserUrlRef.current;
-    if (!url) return;
-    pendingOpenBrowserUrlRef.current = null;
-    NativeBrowser.openBrowser(url);
+    const tr = pendingDeleteTrackRef.current;
+    if (!tr) return;
+    pendingDeleteTrackRef.current = null;
+    confirmDeleteRef.current?.(tr);
   }, []);
   useEffect(() => {
     return () => {
-      pendingOpenBrowserUrlRef.current = null;
-      if (pendingOpenBrowserTimerRef.current) {
-        clearTimeout(pendingOpenBrowserTimerRef.current);
-        pendingOpenBrowserTimerRef.current = null;
+      pendingDeleteTrackRef.current = null;
+      if (pendingDeleteTimerRef.current) {
+        clearTimeout(pendingDeleteTimerRef.current);
+        pendingDeleteTimerRef.current = null;
       }
     };
   }, []);
@@ -1674,11 +1690,12 @@ function AppInner() {
 
   const confirmDeleteOfflineTrack = useCallback((tr: Track) => {
     const ar = stateRef.current.language === 'ar';
+    const title = cleanTrackTitle(tr.title);
     Alert.alert(
-      ar ? 'حذف الملف' : 'Delete File',
+      ar ? 'حذف الأغنية؟' : 'Delete Song?',
       ar
-        ? `هل تريد حذف «${cleanTrackTitle(tr.title)}» من التنزيلات؟`
-        : `Delete "${cleanTrackTitle(tr.title)}" from downloads?`,
+        ? `سيتم حذف «${title}» من التخزين المحلي على هذا الجهاز.`
+        : `"${title}" will be deleted from offline storage on this device.`,
       [
         { text: ar ? 'إلغاء' : 'Cancel', style: 'cancel' },
         {
@@ -1688,14 +1705,29 @@ function AppInner() {
             if (tr.localFileName) await NativeStorage.deleteFile(tr.localFileName);
             persist((prev) => ({
               ...prev,
-              offlineTracks: prev.offlineTracks.filter((x) => x.id !== tr.id),
+              offlineTracks: prev.offlineTracks.filter(
+                (x) => x.id !== tr.id && (!tr.localFileName || x.localFileName !== tr.localFileName),
+              ),
             }));
+            if (currentTrackRef.current?.id === tr.id) {
+              if (queueRef.current.length > 1) {
+                playNextRef.current?.();
+              } else {
+                NativeAudio.pause();
+                isPlayingRef.current = false;
+                setIsPlaying(false);
+                currentTrackRef.current = null;
+                setCurrentTrack(null);
+              }
+            }
             setStorageBytes(await NativeStorage.getStorageUsage());
+            showToast(ar ? 'تم حذف الأغنية من الجهاز' : 'Deleted from device');
           },
         },
       ],
     );
-  }, [persist]);
+  }, [persist, showToast]);
+  confirmDeleteRef.current = confirmDeleteOfflineTrack;
 
   const openTrackMenu = useCallback((tr: Track) => {
     setContextMenuTrack(resolveTrack(tr));
@@ -1934,27 +1966,23 @@ function AppInner() {
     const tileBorder = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)';
     const ink = colors.text;
 
-    const handleDownloadTilePress = () => {
-      if (downloaded) {
+    const delColor = isDark ? '#EF4444' : '#DC2626';
+    const offlineMatch = downloaded ? findMatchingOfflineTrack(resolved, state.offlineTracks) || resolved : null;
+
+    const handleCopyLinkTilePress = () => {
+      const sourceUrl = getCopyableSourceUrl(resolved);
+      if (!sourceUrl) {
         setContextMenuTrack(null);
-        showToast(isRTL ? 'الأغنية محملة بالفعل ✓' : 'Already downloaded ✓');
+        showToast(isRTL ? 'لم يتم العثور على رابط صالح' : 'No valid link found');
         return;
       }
+      try {
+        Clipboard.setString(sourceUrl);
+      } catch {}
       const ytId = extractYTIdFromTrack(resolved);
-      const sourceUrl =
-        (resolved.externalURL && /^https?:\/\//i.test(resolved.externalURL) ? resolved.externalURL : '') ||
-        (ytId ? `https://www.youtube.com/watch?v=${ytId}` : '') ||
-        (resolved.downloadURL && /^https?:\/\//i.test(resolved.downloadURL) ? resolved.downloadURL : '') ||
-        (resolved.streamURL && /^https?:\/\//i.test(resolved.streamURL) ? resolved.streamURL : '');
-
-      if (sourceUrl) {
-        try {
-          Clipboard.setString(sourceUrl);
-        } catch {}
-      }
       pendingExternalDownloadRef.current = {
         youtubeVideoId: ytId || undefined,
-        externalURL: sourceUrl || undefined,
+        externalURL: sourceUrl,
         title: resolved.title,
         artist: resolved.artist,
         artworkURL: resolved.artworkURL,
@@ -1962,33 +1990,18 @@ function AppInner() {
         at: Date.now(),
       };
       setContextMenuTrack(null);
-      if (NativeBrowser.isAvailable) {
-        if (pendingOpenBrowserTimerRef.current) {
-          clearTimeout(pendingOpenBrowserTimerRef.current);
-          pendingOpenBrowserTimerRef.current = null;
-        }
-        pendingOpenBrowserUrlRef.current = 'https://app.ytsave.to/en4/';
-        pendingOpenBrowserTimerRef.current = setTimeout(flushPendingBrowserOpen, 520);
-        if (insideModal) setActivePlaylist(null);
-        showToast(
-          isRTL
-            ? 'تم نسخ الرابط — الصقه وأكمل التحقق إن ظهر ثم اضغط Save file'
-            : 'Link copied — paste it, pass any check if shown, then tap Save file',
-        );
-      } else {
-        if (insideModal) setActivePlaylist(null);
-        setLibrarySection('fetcher');
-        setTab('library');
-        showToast(
-          sourceUrl
-            ? isRTL
-              ? 'تم نسخ الرابط — الصقه للتحميل'
-              : 'Link copied — paste to download'
-            : isRTL
-            ? 'انتقل إلى تنزيل الموسيقى للتحميل'
-            : 'Switched to Download Music',
-        );
+      showToast(isRTL ? 'تم نسخ الرابط — توجه إلى صفحة التحميل' : 'Link copied — go to the Download page');
+    };
+
+    const handleDeleteTilePress = () => {
+      const target = offlineMatch || resolved;
+      if (pendingDeleteTimerRef.current) {
+        clearTimeout(pendingDeleteTimerRef.current);
+        pendingDeleteTimerRef.current = null;
       }
+      pendingDeleteTrackRef.current = target;
+      pendingDeleteTimerRef.current = setTimeout(flushPendingDeleteConfirm, 450);
+      setContextMenuTrack(null);
     };
 
     const renderTile = (
@@ -1997,6 +2010,7 @@ function AppInner() {
       icon: React.ReactNode,
       onPress: () => void,
       activeHighlight?: boolean,
+      labelColor?: string,
     ) => (
       <TouchableOpacity
         key={key}
@@ -2018,7 +2032,7 @@ function AppInner() {
         <Text
           numberOfLines={1}
           style={{
-            color: colors.text,
+            color: labelColor || colors.text,
             fontSize: 12,
             fontWeight: '600',
             textAlign: 'center',
@@ -2088,14 +2102,23 @@ function AppInner() {
             )}
           </View>
 
-          {/* Row 2: Download, Edit (2 equal balanced tiles) */}
+          {/* Row 2: Copy Link (online) or Delete (downloaded), and Edit (2 equal balanced tiles) */}
           <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 12 }}>
-            {renderTile(
-              'dl',
-              downloaded ? (isRTL ? 'منزّلة' : 'Downloaded') : isRTL ? 'تحميل' : 'Download',
-              downloaded ? <DownloadedCheckBadge size={18} /> : <DownloadTrayIcon size={20} color={ink} />,
-              handleDownloadTilePress,
-            )}
+            {downloaded
+              ? renderTile(
+                  'delete',
+                  isRTL ? 'حذف' : 'Delete',
+                  <TrashIcon size={20} color={delColor} />,
+                  handleDeleteTilePress,
+                  false,
+                  delColor,
+                )
+              : renderTile(
+                  'copy',
+                  isRTL ? 'نسخ الرابط' : 'Copy Link',
+                  <CopyLinkIcon size={20} color={ink} />,
+                  handleCopyLinkTilePress,
+                )}
             {renderTile(
               'edit',
               isRTL ? 'تعديل' : 'Edit',
@@ -3233,7 +3256,7 @@ function AppInner() {
       />
 
       {/* Playlist Detail Modal */}
-      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={flushPendingBrowserOpen} onRequestClose={() => setActivePlaylist(null)}>
+      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={flushPendingDeleteConfirm} onRequestClose={() => setActivePlaylist(null)}>
         <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
           <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
             <TouchableOpacity onPress={() => setActivePlaylist(null)}>
@@ -3261,7 +3284,7 @@ function AppInner() {
         visible={Boolean(contextMenuTrack) && !activePlaylist}
         animationType="fade"
         transparent
-        onDismiss={flushPendingBrowserOpen}
+        onDismiss={flushPendingDeleteConfirm}
         onRequestClose={() => setContextMenuTrack(null)}>
         {renderContextMenuContent(false)}
       </Modal>

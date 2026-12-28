@@ -892,6 +892,99 @@ export const EditPencilIcon: React.FC<IconProps> = ({ size = 20, color = '#FFFFF
   );
 };
 
+/** Crisp vector Copy / Duplicate squares icon */
+export const CopyLinkIcon: React.FC<IconProps> = ({ size = 20, color = '#FFFFFF' }) => {
+  const stroke = Math.max(1.7, size * 0.095);
+  const box = size * 0.56;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {/* Back square (top-right offset) */}
+      <View
+        style={{
+          position: 'absolute',
+          top: size * 0.14,
+          right: size * 0.14,
+          width: box,
+          height: box,
+          borderRadius: size * 0.12,
+          borderTopWidth: stroke,
+          borderRightWidth: stroke,
+          borderColor: color,
+        }}
+      />
+      {/* Front square (bottom-left) */}
+      <View
+        style={{
+          position: 'absolute',
+          bottom: size * 0.14,
+          left: size * 0.14,
+          width: box,
+          height: box,
+          borderRadius: size * 0.12,
+          borderWidth: stroke,
+          borderColor: color,
+        }}
+      />
+    </View>
+  );
+};
+
+/** Crisp vector Trash / Delete icon */
+export const TrashIcon: React.FC<IconProps> = ({ size = 20, color = '#EF4444' }) => {
+  const stroke = Math.max(1.7, size * 0.095);
+  const lidW = size * 0.72;
+  const binW = size * 0.56;
+  const binH = size * 0.54;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {/* Top handle */}
+      <View
+        style={{
+          width: size * 0.28,
+          height: size * 0.12,
+          borderTopLeftRadius: 2,
+          borderTopRightRadius: 2,
+          borderTopWidth: stroke,
+          borderLeftWidth: stroke,
+          borderRightWidth: stroke,
+          borderColor: color,
+          marginBottom: -stroke * 0.2,
+        }}
+      />
+      {/* Lid */}
+      <View
+        style={{
+          width: lidW,
+          height: stroke,
+          borderRadius: stroke / 2,
+          backgroundColor: color,
+          marginBottom: size * 0.07,
+        }}
+      />
+      {/* Bin */}
+      <View
+        style={{
+          width: binW,
+          height: binH,
+          borderLeftWidth: stroke,
+          borderRightWidth: stroke,
+          borderBottomWidth: stroke,
+          borderColor: color,
+          borderBottomLeftRadius: size * 0.12,
+          borderBottomRightRadius: size * 0.12,
+          flexDirection: 'row',
+          justifyContent: 'space-evenly',
+          alignItems: 'center',
+          paddingVertical: size * 0.08,
+        }}>
+        <View style={{ width: stroke * 0.85, height: '80%', borderRadius: 1, backgroundColor: color }} />
+        <View style={{ width: stroke * 0.85, height: '80%', borderRadius: 1, backgroundColor: color }} />
+      </View>
+    </View>
+  );
+};
+
+
 
 
 
