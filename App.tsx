@@ -24,6 +24,22 @@ import {
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
 import { LiquidGlassLayer } from './src/components/LiquidGlass';
+import {
+  ArchiveIcon,
+  CheckIcon,
+  ChevronIcon,
+  GlobeSvgIcon,
+  HardDriveIcon,
+  MoonIcon,
+  RefreshIcon,
+  SettingsIconBadge,
+  SparklesSvgIcon,
+  SpotlightSvgIcon,
+  SunIcon,
+  TrashSvgIcon,
+  WifiSvgIcon,
+  YoutubeMusicSvgIcon,
+} from './src/components/SettingsIcons';
 import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
@@ -4957,327 +4973,491 @@ function AppInner() {
         </View>
 
         <View style={{ flex: 1, display: tab === 'settings' ? 'flex' : 'none' }}>
-          <ScrollView ref={settingsScrollRef} contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: currentTrack || activeYTTrack ? 176 : 104, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
-            {/* iD Music Account & Cloud Sync */}
-            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
-              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
-              <Text style={[styles.setHead, { textTransform: 'none', textAlign: isRTL ? 'right' : 'left' }]}>
-                iD MUSIC ACCOUNT
+          <ScrollView
+            ref={settingsScrollRef}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{
+              paddingHorizontal: isTablet ? 24 : 16,
+              paddingTop: 6,
+              paddingBottom: currentTrack || activeYTTrack ? 176 : 104,
+              gap: 20,
+              width: '100%',
+              maxWidth: contentMaxW,
+              alignSelf: 'center',
+            }}>
+            {/* 1. Profile / iD Music Account Hero Card */}
+            <View>
+              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'الحساب السحابي' : 'ID MUSIC ACCOUNT'}
               </Text>
-              {cloudSession ? (
-                <>
-                  <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
-                    {cloudSession.displayName}
-                  </Text>
-                  <Text style={{ color: colors.textSecondary, fontSize: 13, textAlign: isRTL ? 'right' : 'left' }}>
-                    {cloudSession.email}
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
-                    <TouchableOpacity
-                      disabled={cloudBusy}
-                      onPress={async () => {
-                        setCloudBusy(true);
-                        setCloudMsg(null);
-                        const res = await reconcileAndSyncCloud(cloudSession, true);
-                        setCloudBusy(false);
-                        if (res) {
-                          setCloudSession(res.session);
-                          setCloudMsg(
-                            res.queuedCount > 0
-                              ? isRTL
-                                ? `تمت المزامنة — جاري تنزيل ${res.queuedCount} أغنية محلياً تلقائياً ✓`
-                                : `Synced — auto-downloading ${res.queuedCount} track(s) locally ✓`
-                              : isRTL
-                              ? 'تمت المزامنة السحابية بنجاح ✓'
-                              : 'Synced with cloud ✓',
-                          );
-                        } else {
-                          setCloudMsg(isRTL ? 'فشلت المزامنة — أعد المحاولة.' : 'Sync failed — retry.');
-                        }
-                      }}
-                      style={[
-                        styles.playAllBtn,
-                        {
-                          backgroundColor: theme.accent,
-                          borderWidth: colors.accentBtnBorder !== 'transparent' ? 1 : 0,
-                          borderColor: colors.accentBtnBorder,
-                          flex: 1,
-                        },
-                      ]}>
-                      <Text style={{ color: colors.accentContrast, fontWeight: '700' }}>{cloudBusy ? '...' : (isRTL ? 'مزامنة الآن' : 'Sync Now')}</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={async () => {
-                        await saveCloudSession(null);
-                        setCloudSession(null);
-                        setCloudMsg(null);
-                      }}
-                      style={[styles.playAllBtn, { backgroundColor: colors.chipBg }]}>
-                      <Text style={{ color: '#FF5C67', fontWeight: '700' }}>{isRTL ? 'خروج' : 'Sign Out'}</Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : (
-                <>
-                  <TouchableOpacity
-                    disabled={cloudBusy}
-                    activeOpacity={0.85}
-                    onPress={() => {
-                      setCloudMsg(null);
-                      lastTriedCodeRef.current = '';
-                      setAwaitingGoogleAuth(true);
-                      const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic`;
-                      Linking.openURL(authUrl).catch(() => {
-                        NativeStorage.openExternalURL(authUrl);
-                      });
-                    }}
-                    style={[
-                      styles.playAllBtn,
-                      {
-                        backgroundColor: isDark ? '#FFFFFF' : '#111111',
-                        width: '100%',
-                        flexDirection: isRTL ? 'row-reverse' : 'row',
-                        justifyContent: 'center',
-                        gap: 10,
-                      },
-                    ]}>
-                    {cloudBusy ? (
-                      <ActivityIndicator size="small" color={isDark ? '#111111' : '#FFFFFF'} />
-                    ) : (
-                      <Text style={{ color: '#4285F4', fontWeight: '900', fontSize: 16 }}>G</Text>
-                    )}
-                    <Text style={{ color: isDark ? '#111111' : '#FFFFFF', fontWeight: '800', fontSize: 15 }}>
-                      {cloudBusy
-                        ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
-                        : isRTL ? 'تسجيل الدخول عبر Google' : 'Log in by Google'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  {awaitingGoogleAuth && !cloudBusy && (
-                    <View style={{ marginTop: 10, gap: 8 }}>
-                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                        <ActivityIndicator size="small" color={theme.accent} />
-                        <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
-                          {isRTL ? 'انسخ الرمز للاتصال تلقائياً أو أدخله هنا' : 'Copy the code to connect automatically or enter it below'}
+              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 16, gap: 14 }]}>
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+                {cloudSession ? (
+                  <>
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 13 }}>
+                      <View
+                        style={{
+                          width: 52,
+                          height: 52,
+                          borderRadius: 26,
+                          backgroundColor: theme.accent + (isDark ? '33' : '1F'),
+                          borderWidth: 1.5,
+                          borderColor: theme.accent + '66',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}>
+                        <Text style={{ color: isDark ? '#FFFFFF' : theme.accent, fontSize: 19, fontWeight: '800', letterSpacing: 0.5 }}>
+                          {(cloudSession.displayName || cloudSession.email || 'ID')
+                            .trim()
+                            .split(/\s+/)
+                            .slice(0, 2)
+                            .map((w) => w[0]?.toUpperCase() || '')
+                            .join('') || 'ID'}
                         </Text>
                       </View>
-                      <TextInput
-                        value={pairingCode}
-                        onChangeText={(txt) => {
-                          const digits = txt.replace(/\D/g, '').slice(0, 6);
-                          setPairingCode(digits);
-                          if (digits.length === 6) {
-                            lastTriedCodeRef.current = digits;
-                            completeGoogleCodeLogin(digits);
+                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                        <Text numberOfLines={1} style={{ color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2 }}>
+                          {cloudSession.displayName}
+                        </Text>
+                        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
+                          {cloudSession.email}
+                        </Text>
+                      </View>
+                      <View
+                        style={{
+                          paddingHorizontal: 9,
+                          paddingVertical: 4,
+                          borderRadius: 999,
+                          backgroundColor: isDark ? 'rgba(52,199,89,0.18)' : 'rgba(22,163,74,0.12)',
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}>
+                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#22C55E' }} />
+                        <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 11, fontWeight: '700' }}>
+                          {isRTL ? 'متصل' : 'Synced'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10 }}>
+                      <TouchableOpacity
+                        disabled={cloudBusy}
+                        activeOpacity={0.82}
+                        onPress={async () => {
+                          setCloudBusy(true);
+                          setCloudMsg(null);
+                          const res = await reconcileAndSyncCloud(cloudSession, true);
+                          setCloudBusy(false);
+                          if (res) {
+                            setCloudSession(res.session);
+                            setCloudMsg(
+                              res.queuedCount > 0
+                                ? isRTL
+                                  ? `تمت المزامنة — جاري تنزيل ${res.queuedCount} أغنية محلياً تلقائياً ✓`
+                                  : `Synced — auto-downloading ${res.queuedCount} track(s) locally ✓`
+                                : isRTL
+                                ? 'تمت المزامنة السحابية بنجاح ✓'
+                                : 'Synced with cloud ✓',
+                            );
+                          } else {
+                            setCloudMsg(isRTL ? 'فشلت المزامنة — أعد المحاولة.' : 'Sync failed — retry.');
                           }
                         }}
-                        placeholder="• • • • • •"
-                        placeholderTextColor={colors.placeholder}
-                        keyboardType="number-pad"
-                        textContentType="oneTimeCode"
-                        maxLength={6}
-                        style={[
-                          styles.input,
-                          {
-                            backgroundColor: colors.inputBg,
-                            color: colors.text,
-                            textAlign: 'center',
-                            letterSpacing: 6,
-                            fontSize: 17,
-                            fontWeight: '800',
-                          },
-                        ]}
-                      />
+                        style={{
+                          flex: 1,
+                          paddingVertical: 11,
+                          borderRadius: 14,
+                          borderCurve: 'continuous',
+                          backgroundColor: theme.accent,
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 7,
+                        }}>
+                        {cloudBusy ? (
+                          <ActivityIndicator size="small" color={colors.accentContrast} />
+                        ) : (
+                          <RefreshIcon size={15} color={colors.accentContrast} />
+                        )}
+                        <Text style={{ color: colors.accentContrast, fontWeight: '700', fontSize: 14 }}>
+                          {cloudBusy ? (isRTL ? 'جاري المزامنة...' : 'Syncing...') : (isRTL ? 'مزامنة الآن' : 'Sync Now')}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        activeOpacity={0.78}
+                        onPress={async () => {
+                          await saveCloudSession(null);
+                          setCloudSession(null);
+                          setCloudMsg(null);
+                        }}
+                        style={{
+                          paddingVertical: 11,
+                          paddingHorizontal: 18,
+                          borderRadius: 14,
+                          borderCurve: 'continuous',
+                          backgroundColor: isDark ? 'rgba(255,69,58,0.14)' : 'rgba(239,68,68,0.10)',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}>
+                        <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 14 }}>{isRTL ? 'خروج' : 'Sign Out'}</Text>
+                      </TouchableOpacity>
                     </View>
-                  )}
-                </>
-              )}
-              {cloudMsg && <Text style={{ color: isDark ? '#4ADE80' : '#16A34A', fontSize: 12.5, marginTop: 8, textAlign: isRTL ? 'right' : 'left' }}>{cloudMsg}</Text>}
-            </View>
-
-            {/* Theme: المظهر والألوان (Light Mode / Dark Mode + Custom Accent Colors) */}
-            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
-              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
-                {isRTL ? 'المظهر والألوان' : 'Appearance & Colors'}
-              </Text>
-
-              {/* Light Mode / Dark Mode Selector */}
-              <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '700', marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }}>
-                {isRTL ? 'وضع العرض' : 'Display Mode'}
-              </Text>
-              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginBottom: 10 }}>
-                {([
-                  { mode: 'light' as const, icon: '☀️', labelAr: 'الوضع الفاتح', labelEn: 'Light Mode' },
-                  { mode: 'dark' as const, icon: '🌙', labelAr: 'الوضع الداكن', labelEn: 'Dark Mode' },
-                ]).map((opt) => {
-                  const selected = themePrefs.colorMode === opt.mode;
-                  return (
+                  </>
+                ) : (
+                  <>
                     <TouchableOpacity
-                      key={opt.mode}
-                      onPress={() => setColorMode(opt.mode)}
-                      activeOpacity={0.8}
+                      disabled={cloudBusy}
+                      activeOpacity={0.85}
+                      onPress={() => {
+                        setCloudMsg(null);
+                        lastTriedCodeRef.current = '';
+                        setAwaitingGoogleAuth(true);
+                        const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic`;
+                        Linking.openURL(authUrl).catch(() => {
+                          NativeStorage.openExternalURL(authUrl);
+                        });
+                      }}
                       style={{
-                        flex: 1,
+                        backgroundColor: isDark ? '#FFFFFF' : '#111111',
+                        width: '100%',
+                        paddingVertical: 13,
+                        borderRadius: 14,
+                        borderCurve: 'continuous',
                         flexDirection: isRTL ? 'row-reverse' : 'row',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        gap: 7,
-                        paddingVertical: 11,
-                        borderRadius: 14,
-                        backgroundColor: selected ? theme.accent + '22' : colors.chipBg,
-                        borderWidth: 1.4,
-                        borderColor: selected ? theme.accent : colors.border,
+                        gap: 10,
                       }}>
-                      <Text style={{ fontSize: 15 }}>{opt.icon}</Text>
-                      <Text style={{ color: selected ? theme.accent : colors.text, fontSize: 13.5, fontWeight: selected ? '800' : '600' }}>
-                        {isRTL ? opt.labelAr : opt.labelEn}
+                      {cloudBusy ? (
+                        <ActivityIndicator size="small" color={isDark ? '#111111' : '#FFFFFF'} />
+                      ) : (
+                        <Text style={{ color: '#4285F4', fontWeight: '900', fontSize: 16 }}>G</Text>
+                      )}
+                      <Text style={{ color: isDark ? '#111111' : '#FFFFFF', fontWeight: '700', fontSize: 15 }}>
+                        {cloudBusy
+                          ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
+                          : isRTL ? 'تسجيل الدخول عبر Google' : 'Log in by Google'}
                       </Text>
                     </TouchableOpacity>
-                  );
-                })}
-              </View>
 
-              {/* Single Sleek Accent Color Button Row */}
-              <TouchableOpacity
-                onPress={() => setShowAccentPicker(true)}
-                activeOpacity={0.78}
-                style={[
-                  styles.setRow,
-                  {
-                    flexDirection: isRTL ? 'row-reverse' : 'row',
-                    paddingVertical: 11,
-                    paddingHorizontal: 12,
-                    borderRadius: 14,
-                    backgroundColor: colors.chipBg,
-                    borderWidth: 1,
-                    borderColor: colors.borderAccent,
-                    marginTop: 2,
-                  },
-                ]}>
-                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                    {awaitingGoogleAuth && !cloudBusy && (
+                      <View style={{ gap: 8 }}>
+                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                          <ActivityIndicator size="small" color={theme.accent} />
+                          <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                            {isRTL ? 'انسخ الرمز للاتصال تلقائياً أو أدخله هنا' : 'Copy the code to connect automatically or enter it below'}
+                          </Text>
+                        </View>
+                        <TextInput
+                          value={pairingCode}
+                          onChangeText={(txt) => {
+                            const digits = txt.replace(/\D/g, '').slice(0, 6);
+                            setPairingCode(digits);
+                            if (digits.length === 6) {
+                              lastTriedCodeRef.current = digits;
+                              completeGoogleCodeLogin(digits);
+                            }
+                          }}
+                          placeholder="• • • • • •"
+                          placeholderTextColor={colors.placeholder}
+                          keyboardType="number-pad"
+                          textContentType="oneTimeCode"
+                          maxLength={6}
+                          style={[
+                            styles.input,
+                            {
+                              backgroundColor: colors.inputBg,
+                              color: colors.text,
+                              textAlign: 'center',
+                              letterSpacing: 6,
+                              fontSize: 17,
+                              fontWeight: '800',
+                            },
+                          ]}
+                        />
+                      </View>
+                    )}
+                  </>
+                )}
+                {cloudMsg && (
+                  <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 12.5, fontWeight: '600', textAlign: isRTL ? 'right' : 'left' }}>
+                    {cloudMsg}
+                  </Text>
+                )}
+              </View>
+            </View>
+
+            {/* 2. Appearance & Colors (iOS Segmented Toggle + Accent Row) */}
+            <View>
+              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'المظهر والألوان' : 'APPEARANCE'}
+              </Text>
+              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+                <View style={{ padding: 12 }}>
                   <View
                     style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: 11,
+                      flexDirection: isRTL ? 'row-reverse' : 'row',
+                      padding: 3,
+                      borderRadius: 13,
+                      borderCurve: 'continuous',
+                      backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
+                    }}>
+                    {([
+                      { mode: 'light' as const, labelAr: 'فاتح', labelEn: 'Light' },
+                      { mode: 'dark' as const, labelAr: 'داكن', labelEn: 'Dark' },
+                    ]).map((opt) => {
+                      const selected = themePrefs.colorMode === opt.mode;
+                      const fg = selected
+                        ? (isDark ? '#FFFFFF' : '#111827')
+                        : colors.textSecondary;
+                      return (
+                        <TouchableOpacity
+                          key={opt.mode}
+                          onPress={() => setColorMode(opt.mode)}
+                          activeOpacity={0.82}
+                          style={{
+                            flex: 1,
+                            flexDirection: isRTL ? 'row-reverse' : 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 7,
+                            paddingVertical: 9,
+                            borderRadius: 10,
+                            borderCurve: 'continuous',
+                            backgroundColor: selected
+                              ? (isDark ? 'rgba(255,255,255,0.18)' : '#FFFFFF')
+                              : 'transparent',
+                            shadowColor: '#000',
+                            shadowOpacity: selected ? (isDark ? 0.25 : 0.10) : 0,
+                            shadowRadius: 5,
+                            shadowOffset: { width: 0, height: 2 },
+                          }}>
+                          {opt.mode === 'light'
+                            ? <SunIcon size={15} color={selected ? '#F59E0B' : fg} />
+                            : <MoonIcon size={14} color={selected ? (isDark ? '#93C5FD' : '#4F46E5') : fg} />}
+                          <Text style={{ color: fg, fontSize: 13.5, fontWeight: selected ? '700' : '600' }}>
+                            {isRTL ? opt.labelAr : opt.labelEn}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+                <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginHorizontal: 14 }} />
+                <TouchableOpacity
+                  onPress={() => setShowAccentPicker(true)}
+                  activeOpacity={0.72}
+                  style={{
+                    flexDirection: isRTL ? 'row-reverse' : 'row',
+                    alignItems: 'center',
+                    gap: 12,
+                    paddingHorizontal: 14,
+                    paddingVertical: 13,
+                  }}>
+                  <View
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 15,
                       backgroundColor: activeAccentPreset.color,
                       borderWidth: 2,
-                      borderColor: isDark ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.18)',
+                      borderColor: isDark ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.9)',
+                      shadowColor: activeAccentPreset.color,
+                      shadowOpacity: 0.35,
+                      shadowRadius: 6,
+                      shadowOffset: { width: 0, height: 2 },
                     }}
                   />
-                  <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                    <Text style={{ color: colors.text, fontSize: 14.5, fontWeight: '700' }}>
-                      iD Colour
+                  <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                    <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                      {isRTL ? 'لون التطبيق' : 'App Accent Color'}
                     </Text>
-                    <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                    <Text style={{ color: colors.textSecondary, fontSize: 12.5, marginTop: 1 }}>
                       {getColorName(theme.accent, isRTL)}
                     </Text>
                   </View>
-                </View>
-                <Text style={{ color: theme.accent, fontSize: 20, fontWeight: '700' }}>
-                  {isRTL ? '‹' : '›'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* Language */}
-            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
-              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.language}</Text>
-              {(['ar', 'en'] as AppLang[]).map((l) => (
-                <TouchableOpacity key={l} onPress={() => persist((prev) => ({ ...prev, language: l }))} style={styles.setRow}>
-                  <Text style={{ color: colors.text, fontSize: 15 }}>{l === 'ar' ? 'العربية' : 'English'}</Text>
-                  <Text style={{ color: state.language === l ? theme.accent : '#666', fontSize: 18 }}>{state.language === l ? '✓' : ''}</Text>
+                  <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
                 </TouchableOpacity>
-              ))}
-            </View>
-
-            {/* Storage & Downloads */}
-            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
-              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.storage}</Text>
-              <View style={styles.setRow}>
-                <Text style={{ color: colors.text, fontSize: 15 }}>{s.usedSpace}</Text>
-                <Text style={{ color: colors.textSecondary }}>{mb}</Text>
               </View>
-              <TouchableOpacity
-                onPress={async () => {
-                  await NativeStorage.deleteAllDownloads();
-                  persist((prev) => ({ ...prev, offlineTracks: prev.offlineTracks.filter((x) => Boolean(x.streamURL)) }));
-                  setStorageBytes(0);
-                }}
-                style={{ paddingVertical: 8 }}>
-                <Text style={{ color: '#FF453A', fontWeight: '700' }}>{s.clearDownloads}</Text>
-              </TouchableOpacity>
-              {NativeFileSystem?.clearCache ? (
-                <TouchableOpacity
-                  onPress={async () => {
-                    try {
-                      await NativeFileSystem.clearCache();
-                      const usage = NativeFileSystem.getStorageUsage
-                        ? await NativeFileSystem.getStorageUsage()
-                        : null;
-                      if (typeof usage?.totalBytes === 'number') setStorageBytes(usage.totalBytes);
-                      else setStorageBytes(await NativeStorage.getStorageUsage());
-                      showToast(isRTL ? 'تم تنظيف الذاكرة المؤقتة' : 'Cache cleared');
-                    } catch {}
-                  }}
-                  style={{ paddingVertical: 8 }}>
-                  <Text style={{ color: theme.accent, fontWeight: '700' }}>
-                    {isRTL ? 'تنظيف الذاكرة المؤقتة (Cache)' : 'Clear Temporary Cache'}
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
-              {NativeFileSystem?.zipPaths ? (
-                <TouchableOpacity
-                  disabled={backingUp}
-                  onPress={async () => {
-                    if (backingUp) return;
-                    setBackingUp(true);
-                    try {
-                      const dlDir = (downloadsDirRef.current || (await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
-                      if (dlDir) {
-                        const outZip = `${dlDir}/../IDMusic-Backup.zip`;
-                        const res = await NativeFileSystem.zipPaths([dlDir], outZip);
-                        const zipPath = res?.outputPath || res?.path || outZip;
-                        if (NativeShare?.shareAudioWithTitle) {
-                          await NativeShare.shareAudioWithTitle(zipPath, 'IDMusic-Backup', '');
-                        } else {
-                          await Share.share({ url: `file://${encodeURI(zipPath)}`, title: 'IDMusic-Backup.zip' });
-                        }
-                      }
-                    } catch {
-                      showToast(isRTL ? 'تعذّر إنشاء النسخة الاحتياطية' : 'Backup failed');
-                    } finally {
-                      setBackingUp(false);
-                    }
-                  }}
-                  style={{ paddingVertical: 8 }}>
-                  <Text style={{ color: colors.text, fontWeight: '600' }}>
-                    {backingUp
-                      ? (isRTL ? 'جاري إنشاء نسخة احتياطية...' : 'Creating backup ZIP...')
-                      : (isRTL ? 'نسخ احتياطي للمكتبة (ZIP)' : 'Backup Library (ZIP)')}
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
 
-            {/* v3 Power Tools: Wi-Fi Transfer, Spotlight, Optional YouTube Music Auth */}
+            {/* 3. Language */}
+            <View>
+              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
+                {s.language.toUpperCase()}
+              </Text>
+              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+                {(['ar', 'en'] as AppLang[]).map((l, idx) => {
+                  const selected = state.language === l;
+                  return (
+                    <React.Fragment key={l}>
+                      {idx > 0 && (
+                        <View
+                          style={{
+                            height: StyleSheet.hairlineWidth,
+                            backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)',
+                            marginLeft: isRTL ? 14 : 56,
+                            marginRight: isRTL ? 56 : 14,
+                          }}
+                        />
+                      )}
+                      <TouchableOpacity
+                        activeOpacity={0.72}
+                        onPress={() => persist((prev) => ({ ...prev, language: l }))}
+                        style={{
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          gap: 12,
+                          paddingHorizontal: 14,
+                          paddingVertical: 12,
+                        }}>
+                        <SettingsIconBadge
+                          bg={selected ? theme.accent + (isDark ? '33' : '1F') : (isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.06)')}
+                          size={30}>
+                          <Text style={{ color: selected ? (isDark ? '#FFFFFF' : theme.accent) : colors.textSecondary, fontSize: l === 'ar' ? 14 : 11.5, fontWeight: '800' }}>
+                            {l === 'ar' ? 'ع' : 'EN'}
+                          </Text>
+                        </SettingsIconBadge>
+                        <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: selected ? '600' : '500', textAlign: isRTL ? 'right' : 'left' }}>
+                          {l === 'ar' ? 'العربية' : 'English'}
+                        </Text>
+                        {selected ? <CheckIcon size={18} color={theme.accent} /> : null}
+                      </TouchableOpacity>
+                    </React.Fragment>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* 4. Storage & Downloads */}
+            <View>
+              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
+                {s.storage.toUpperCase()}
+              </Text>
+              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                  <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>
+                    <HardDriveIcon size={16} color={isDark ? '#60A5FA' : '#2563EB'} />
+                  </SettingsIconBadge>
+                  <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                    {s.usedSpace}
+                  </Text>
+                  <View style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.06)' }}>
+                    <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '700' }}>{mb}</Text>
+                  </View>
+                </View>
+
+                {NativeFileSystem?.zipPaths ? (
+                  <>
+                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                    <TouchableOpacity
+                      disabled={backingUp}
+                      activeOpacity={0.72}
+                      onPress={async () => {
+                        if (backingUp) return;
+                        setBackingUp(true);
+                        try {
+                          const dlDir = (downloadsDirRef.current || (await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
+                          if (dlDir) {
+                            const outZip = `${dlDir}/../IDMusic-Backup.zip`;
+                            const res = await NativeFileSystem.zipPaths([dlDir], outZip);
+                            const zipPath = res?.outputPath || res?.path || outZip;
+                            if (NativeShare?.shareAudioWithTitle) {
+                              await NativeShare.shareAudioWithTitle(zipPath, 'IDMusic-Backup', '');
+                            } else {
+                              await Share.share({ url: `file://${encodeURI(zipPath)}`, title: 'IDMusic-Backup.zip' });
+                            }
+                          }
+                        } catch {
+                          showToast(isRTL ? 'تعذّر إنشاء النسخة الاحتياطية' : 'Backup failed');
+                        } finally {
+                          setBackingUp(false);
+                        }
+                      }}
+                      style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                      <SettingsIconBadge bg={isDark ? 'rgba(99,102,241,0.22)' : 'rgba(99,102,241,0.13)'}>
+                        <ArchiveIcon size={16} color={isDark ? '#A5B4FC' : '#4F46E5'} />
+                      </SettingsIconBadge>
+                      <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                        {backingUp
+                          ? (isRTL ? 'جاري إنشاء نسخة احتياطية...' : 'Creating backup ZIP...')
+                          : (isRTL ? 'نسخ احتياطي للمكتبة (ZIP)' : 'Backup Library (ZIP)')}
+                      </Text>
+                      <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                    </TouchableOpacity>
+                  </>
+                ) : null}
+
+                {NativeFileSystem?.clearCache ? (
+                  <>
+                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                    <TouchableOpacity
+                      activeOpacity={0.72}
+                      onPress={async () => {
+                        try {
+                          await NativeFileSystem.clearCache();
+                          const usage = NativeFileSystem.getStorageUsage
+                            ? await NativeFileSystem.getStorageUsage()
+                            : null;
+                          if (typeof usage?.totalBytes === 'number') setStorageBytes(usage.totalBytes);
+                          else setStorageBytes(await NativeStorage.getStorageUsage());
+                          showToast(isRTL ? 'تم تنظيف الذاكرة المؤقتة' : 'Cache cleared');
+                        } catch {}
+                      }}
+                      style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                      <SettingsIconBadge bg={isDark ? 'rgba(245,158,11,0.22)' : 'rgba(245,158,11,0.14)'}>
+                        <SparklesSvgIcon size={15} color={isDark ? '#FBBF24' : '#D97706'} />
+                      </SettingsIconBadge>
+                      <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                        {isRTL ? 'تنظيف الذاكرة المؤقتة (Cache)' : 'Clear Temporary Cache'}
+                      </Text>
+                      <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                    </TouchableOpacity>
+                  </>
+                ) : null}
+
+                <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                <TouchableOpacity
+                  activeOpacity={0.72}
+                  onPress={async () => {
+                    await NativeStorage.deleteAllDownloads();
+                    persist((prev) => ({ ...prev, offlineTracks: prev.offlineTracks.filter((x) => Boolean(x.streamURL)) }));
+                    setStorageBytes(0);
+                  }}
+                  style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                  <SettingsIconBadge bg={isDark ? 'rgba(239,68,68,0.22)' : 'rgba(239,68,68,0.12)'}>
+                    <TrashSvgIcon size={15} color="#EF4444" />
+                  </SettingsIconBadge>
+                  <Text style={{ flex: 1, color: '#EF4444', fontSize: 15.5, fontWeight: '600', textAlign: isRTL ? 'right' : 'left' }}>
+                    {s.clearDownloads}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* 5. Power Tools (v3) */}
             {(NativeWifiTransfer || NativeYouTubeAuth || NativeSystem) ? (
-              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
-              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
-                <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
-                  {isRTL ? 'أدوات متقدمة (v3)' : 'POWER TOOLS (V3)'}
+              <View>
+                <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
+                  {isRTL ? 'أدوات متقدمة' : 'POWER TOOLS'}
                 </Text>
-                {NativeWifiTransfer ? (
-                  <View style={{ gap: 6, paddingVertical: 4 }}>
-                    <View style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
+                  <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+                  {NativeWifiTransfer ? (
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
+                      <SettingsIconBadge bg={isDark ? 'rgba(20,184,166,0.22)' : 'rgba(20,184,166,0.14)'}>
+                        <WifiSvgIcon size={16} color={isDark ? '#2DD4BF' : '#0D9488'} />
+                      </SettingsIconBadge>
                       <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                        <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
                           {isRTL ? 'نقل عبر Wi-Fi' : 'Wi-Fi File Transfer'}
                         </Text>
-                        <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
                           {wifiRunning && wifiUrl
                             ? wifiUrl
                             : isRTL
@@ -5308,55 +5488,230 @@ function AppInner() {
                         }}
                       />
                     </View>
-                  </View>
-                ) : null}
-                {NativeYouTubeAuth ? (
-                  <>
-                  <TouchableOpacity
-                    onPress={async () => {
-                      try {
-                        if (ytmConnected && !ytmAuthExpired) {
-                          await NativeYouTubeAuth.signOutYouTubeMusic();
-                          clearCachedYouTubeMusicPersonalTracks();
-                          await clearPersistedYouTubeMusicCookies();
-                          setYtmConnected(false);
-                          setYtmAuthExpired(false);
-                          setYtmSyncCount(0);
-                          setYtmDiagReason('');
-                          setYtmPersonalTracks([]);
-                          showToast(isRTL ? 'تم تسجيل الخروج من YouTube Music' : 'Signed out of YouTube Music');
-                        } else {
-                          const res = await NativeYouTubeAuth.presentYouTubeMusicLogin();
-                          const ok = Boolean(
-                            res?.signedIn ||
-                              res?.loggedIn ||
-                              (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader),
-                          );
-                          setYtmConnected(ok);
-                          if (ok) {
-                            await savePersistedYouTubeMusicCookies(res);
-                            setYtmAuthExpired(false);
-                            showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
-                            fetchYouTubeMusicPersonalTracks(27)
-                              .then(({ history, home, status, reason, historyCount }) => {
-                                setYtmDiagReason(reason || '');
-                                if (status === 'expired') {
-                                  setYtmAuthExpired(true);
-                                  showToast(
-                                    isRTL
-                                      ? `انتهت الجلسة (${reason})`
-                                      : `Session expired (${reason})`,
-                                  );
+                  ) : null}
+
+                  {NativeYouTubeAuth ? (
+                    <>
+                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                      <TouchableOpacity
+                        activeOpacity={0.72}
+                        onPress={async () => {
+                          try {
+                            if (ytmConnected && !ytmAuthExpired) {
+                              await NativeYouTubeAuth.signOutYouTubeMusic();
+                              clearCachedYouTubeMusicPersonalTracks();
+                              await clearPersistedYouTubeMusicCookies();
+                              setYtmConnected(false);
+                              setYtmAuthExpired(false);
+                              setYtmSyncCount(0);
+                              setYtmDiagReason('');
+                              setYtmPersonalTracks([]);
+                              showToast(isRTL ? 'تم تسجيل الخروج من YouTube Music' : 'Signed out of YouTube Music');
+                            } else {
+                              const res = await NativeYouTubeAuth.presentYouTubeMusicLogin();
+                              const ok = Boolean(
+                                res?.signedIn ||
+                                  res?.loggedIn ||
+                                  (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader),
+                              );
+                              setYtmConnected(ok);
+                              if (ok) {
+                                await savePersistedYouTubeMusicCookies(res);
+                                setYtmAuthExpired(false);
+                                showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
+                                fetchYouTubeMusicPersonalTracks(27)
+                                  .then(({ history, home, status, reason, historyCount }) => {
+                                    setYtmDiagReason(reason || '');
+                                    if (status === 'expired') {
+                                      setYtmAuthExpired(true);
+                                      showToast(
+                                        isRTL
+                                          ? `انتهت الجلسة (${reason})`
+                                          : `Session expired (${reason})`,
+                                      );
+                                      return;
+                                    }
+                                    const combined: Track[] = [];
+                                    const seen = new Set<string>();
+                                    for (const t of [...home, ...history]) {
+                                      if (!t?.id || seen.has(t.id)) continue;
+                                      seen.add(t.id);
+                                      combined.push(t);
+                                    }
+                                    if (combined.length > 0) {
+                                      setYtmPersonalTracks(combined);
+                                      setYtmSyncCount(historyCount || combined.length);
+                                      const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
+                                      persist((prev) => ({
+                                        ...prev,
+                                        recentlyPlayed: [
+                                          ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
+                                          ...prev.recentlyPlayed,
+                                        ].slice(0, 40),
+                                      }));
+                                      showToast(
+                                        isRTL
+                                          ? `تم جلب ${combined.length} أغنية من سجل YouTube Music`
+                                          : `Synced ${combined.length} tracks from YouTube Music`,
+                                      );
+                                    }
+                                  })
+                                  .catch(() => {});
+                              }
+                            }
+                          } catch {}
+                        }}
+                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                        <SettingsIconBadge bg={isDark ? 'rgba(255,59,48,0.22)' : 'rgba(255,59,48,0.12)'}>
+                          <YoutubeMusicSvgIcon size={17} color="#FF3B30" />
+                        </SettingsIconBadge>
+                        <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                          <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                            YouTube Music
+                          </Text>
+                          <Text
+                            numberOfLines={1}
+                            style={{
+                              color: ytmAuthExpired ? '#F59E0B' : colors.textSecondary,
+                              fontSize: 12,
+                              marginTop: 1,
+                            }}>
+                            {ytmAuthExpired
+                              ? (isRTL ? 'الجلسة منتهية — اضغط لإعادة الاتصال' : 'Session expired — tap to reconnect')
+                              : ytmConnected
+                                ? (ytmSyncCount > 0
+                                    ? (isRTL ? `متصل · تمت مزامنة ${ytmSyncCount} أغنية` : `Connected · ${ytmSyncCount} tracks synced`)
+                                    : (isRTL ? 'متصل' : 'Connected'))
+                                : (isRTL ? 'ربط السجل والأغاني المفضلة' : 'Sync your watch history & mixes')}
+                          </Text>
+                        </View>
+                        <View
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 999,
+                            backgroundColor: ytmAuthExpired
+                              ? 'rgba(245,158,11,0.16)'
+                              : ytmConnected
+                                ? 'rgba(34,197,94,0.14)'
+                                : theme.accent + '1A',
+                          }}>
+                          <Text
+                            style={{
+                              color: ytmAuthExpired ? '#F59E0B' : ytmConnected ? '#16A34A' : theme.accent,
+                              fontSize: 12,
+                              fontWeight: '700',
+                            }}>
+                            {ytmAuthExpired
+                              ? (isRTL ? 'تجديد' : 'Reconnect')
+                              : ytmConnected
+                                ? (isRTL ? 'خروج' : 'Sign Out')
+                                : (isRTL ? 'دخول' : 'Sign In')}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      {(!ytmConnected || ytmAuthExpired) && NativeBrowser?.isAvailable ? (
+                        <>
+                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                          <TouchableOpacity
+                            activeOpacity={0.72}
+                            onPress={() => {
+                              ytmBrowserAuthPendingRef.current = true;
+                              showToast(
+                                isRTL
+                                  ? 'سجّل الدخول من Google ثم أغلق المتصفح'
+                                  : 'Sign in with Google, then close the browser',
+                              );
+                              NativeBrowser.openBrowser(
+                                'https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&continue=https%3A%2F%2Fwww.youtube.com%2F',
+                              );
+                              let attempts = 0;
+                              const maxAttempts = 40;
+                              const timer = setInterval(async () => {
+                                attempts += 1;
+                                if (!ytmBrowserAuthPendingRef.current || attempts > maxAttempts) {
+                                  clearInterval(timer);
+                                  ytmBrowserAuthPendingRef.current = false;
                                   return;
                                 }
-                                const combined: Track[] = [];
-                                const seen = new Set<string>();
-                                for (const t of [...home, ...history]) {
-                                  if (!t?.id || seen.has(t.id)) continue;
-                                  seen.add(t.id);
-                                  combined.push(t);
-                                }
-                                if (combined.length > 0) {
+                                try {
+                                  const res = await NativeYouTubeAuth?.getYouTubeMusicCookies?.();
+                                  const ok = Boolean(
+                                    res?.signedIn ||
+                                      res?.loggedIn ||
+                                      (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader && /SAPISID=|__Secure-3PAPISID=|SID=/.test(res.cookieHeader)),
+                                  );
+                                  if (!ok) return;
+                                  clearInterval(timer);
+                                  ytmBrowserAuthPendingRef.current = false;
+                                  await savePersistedYouTubeMusicCookies(res);
+                                  setYtmConnected(true);
+                                  setYtmAuthExpired(false);
+                                  showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
+                                  const { history, home, status, reason, historyCount } = await fetchYouTubeMusicPersonalTracks(27);
+                                  setYtmDiagReason(reason || '');
+                                  if (status === 'ok') {
+                                    const combined: Track[] = [];
+                                    const seen = new Set<string>();
+                                    for (const t of [...home, ...history]) {
+                                      if (!t?.id || seen.has(t.id)) continue;
+                                      seen.add(t.id);
+                                      combined.push(t);
+                                    }
+                                    if (combined.length > 0) {
+                                      setYtmPersonalTracks(combined);
+                                      setYtmSyncCount(historyCount || combined.length);
+                                      const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
+                                      persist((prev) => ({
+                                        ...prev,
+                                        recentlyPlayed: [
+                                          ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
+                                          ...prev.recentlyPlayed,
+                                        ].slice(0, 40),
+                                      }));
+                                    }
+                                  }
+                                } catch {}
+                              }, 3000);
+                            }}
+                            style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                            <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>
+                              <GlobeSvgIcon size={16} color={isDark ? '#60A5FA' : '#2563EB'} />
+                            </SettingsIconBadge>
+                            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                              <Text style={{ color: colors.text, fontSize: 14.5, fontWeight: '600' }}>
+                                {isRTL ? 'دخول متوافق (iPad / Google)' : 'Compatible Sign-In (iPad)'}
+                              </Text>
+                              <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                                {isRTL ? 'يتجاوز حظر المتصفح على الآيباد' : 'Bypasses browser gate on iPad'}
+                              </Text>
+                            </View>
+                            <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                          </TouchableOpacity>
+                        </>
+                      ) : null}
+
+                      {ytmConnected ? (
+                        <>
+                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                          <TouchableOpacity
+                            disabled={ytmRefreshing}
+                            activeOpacity={0.72}
+                            onPress={async () => {
+                              setYtmRefreshing(true);
+                              try {
+                                const { history, home, status, reason, historyCount } = await fetchYouTubeMusicPersonalTracks(27);
+                                setYtmDiagReason(reason || '');
+                                if (status === 'ok') {
+                                  setYtmAuthExpired(false);
+                                  const combined: Track[] = [];
+                                  const seen = new Set<string>();
+                                  for (const t of [...home, ...history]) {
+                                    if (!t?.id || seen.has(t.id)) continue;
+                                    seen.add(t.id);
+                                    combined.push(t);
+                                  }
                                   setYtmPersonalTracks(combined);
                                   setYtmSyncCount(historyCount || combined.length);
                                   const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
@@ -5367,297 +5722,154 @@ function AppInner() {
                                       ...prev.recentlyPlayed,
                                     ].slice(0, 40),
                                   }));
-                                  showToast(
-                                    isRTL
-                                      ? `تم جلب ${combined.length} أغنية من سجل YouTube Music`
-                                      : `Synced ${combined.length} tracks from YouTube Music`,
-                                  );
+                                  if (cloudSession && combined.length > 0) {
+                                    pushLibraryToCloud(cloudSession, buildCloudSyncPayload(stateRef.current), combined)
+                                      .then((pushed) => {
+                                        if (pushed) setCloudSession(pushed.session);
+                                      })
+                                      .catch(() => {});
+                                  }
+                                  showToast(isRTL ? `تم تحديث سجل YT (${combined.length})` : `Synced ${combined.length} tracks from YT`);
+                                } else {
+                                  setYtmAuthExpired(status === 'expired');
+                                  showToast(isRTL ? `YT Music: ${reason}` : `YT Music: ${reason}`);
                                 }
-                              })
-                              .catch(() => {});
-                          }
-                        }
-                      } catch {}
-                    }}
-                    style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingVertical: 10 }]}>
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
-                        {ytmConnected && !ytmAuthExpired
-                          ? (isRTL ? 'تسجيل الخروج من YouTube Music' : 'Sign out of YouTube Music')
-                          : (isRTL ? 'تسجيل الدخول إلى YouTube Music' : 'Sign in to YouTube Music')}
-                      </Text>
-                      {ytmConnected ? (
-                        <Text
-                          style={{
-                            color: ytmAuthExpired ? '#FF9F0A' : colors.textSecondary,
-                            fontSize: 11.5,
-                            fontWeight: '600',
-                            marginTop: 2,
-                          }}>
-                          {ytmSyncCount > 0
-                            ? `${isRTL ? 'متصل' : 'Connected'} (${ytmDiagReason || `${ytmSyncCount} history tracks`})`
-                            : `${isRTL ? 'متصل (0 مقطع' : 'Connected (0 tracks'}${ytmDiagReason ? ` — ${ytmDiagReason})` : ')'}`}
-                        </Text>
+                              } finally {
+                                setYtmRefreshing(false);
+                              }
+                            }}
+                            style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                            <SettingsIconBadge bg={isDark ? 'rgba(34,197,94,0.20)' : 'rgba(34,197,94,0.13)'}>
+                              {ytmRefreshing
+                                ? <ActivityIndicator size="small" color={isDark ? '#4ADE80' : '#16A34A'} />
+                                : <RefreshIcon size={15} color={isDark ? '#4ADE80' : '#16A34A'} />}
+                            </SettingsIconBadge>
+                            <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                              {ytmRefreshing
+                                ? (isRTL ? 'جاري تحديث سجل YT...' : 'Refreshing YT History...')
+                                : (isRTL ? 'تحديث سجل YouTube Music' : 'Refresh YT History')}
+                            </Text>
+                            <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                          </TouchableOpacity>
+                        </>
                       ) : null}
-                    </View>
-                    <Text
-                      style={{
-                        color: ytmAuthExpired ? '#FF9F0A' : ytmConnected ? '#34C759' : theme.accent,
-                        fontSize: 13,
-                        fontWeight: '700',
-                      }}>
-                      {ytmAuthExpired
-                        ? (isRTL ? 'إعادة اتصال' : 'Reconnect')
-                        : ytmConnected
-                        ? (ytmSyncCount > 0
-                            ? (isRTL ? `متصل (${ytmSyncCount})` : `Connected (${ytmSyncCount})`)
-                            : (isRTL ? 'متصل' : 'Connected'))
-                        : (isRTL ? 'دخول' : 'Sign in')}
-                    </Text>
-                  </TouchableOpacity>
-                  {(!ytmConnected || ytmAuthExpired) && NativeBrowser?.isAvailable ? (
-                    <TouchableOpacity
-                      onPress={() => {
-                        ytmBrowserAuthPendingRef.current = true;
-                        showToast(
-                          isRTL
-                            ? 'سجّل الدخول من Google ثم أغلق المتصفح'
-                            : 'Sign in with Google, then close the browser',
-                        );
-                        NativeBrowser.openBrowser(
-                          'https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&continue=https%3A%2F%2Fwww.youtube.com%2F',
-                        );
-                        // Poll shared WKWebsiteDataStore cookies while user completes Google Sign-In
-                        let attempts = 0;
-                        const maxAttempts = 40; // ~2 minutes
-                        const timer = setInterval(async () => {
-                          attempts += 1;
-                          if (!ytmBrowserAuthPendingRef.current || attempts > maxAttempts) {
-                            clearInterval(timer);
-                            ytmBrowserAuthPendingRef.current = false;
-                            return;
-                          }
+                    </>
+                  ) : null}
+
+                  {NativeSystem?.indexTracksInSpotlight ? (
+                    <>
+                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                      <TouchableOpacity
+                        activeOpacity={0.72}
+                        onPress={async () => {
                           try {
-                            const res = await NativeYouTubeAuth?.getYouTubeMusicCookies?.();
-                            const ok = Boolean(
-                              res?.signedIn ||
-                                res?.loggedIn ||
-                                (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader && /SAPISID=|__Secure-3PAPISID=|SID=/.test(res.cookieHeader)),
-                            );
-                            if (!ok) return;
-                            clearInterval(timer);
-                            ytmBrowserAuthPendingRef.current = false;
-                            await savePersistedYouTubeMusicCookies(res);
-                            setYtmConnected(true);
-                            setYtmAuthExpired(false);
-                            showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
-                            const { history, home, status, reason, historyCount } = await fetchYouTubeMusicPersonalTracks(27);
-                            setYtmDiagReason(reason || '');
-                            if (status === 'ok') {
-                              const combined: Track[] = [];
-                              const seen = new Set<string>();
-                              for (const t of [...home, ...history]) {
-                                if (!t?.id || seen.has(t.id)) continue;
-                                seen.add(t.id);
-                                combined.push(t);
-                              }
-                              if (combined.length > 0) {
-                                setYtmPersonalTracks(combined);
-                                setYtmSyncCount(historyCount || combined.length);
-                                const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
-                                persist((prev) => ({
-                                  ...prev,
-                                  recentlyPlayed: [
-                                    ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
-                                    ...prev.recentlyPlayed,
-                                  ].slice(0, 40),
-                                }));
-                              }
-                            }
-                          } catch {}
-                        }, 3000);
-                      }}
-                      style={[
-                        styles.setRow,
-                        {
-                          flexDirection: isRTL ? 'row-reverse' : 'row',
-                          gap: 12,
-                          paddingVertical: 9,
-                          borderTopWidth: StyleSheet.hairlineWidth,
-                          borderTopColor: theme.border,
-                        },
-                      ]}>
-                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <Text style={{ color: colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                          {isRTL ? 'تسجيل دخول متوافق (iPad / Google)' : 'Compatible Sign-In (iPad / Google)'}
-                        </Text>
-                        <Text style={{ color: colors.textSecondary, fontSize: 11.5, marginTop: 2, textAlign: isRTL ? 'right' : 'left' }}>
-                          {isRTL
-                            ? 'يتجاوز رسالة "not optimized for your browser" على الآيباد'
-                            : 'Bypasses "not optimized for your browser" on iPad'}
-                        </Text>
-                      </View>
-                      <Text style={{ color: theme.accent, fontSize: 12.5, fontWeight: '700' }}>
-                        {isRTL ? 'فتح' : 'Open'}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : null}
-                  {ytmConnected ? (
-                    <TouchableOpacity
-                      disabled={ytmRefreshing}
-                      onPress={async () => {
-                        setYtmRefreshing(true);
-                        try {
-                          const { history, home, status, reason, historyCount } = await fetchYouTubeMusicPersonalTracks(27);
-                          setYtmDiagReason(reason || '');
-                          if (status === 'ok') {
-                            setYtmAuthExpired(false);
-                            const combined: Track[] = [];
-                            const seen = new Set<string>();
-                            for (const t of [...home, ...history]) {
-                              if (!t?.id || seen.has(t.id)) continue;
-                              seen.add(t.id);
-                              combined.push(t);
-                            }
-                            setYtmPersonalTracks(combined);
-                            setYtmSyncCount(historyCount || combined.length);
-                            const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
-                            persist((prev) => ({
-                              ...prev,
-                              recentlyPlayed: [
-                                ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
-                                ...prev.recentlyPlayed,
-                              ].slice(0, 40),
+                            const items = state.offlineTracks.slice(0, 200).map((t) => ({
+                              id: t.id,
+                              title: cleanTrackTitle(t.title),
+                              artist: t.artist || '',
+                              album: t.album || 'ID Music',
+                              artworkUrl: t.artworkURL || '',
                             }));
-                            if (cloudSession && combined.length > 0) {
-                              pushLibraryToCloud(cloudSession, buildCloudSyncPayload(stateRef.current), combined)
-                                .then((pushed) => {
-                                  if (pushed) setCloudSession(pushed.session);
-                                })
-                                .catch(() => {});
-                            }
-                            showToast(isRTL ? `تم تحديث سجل YT (${reason})` : `YT History refreshed (${reason})`);
-                          } else {
-                            setYtmAuthExpired(status === 'expired');
-                            showToast(isRTL ? `YT Music: ${reason}` : `YT Music: ${reason}`);
-                          }
-                        } finally {
-                          setYtmRefreshing(false);
-                        }
-                      }}
-                      style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingVertical: 8 }]}>
-                      <Text style={{ color: theme.accent, fontSize: 13.5, fontWeight: '700' }}>
-                        {ytmRefreshing
-                          ? (isRTL ? 'جاري تحديث سجل YT...' : 'Refreshing YT History...')
-                          : (isRTL ? 'تحديث سجل YouTube Music' : 'Refresh YT History')}
-                      </Text>
-                      <Text style={{ color: colors.textSecondary, fontSize: 12 }}>↻</Text>
-                    </TouchableOpacity>
+                            await NativeSystem.indexTracksInSpotlight(items);
+                            showToast(
+                              isRTL
+                                ? `تمت فهرسة ${items.length} مقطع في Spotlight`
+                                : `Indexed ${items.length} tracks in Spotlight`,
+                            );
+                          } catch {}
+                        }}
+                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                        <SettingsIconBadge bg={isDark ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.13)'}>
+                          <SpotlightSvgIcon size={15} color={isDark ? '#C084FC' : '#7E22CE'} />
+                        </SettingsIconBadge>
+                        <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                          {isRTL ? 'فهرسة البحث في iOS Spotlight' : 'Re-index iOS Spotlight'}
+                        </Text>
+                        {isOffline ? (
+                          <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                            {isRTL ? 'بدون نت' : 'Offline'}
+                          </Text>
+                        ) : (
+                          <CheckIcon size={16} color={colors.textSecondary} />
+                        )}
+                      </TouchableOpacity>
+                    </>
                   ) : null}
-                  </>
-                ) : null}
-                {NativeSystem?.indexTracksInSpotlight ? (
-                  <TouchableOpacity
-                    onPress={async () => {
-                      try {
-                        const items = state.offlineTracks.slice(0, 200).map((t) => ({
-                          id: t.id,
-                          title: cleanTrackTitle(t.title),
-                          artist: t.artist || '',
-                          album: t.album || 'ID Music',
-                          artworkUrl: t.artworkURL || '',
-                        }));
-                        await NativeSystem.indexTracksInSpotlight(items);
-                        showToast(
-                          isRTL
-                            ? `تمت فهرسة ${items.length} مقطع في Spotlight`
-                            : `Indexed ${items.length} tracks in Spotlight`,
-                        );
-                      } catch {}
-                    }}
-                    style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingVertical: 10 }]}>
-                    <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
-                      {isRTL ? 'فهرسة البحث في iOS Spotlight' : 'Re-index iOS Spotlight'}
-                    </Text>
-                    <Text style={{ color: colors.textSecondary, fontSize: 12.5 }}>
-                      {isOffline ? (isRTL ? 'بدون نت' : 'Offline') : '✓'}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
+                </View>
               </View>
             ) : null}
 
-            {/* Contact Us (WhatsApp) */}
-            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', borderRadius: 20 }]}>
-              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
-              <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
+            {/* 6. Contact Us */}
+            <View>
+              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
                 {isRTL ? 'تواصل معنا' : 'CONTACT US'}
               </Text>
-              <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={() => {
-                  const prefill = isRTL
-                    ? 'مرحباً، لدي فكرة أو اقتراح لتطبيق iD Music:'
-                    : 'Hi, I have an idea or suggestion for iD Music:';
-                  const waUrl = `https://wa.me/201044161977?text=${encodeURIComponent(prefill)}`;
-                  Linking.openURL(waUrl).catch(() => {
+              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 14 }]}>
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => {
+                    const prefill = isRTL
+                      ? 'مرحباً، لدي فكرة أو اقتراح لتطبيق iD Music:'
+                      : 'Hi, I have an idea or suggestion for iD Music:';
+                    const waUrl = `https://wa.me/201044161977?text=${encodeURIComponent(prefill)}`;
+                    Linking.openURL(waUrl).catch(() => {
+                      Clipboard.setString('+201044161977');
+                      showToast(isRTL ? 'تم نسخ الرقم +20 104 416 1977' : 'Copied +20 104 416 1977');
+                    });
+                  }}
+                  onLongPress={() => {
                     Clipboard.setString('+201044161977');
                     showToast(isRTL ? 'تم نسخ الرقم +20 104 416 1977' : 'Copied +20 104 416 1977');
-                  });
-                }}
-                onLongPress={() => {
-                  Clipboard.setString('+201044161977');
-                  showToast(isRTL ? 'تم نسخ الرقم +20 104 416 1977' : 'Copied +20 104 416 1977');
-                }}
-                style={{
-                  flexDirection: isRTL ? 'row-reverse' : 'row',
-                  alignItems: 'center',
-                  gap: 12,
-                  paddingVertical: 6,
-                }}>
-                <View
+                  }}
                   style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 14,
-                    backgroundColor: 'rgba(37, 211, 102, 0.12)',
+                    flexDirection: isRTL ? 'row-reverse' : 'row',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
+                    gap: 12,
                   }}>
-                  <WhatsAppIcon size={24} color="#25D366" />
-                </View>
-                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                  <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>
-                    iDaghamin
-                  </Text>
-                  <Text
+                  <View
                     style={{
-                      color: '#25D366',
-                      fontSize: 13.5,
-                      fontWeight: '700',
-                      marginTop: 2,
-                      writingDirection: 'ltr',
-                      textAlign: 'left',
+                      width: 44,
+                      height: 44,
+                      borderRadius: 14,
+                      borderCurve: 'continuous',
+                      backgroundColor: isDark ? 'rgba(37, 211, 102, 0.18)' : 'rgba(37, 211, 102, 0.13)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
                     }}>
-                    +20 104 416 1977
-                  </Text>
-                  <Text
-                    style={{
-                      color: colors.textSecondary,
-                      fontSize: 12.5,
-                      marginTop: 3,
-                      textAlign: isRTL ? 'right' : 'left',
-                    }}>
-                    {isRTL
-                      ? 'عندك فكرة أو اقتراح للبرنامج؟ راسلني على واتساب'
-                      : 'Have an idea or suggestion? Chat on WhatsApp'}
-                  </Text>
-                </View>
-                <Text style={{ color: colors.textSecondary, fontSize: 22, fontWeight: '600', paddingHorizontal: 4 }}>
-                  {isRTL ? '‹' : '›'}
-                </Text>
-              </TouchableOpacity>
+                    <WhatsAppIcon size={24} color="#25D366" />
+                  </View>
+                  <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                    <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>
+                      iDaghamin
+                    </Text>
+                    <Text
+                      style={{
+                        color: isDark ? '#4ADE80' : '#16A34A',
+                        fontSize: 13.5,
+                        fontWeight: '700',
+                        marginTop: 1,
+                        writingDirection: 'ltr',
+                        textAlign: 'left',
+                      }}>
+                      +20 104 416 1977
+                    </Text>
+                    <Text
+                      style={{
+                        color: colors.textSecondary,
+                        fontSize: 12,
+                        marginTop: 2,
+                        textAlign: isRTL ? 'right' : 'left',
+                      }}>
+                      {isRTL
+                        ? 'عندك فكرة أو اقتراح للبرنامج؟ راسلني على واتساب'
+                        : 'Have an idea or suggestion? Chat on WhatsApp'}
+                    </Text>
+                  </View>
+                  <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                </TouchableOpacity>
+              </View>
             </View>
           </ScrollView>
 
