@@ -207,6 +207,29 @@ function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | und
 }
 
 const BOOT_SNAPSHOT_KEY = 'idmusic_boot_snapshot_v1';
+const STARTUP_SNAPSHOT_KEY = 'idmusic_startup_snapshot_v1';
+
+function compactTrackForSnapshot(t: Track): Track {
+  const safeArt = t.artworkURL && !/^data:/i.test(t.artworkURL) ? t.artworkURL : undefined;
+  return {
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    album: t.album,
+    duration: t.duration,
+    genre: t.genre,
+    artworkURL: safeArt,
+    isDownloadable: t.isDownloadable,
+    source: t.source,
+    youtubeVideoId: t.youtubeVideoId,
+    externalURL: t.externalURL,
+    localFileName: t.localFileName,
+    localPath: t.localPath,
+    folderId: t.folderId,
+    addedAt: t.addedAt,
+    isOffline: t.isOffline,
+  };
+}
 
 function sameIdList<T extends { id: string }>(a: T[], b: T[]): boolean {
   if (a.length !== b.length) return false;
@@ -949,9 +972,10 @@ function AppInner() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [raw, snapRaw, dlDir, pins, cachedSD, ses] = await Promise.all([
+      const [raw, snapRaw, startupRaw, dlDir, pins, cachedSD, ses] = await Promise.all([
         NativeStorage.getItem(STORE_KEY),
         NativeStorage.getItem(BOOT_SNAPSHOT_KEY),
+        NativeStorage.getItem(STARTUP_SNAPSHOT_KEY),
         NativeStorage.getDownloadsPath(),
         loadPinnedTracks(),
         loadCachedSpeedDial(),
@@ -968,8 +992,15 @@ function AppInner() {
           snap = JSON.parse(snapRaw);
         } catch {}
       }
+      let startupSnap: any = null;
+      if (startupRaw) {
+        try {
+          startupSnap = JSON.parse(startupRaw);
+        } catch {}
+      }
       initArtworkCacheSync(cleanDlDir, snap?.artCache);
 
+      let hydratedFromStore = false;
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
@@ -1011,6 +1042,19 @@ function AppInner() {
           }
           stateRef.current = mergedInit;
           setState(mergedInit);
+          hydratedFromStore = true;
+        } catch {}
+      }
+      if (!hydratedFromStore && startupSnap && typeof startupSnap === 'object') {
+        try {
+          const snapState: PersistedState = {
+            ...DEFAULT_STATE,
+            offlineTracks: Array.isArray(startupSnap.offlineTracks) ? startupSnap.offlineTracks : [],
+            recentlyPlayed: Array.isArray(startupSnap.recentlyPlayed) ? startupSnap.recentlyPlayed : [],
+            favorites: Array.isArray(startupSnap.favorites) ? startupSnap.favorites : [],
+          };
+          stateRef.current = snapState;
+          setState(snapState);
         } catch {}
       }
 
@@ -1019,7 +1063,14 @@ function AppInner() {
         setPinnedTracks(initPins);
         pinnedTracksRef.current = initPins;
       }
-      const initSD = cachedSD.length > 0 ? cachedSD : Array.isArray(snap?.speedDial) ? snap.speedDial : [];
+      const initSD =
+        cachedSD.length > 0
+          ? cachedSD
+          : Array.isArray(startupSnap?.speedDial) && startupSnap.speedDial.length > 0
+          ? startupSnap.speedDial
+          : Array.isArray(snap?.speedDial)
+          ? snap.speedDial
+          : [];
       if (initSD.length > 0) setSpeedDialTracks(initSD);
 
       if (Array.isArray(snap?.trendingTracks) && snap.trendingTracks.length > 0) {
@@ -1055,23 +1106,28 @@ function AppInner() {
           if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
           setOtaInfo(info);
 
-          // Silent background OTA check
-          NativeOTA.checkForUpdate(
-            `https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`,
-          )
-            .then((upd) => {
-              if (!cancelled && upd?.available) setOtaUpdate(upd);
-            })
-            .catch(() => {});
+          setTimeout(() => {
+            if (cancelled) return;
+            // Silent background OTA check
+            NativeOTA.checkForUpdate(
+              `https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`,
+            )
+              .then((upd) => {
+                if (!cancelled && upd?.available) setOtaUpdate(upd);
+              })
+              .catch(() => {});
 
-          // Silent background Cloud sync
-          if (ses) {
-            try {
-              const fresh = (await refreshSession(ses)) || ses;
-              if (!cancelled && fresh !== ses) setCloudSession(fresh);
-              await reconcileAndSyncCloud(fresh, true);
-            } catch {}
-          }
+            // Silent background Cloud sync
+            if (ses) {
+              (async () => {
+                try {
+                  const fresh = (await refreshSession(ses)) || ses;
+                  if (!cancelled && fresh !== ses) setCloudSession(fresh);
+                  await reconcileAndSyncCloud(fresh, true);
+                } catch {}
+              })();
+            }
+          }, 1500);
         })();
       });
     })();
@@ -1179,10 +1235,20 @@ function AppInner() {
 
   useEffect(() => {
     if (!hydrated) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
-      loadHome();
+      if (trendingTracksRef.current.length > 0) {
+        timer = setTimeout(() => {
+          loadHome();
+        }, 1200);
+      } else {
+        loadHome();
+      }
     });
-    return () => task.cancel();
+    return () => {
+      task.cancel();
+      if (timer) clearTimeout(timer);
+    };
   }, [hydrated, loadHome]);
 
   // Native Audio & Download event subscriptions
@@ -1833,12 +1899,21 @@ function AppInner() {
     }
   };
 
-  // Also enrich already-imported/downloaded local tracks missing original artwork or real artist
+  // Also enrich already-imported/downloaded local tracks missing original artwork or real artist (deferred after boot)
   useEffect(() => {
     if (!hydrated) return;
-    if (stateRef.current.offlineTracks.length > 0) {
-      enrichLocalBatch(stateRef.current.offlineTracks);
-    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const task = InteractionManager.runAfterInteractions(() => {
+      timer = setTimeout(() => {
+        if (stateRef.current.offlineTracks.length > 0) {
+          enrichLocalBatch(stateRef.current.offlineTracks);
+        }
+      }, 1600);
+    });
+    return () => {
+      task.cancel();
+      if (timer) clearTimeout(timer);
+    };
   }, [hydrated, enrichLocalBatch]);
 
   const handleCheckOTA = async () => {
@@ -2364,28 +2439,44 @@ function AppInner() {
   // Silent background refresh strictly after interactions settle
   useEffect(() => {
     if (!hydrated) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
-      refreshSpeedDial(true);
+      timer = setTimeout(() => {
+        refreshSpeedDial(true);
+      }, 1200);
     });
-    return () => task.cancel();
+    return () => {
+      task.cancel();
+      if (timer) clearTimeout(timer);
+    };
   }, [hydrated, trendingTracks.length, state.recentlyPlayed.length, state.favorites.length, state.offlineTracks.length, refreshSpeedDial]);
 
-  // Debounced background boot snapshot persistence (~900ms)
+  // Debounced background boot & startup snapshot persistence (~1200ms)
   useEffect(() => {
     if (!hydrated) return;
     const t = setTimeout(() => {
-      const snap = {
-        speedDial: speedDialTracks.slice(0, 18),
-        pins: pinnedTracks,
-        trendingTracks: trendingTracks.slice(0, 12),
-        trendingPlaylists: trendingPlaylists.slice(0, 8),
-        focusTracks: focusTracks.slice(0, 10),
-        artCache: exportArtworkCacheSnapshot(),
-      };
-      NativeStorage.setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snap)).catch(() => {});
-    }, 900);
+      try {
+        const snap = {
+          speedDial: speedDialTracks.slice(0, 27).map(compactTrackForSnapshot),
+          pins: pinnedTracks.map(compactTrackForSnapshot),
+          trendingTracks: trendingTracks.slice(0, 12).map(compactTrackForSnapshot),
+          trendingPlaylists: trendingPlaylists.slice(0, 8),
+          focusTracks: focusTracks.slice(0, 10).map(compactTrackForSnapshot),
+          artCache: exportArtworkCacheSnapshot(),
+        };
+        NativeStorage.setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snap)).catch(() => {});
+
+        const startupSnap = {
+          speedDial: speedDialTracks.slice(0, 27).map(compactTrackForSnapshot),
+          recentlyPlayed: state.recentlyPlayed.slice(0, 30).map(compactTrackForSnapshot),
+          favorites: state.favorites.slice(0, 60).map(compactTrackForSnapshot),
+          offlineTracks: state.offlineTracks.slice(0, 120).map(compactTrackForSnapshot),
+        };
+        NativeStorage.setItem(STARTUP_SNAPSHOT_KEY, JSON.stringify(startupSnap)).catch(() => {});
+      } catch {}
+    }, 1200);
     return () => clearTimeout(t);
-  }, [hydrated, speedDialTracks, pinnedTracks, trendingTracks, trendingPlaylists, focusTracks]);
+  }, [hydrated, speedDialTracks, pinnedTracks, trendingTracks, trendingPlaylists, focusTracks, state.recentlyPlayed, state.favorites, state.offlineTracks]);
 
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const handlePullToRefresh = useCallback(async () => {

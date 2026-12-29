@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, StyleSheet, Text, View } from 'react-native';
 import { isCleanArtworkURL } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
 import {
@@ -60,7 +60,11 @@ export const Artwork: React.FC<Props> = React.memo(({
       ]}>
       {valid ? (
         <Image
-          source={{ uri: activeUri }}
+          source={
+            Platform.OS === 'ios' && !isLocalFile
+              ? { uri: activeUri, cache: 'force-cache' as const }
+              : { uri: activeUri }
+          }
           style={{ width: w, height: h }}
           resizeMode="cover"
           fadeDuration={isLocalFile ? 0 : 120}
