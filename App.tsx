@@ -105,9 +105,11 @@ import {
 } from './src/services/ytmSpeedDial';
 import {
   clearCachedYouTubeMusicPersonalTracks,
+  clearPersistedYouTubeMusicCookies,
   fetchYouTubeMusicPersonalTracks,
   getYouTubeMusicAuthState,
   loadCachedYouTubeMusicPersonalTracks,
+  savePersistedYouTubeMusicCookies,
 } from './src/services/ytmHistory';
 import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, getColorName, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
@@ -1572,16 +1574,17 @@ function AppInner() {
       if (!rawUrl || typeof rawUrl !== 'string') return;
       // Wait briefly for IDIncomingMediaModule's security-scoped copy first when iOS also invokes Linking
       if (/^file:\/\//i.test(rawUrl)) {
+        let decodedPath = rawUrl;
+        try { decodedPath = decodeURIComponent(rawUrl); } catch {}
+        const cleanPath = decodedPath.replace(/^file:\/\//i, '');
+        const fileName = cleanPath.split('/').pop() || 'imported.m4a';
+        showToast(`Open With: ${fileName}`);
         setTimeout(async () => {
-          await consumeIncomingItems(undefined, true);
-          let decodedPath = rawUrl;
-          try { decodedPath = decodeURIComponent(rawUrl); } catch {}
-          const cleanPath = decodedPath.replace(/^file:\/\//i, '');
-          const fileName = cleanPath.split('/').pop() || 'imported.m4a';
+          await consumeIncomingItems(undefined, false);
           const isVideo = /\.(mp4|mov|m4v|mkv|webm)$/i.test(fileName);
           await consumeIncomingItems(
             [{ fileName, path: cleanPath, uri: rawUrl, title: fileName.replace(/\.[^.]+$/, ''), isVideo }],
-            true,
+            false,
           );
         }, 350);
         return;
@@ -1595,14 +1598,40 @@ function AppInner() {
         await completeGoogleCodeLogin(code);
       }
     },
-    [completeGoogleCodeLogin, consumeIncomingItems],
+    [completeGoogleCodeLogin, consumeIncomingItems, showToast],
   );
 
   useEffect(() => {
     if (!hydrated) return;
     const retryTimers: Array<ReturnType<typeof setTimeout>> = [];
+    const scanInboxFallback = async () => {
+      if (!NativeFileSystem?.listDir) return;
+      try {
+        const dlDir = (downloadsDirRef.current || (await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
+        if (!dlDir) return;
+        const inboxDir = dlDir.replace(/\/Downloads$/i, '/Inbox');
+        if (inboxDir === dlDir) return;
+        const entries = await NativeFileSystem.listDir(inboxDir);
+        const files = Array.isArray(entries) ? entries : Array.isArray(entries?.items) ? entries.items : [];
+        const audioFiles = files.filter((f: any) => {
+          const name = String(f?.name || f?.fileName || f || '');
+          return /\.(mp3|m4a|aac|wav|flac|mp4|mov|m4v)$/i.test(name);
+        });
+        if (audioFiles.length > 0) {
+          await consumeIncomingItems(
+            audioFiles.map((f: any) => {
+              const name = String(f?.name || f?.fileName || f);
+              const fullPath = String(f?.path || `${inboxDir}/${name}`);
+              return { fileName: name, path: fullPath, uri: `file://${fullPath}`, title: name.replace(/\.[^.]+$/, '') };
+            }),
+            false,
+          );
+        }
+      } catch {}
+    };
     const drainAll = async () => {
       await consumeIncomingItems();
+      await scanInboxFallback();
       try {
         if (NativeIncomingMedia?.getPendingDeepLinks) {
           const links: string[] = (await NativeIncomingMedia.getPendingDeepLinks()) || [];
@@ -5520,9 +5549,11 @@ function AppInner() {
                         if (ytmConnected && !ytmAuthExpired) {
                           await NativeYouTubeAuth.signOutYouTubeMusic();
                           clearCachedYouTubeMusicPersonalTracks();
+                          await clearPersistedYouTubeMusicCookies();
                           setYtmConnected(false);
                           setYtmAuthExpired(false);
                           setYtmSyncCount(0);
+                          setYtmDiagReason('');
                           setYtmPersonalTracks([]);
                           showToast(isRTL ? 'تم تسجيل الخروج من YouTube Music' : 'Signed out of YouTube Music');
                         } else {
@@ -5534,6 +5565,7 @@ function AppInner() {
                           );
                           setYtmConnected(ok);
                           if (ok) {
+                            await savePersistedYouTubeMusicCookies(res);
                             setYtmAuthExpired(false);
                             showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
                             fetchYouTubeMusicPersonalTracks(27)

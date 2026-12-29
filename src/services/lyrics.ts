@@ -957,6 +957,20 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     return plainFallback;
   }
 
+  // Source #2.5: YouTube Music native InnerTube lyrics (search -> next MPLYt_ -> browse)
+  try {
+    const ytTitle = (titleFromRaw || cleanTrackTitle(track.title || '')).trim();
+    const ytArtist = (artistFromRaw || (isPlaceholderFallbackArtistEarly(track.artist || '') ? '' : (track.artist || ''))).trim();
+    const ytVid = track.youtubeVideoId || '';
+    if (ytTitle.length >= 2) {
+      const ytmText = await fetchYouTubeMusicLyrics(ytTitle, ytArtist, ytVid);
+      if (ytmText && ytmText.length > 40 && !isJunkSavedLyrics(ytmText)) {
+        await saveCacheEntry(cacheKeys, { rawSynced: '', plain: ytmText, src: 'kugou', sig });
+        return { synced: [], plain: ytmText, offsetSec: savedOffset, source: 'kugou' };
+      }
+    }
+  } catch {}
+
   // Source #3: free legal plain-lyrics fallback api.lyrics.ovh (requires credible non-placeholder artist + title!)
   const FALLBACK_PLACEHOLDER_ARTIST_RE =
     /^(?:bad|unknown|various|various\s*artists|artist|none|null|n\/a|na|test|sample|demo|track|song|audio|music|mp3|m4a|wav|untitled|no\s*artist|default|user|admin|me|imported|local|downloaded|offline|online|غير\s*معروف|مجهول|فنان|متنوع)$/i;
@@ -984,12 +998,138 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
         !/lyrics?\s+not\s+found/i.test(ovhText) &&
         !isJunkSavedLyrics(ovhText)
       ) {
+        await saveCacheEntry(cacheKeys, { rawSynced: '', plain: ovhText, src: 'lyricsovh', sig });
         return { synced: [], plain: ovhText, source: 'lyricsovh' };
       }
     }
   }
 
   return { synced: [], plain: '', source: 'none' };
+}
+
+function isPlaceholderFallbackArtistEarly(rawArtist: string): boolean {
+  const clean = normText(cleanChannelArtist(rawArtist || '') || rawArtist || '');
+  return !clean || clean.length < 2 || /^(?:unknown|various|artist|imported|local|downloaded|offline|online|غير\s*معروف|مجهول)$/i.test(clean);
+}
+
+function findNestedVideoId(obj: any): string {
+  if (!obj) return '';
+  if (Array.isArray(obj)) {
+    for (const it of obj) {
+      const hit = findNestedVideoId(it);
+      if (hit) return hit;
+    }
+    return '';
+  }
+  if (typeof obj !== 'object') return '';
+  const cand =
+    obj?.musicResponsiveListItemRenderer?.playlistItemData?.videoId ||
+    obj?.videoId ||
+    obj?.watchEndpoint?.videoId;
+  if (typeof cand === 'string' && /^[A-Za-z0-9_-]{11}$/.test(cand)) return cand;
+  for (const k of Object.keys(obj)) {
+    const hit = findNestedVideoId(obj[k]);
+    if (hit) return hit;
+  }
+  return '';
+}
+
+function findLyricsBrowseId(obj: any): string {
+  if (!obj) return '';
+  if (Array.isArray(obj)) {
+    for (const it of obj) {
+      const hit = findLyricsBrowseId(it);
+      if (hit) return hit;
+    }
+    return '';
+  }
+  if (typeof obj !== 'object') return '';
+  const bid = obj?.browseEndpoint?.browseId || obj?.browseId;
+  if (typeof bid === 'string' && bid.startsWith('MPLYt_')) return bid;
+  for (const k of Object.keys(obj)) {
+    const hit = findLyricsBrowseId(obj[k]);
+    if (hit) return hit;
+  }
+  return '';
+}
+
+function extractDescriptionLyrics(obj: any): string {
+  if (!obj) return '';
+  if (Array.isArray(obj)) {
+    for (const it of obj) {
+      const hit = extractDescriptionLyrics(it);
+      if (hit) return hit;
+    }
+    return '';
+  }
+  if (typeof obj !== 'object') return '';
+  const descRuns = obj?.musicDescriptionShelfRenderer?.description?.runs;
+  if (Array.isArray(descRuns)) {
+    const txt = descRuns.map((r: any) => String(r?.text || '')).join('').trim();
+    if (txt.length > 30) return txt;
+  }
+  for (const k of Object.keys(obj)) {
+    const hit = extractDescriptionLyrics(obj[k]);
+    if (hit) return hit;
+  }
+  return '';
+}
+
+async function fetchYouTubeMusicLyrics(title: string, artist: string, knownVideoId = ''): Promise<string> {
+  const ctx = {
+    context: {
+      client: {
+        clientName: 'WEB_REMIX',
+        clientVersion: '1.20250101.01.00',
+        hl: 'en',
+        gl: 'EG',
+      },
+    },
+  };
+  const hdrs = {
+    'Content-Type': 'application/json',
+    Origin: 'https://music.youtube.com',
+    Referer: 'https://music.youtube.com/',
+    'X-YouTube-Client-Name': '67',
+    'X-YouTube-Client-Version': '1.20250101.01.00',
+  };
+
+  let videoId = knownVideoId && /^[A-Za-z0-9_-]{11}$/.test(knownVideoId) ? knownVideoId : '';
+  if (!videoId) {
+    const query = artist ? `${title} ${artist}` : title;
+    const sRes = await fetch('https://music.youtube.com/youtubei/v1/search?prettyPrint=false', {
+      method: 'POST',
+      headers: hdrs,
+      body: JSON.stringify({
+        ...ctx,
+        query,
+        params: 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D',
+      }),
+    });
+    if (!sRes.ok) return '';
+    const sData = await sRes.json();
+    videoId = findNestedVideoId(sData);
+  }
+  if (!videoId) return '';
+
+  const nRes = await fetch('https://music.youtube.com/youtubei/v1/next?prettyPrint=false', {
+    method: 'POST',
+    headers: hdrs,
+    body: JSON.stringify({ ...ctx, videoId }),
+  });
+  if (!nRes.ok) return '';
+  const nData = await nRes.json();
+  const browseId = findLyricsBrowseId(nData);
+  if (!browseId) return '';
+
+  const bRes = await fetch('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false', {
+    method: 'POST',
+    headers: hdrs,
+    body: JSON.stringify({ ...ctx, browseId }),
+  });
+  if (!bRes.ok) return '';
+  const bData = await bRes.json();
+  return extractDescriptionLyrics(bData);
 }
 
 export interface LRCLIBSearchCandidate {
