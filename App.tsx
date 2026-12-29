@@ -5920,9 +5920,9 @@ function AppInner() {
                 {(['home', 'browse', 'library', 'search', 'settings'] as const).map((id) => {
                   const active = tab === id;
                   const iconColor = active
-                    ? (isDark ? '#FFFFFF' : '#0B6B32')
-                    : (isDark ? 'rgba(255,255,255,0.82)' : '#1C1C1E');
-                  const activeBg = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(11,107,50,0.13)';
+                    ? (isDark ? '#FFFFFF' : '#054E24')
+                    : (isDark ? 'rgba(255,255,255,0.92)' : '#0A0A0D');
+                  const activeBg = isDark ? 'rgba(255,255,255,0.18)' : 'rgba(6,95,44,0.14)';
                   const label =
                     id === 'home'
                       ? s.tabHome
@@ -5943,11 +5943,11 @@ function AppInner() {
                         styles.tabItem,
                         active && { backgroundColor: activeBg },
                       ]}>
-                      {id === 'home' && <TabHomeIcon size={23} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'browse' && <TabVideosIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'library' && <TabLibraryIcon size={23} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'search' && <TabSearchIcon size={23} color={iconColor} active={active} />}
-                      {id === 'settings' && <TabSettingsIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
+                      {id === 'home' && <TabHomeIcon size={26} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      {id === 'browse' && <TabVideosIcon size={25} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      {id === 'library' && <TabLibraryIcon size={26} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      {id === 'search' && <TabSearchIcon size={26} color={iconColor} active={active} />}
+                      {id === 'settings' && <TabSettingsIcon size={25} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
                     </TouchableOpacity>
                   );
                 })}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { View } from 'react-native';
+import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 
 interface IconProps {
   size?: number;
@@ -152,327 +153,148 @@ interface TabIconProps {
   bgColor?: string;
 }
 
-/** Crisp Settings gear tab icon: solid filled when active, clean outline when inactive */
-export const TabSettingsIcon: React.FC<TabIconProps> = ({ size = 23, color, active, bgColor = '#FFFFFF' }) => {
-  const stroke = 1.9;
-  const outer = size * 0.72;
-  const inner = size * 0.28;
-  const toothW = Math.max(3.2, size * 0.17);
-  const toothH = size * 0.96;
-  const angles = ['0deg', '45deg', '90deg', '135deg'];
-
-  if (active) {
-    return (
-      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-        {angles.map((deg) => (
-          <View
-            key={deg}
-            style={{
-              position: 'absolute',
-              width: toothW,
-              height: toothH,
-              borderRadius: toothW * 0.35,
-              backgroundColor: color,
-              transform: [{ rotate: deg }],
-            }}
-          />
-        ))}
-        <View
-          style={{
-            width: outer,
-            height: outer,
-            borderRadius: outer / 2,
-            backgroundColor: color,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}>
-          <View
-            style={{
-              width: inner,
-              height: inner,
-              borderRadius: inner / 2,
-              backgroundColor: bgColor,
-            }}
-          />
-        </View>
-      </View>
-    );
-  }
-
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-      {angles.map((deg) => (
-        <View
-          key={deg}
-          style={{
-            position: 'absolute',
-            width: toothW * 0.92,
-            height: toothH,
-            borderRadius: toothW * 0.35,
-            borderWidth: stroke * 0.82,
-            borderColor: color,
-            transform: [{ rotate: deg }],
-          }}
+/** Sleek rounded Settings gear SVG icon (SF Symbols / Lucide aesthetic) */
+export const TabSettingsIcon: React.FC<TabIconProps> = ({ size = 26, color, active, bgColor = '#FFFFFF' }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    {active ? (
+      <>
+        <Path
+          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+          fill={color}
+          stroke={color}
+          strokeWidth={0.6}
+          strokeLinejoin="round"
         />
-      ))}
-      <View
-        style={{
-          width: outer,
-          height: outer,
-          borderRadius: outer / 2,
-          backgroundColor: bgColor,
-          borderWidth: stroke,
-          borderColor: color,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}>
-        <View
-          style={{
-            width: inner,
-            height: inner,
-            borderRadius: inner / 2,
-            borderWidth: stroke,
-            borderColor: color,
-          }}
+        <Circle cx="12" cy="12" r="3.4" fill={bgColor} />
+      </>
+    ) : (
+      <>
+        <Path
+          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+          stroke={color}
+          strokeWidth={2.05}
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
-      </View>
-    </View>
-  );
-};
+        <Circle cx="12" cy="12" r="3" stroke={color} strokeWidth={2.05} />
+      </>
+    )}
+  </Svg>
+);
 
-/** Instagram-style Home icon: solid filled when active, clean outline when inactive */
-export const TabHomeIcon: React.FC<TabIconProps> = ({ size = 22, color, active, bgColor = '#000000' }) => {
-  const stroke = 1.9;
-  const roofW = size * 0.92;
-  const roofH = size * 0.40;
-  const bodyW = size * 0.72;
-  const bodyH = size * 0.48;
-
-  if (active) {
-    return (
-      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-        <View
-          style={{
-            width: 0,
-            height: 0,
-            borderLeftWidth: roofW * 0.5,
-            borderRightWidth: roofW * 0.5,
-            borderBottomWidth: roofH,
-            borderLeftColor: 'transparent',
-            borderRightColor: 'transparent',
-            borderBottomColor: color,
-            marginBottom: -1,
-          }}
+/** Sleek rounded Home SVG icon (SF Symbols / Apple Music aesthetic) */
+export const TabHomeIcon: React.FC<TabIconProps> = ({ size = 26, color, active, bgColor = '#FFFFFF' }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    {active ? (
+      <>
+        <Path
+          d="M11.3 2.5a1.1 1.1 0 0 1 1.4 0l8.2 6.8a1.4 1.4 0 0 1 .5 1.1V19a2.5 2.5 0 0 1-2.5 2.5H5.1A2.5 2.5 0 0 1 2.6 19v-8.6a1.4 1.4 0 0 1 .5-1.1l8.2-6.8Z"
+          fill={color}
         />
-        <View
-          style={{
-            width: bodyW,
-            height: bodyH,
-            backgroundColor: color,
-            borderBottomLeftRadius: 3.5,
-            borderBottomRightRadius: 3.5,
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-          }}>
-          <View
-            style={{
-              width: size * 0.24,
-              height: size * 0.25,
-              backgroundColor: bgColor,
-              borderTopLeftRadius: 2.5,
-              borderTopRightRadius: 2.5,
-            }}
-          />
-        </View>
-      </View>
-    );
-  }
-
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-      <View style={{ width: roofW, height: roofH, alignItems: 'center', justifyContent: 'flex-end' }}>
-        <View
-          style={{
-            position: 'absolute',
-            left: size * 0.04,
-            top: roofH * 0.42,
-            width: roofW * 0.54,
-            height: stroke,
-            borderRadius: stroke / 2,
-            backgroundColor: color,
-            transform: [{ rotate: '-35deg' }],
-          }}
+        <Path
+          d="M9.6 21.5v-5.3a2.4 2.4 0 0 1 4.8 0v5.3"
+          fill={bgColor}
         />
-        <View
-          style={{
-            position: 'absolute',
-            right: size * 0.04,
-            top: roofH * 0.42,
-            width: roofW * 0.54,
-            height: stroke,
-            borderRadius: stroke / 2,
-            backgroundColor: color,
-            transform: [{ rotate: '35deg' }],
-          }}
-        />
-      </View>
-      <View
-        style={{
-          width: bodyW,
-          height: bodyH,
-          borderLeftWidth: stroke,
-          borderRightWidth: stroke,
-          borderBottomWidth: stroke,
-          borderColor: color,
-          borderBottomLeftRadius: 3.5,
-          borderBottomRightRadius: 3.5,
-          alignItems: 'center',
-          justifyContent: 'flex-end',
-        }}>
-        <View
-          style={{
-            width: size * 0.22,
-            height: size * 0.22,
-            borderTopWidth: stroke * 0.85,
-            borderLeftWidth: stroke * 0.85,
-            borderRightWidth: stroke * 0.85,
-            borderColor: color,
-            borderTopLeftRadius: 2,
-            borderTopRightRadius: 2,
-          }}
-        />
-      </View>
-    </View>
-  );
-};
-
-/** Instagram-style Explore 2x2 grid icon: solid filled when active, clean outline when inactive */
-export const TabExploreIcon: React.FC<TabIconProps> = ({ size = 22, color, active }) => {
-  const box = size * 0.38;
-  const gap = Math.max(2.5, size * 0.12);
-  const cellStyle = active
-    ? { width: box, height: box, borderRadius: 2.8, backgroundColor: color }
-    : { width: box, height: box, borderRadius: 2.8, borderWidth: 1.85, borderColor: color };
-
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', gap }}>
-      <View style={{ flexDirection: 'row', gap }}>
-        <View style={cellStyle} />
-        <View style={cellStyle} />
-      </View>
-      <View style={{ flexDirection: 'row', gap }}>
-        <View style={cellStyle} />
-        <View style={cellStyle} />
-      </View>
-    </View>
-  );
-};
-
-/** Crisp Play-Square / Video icon for the Videos tab in the Liquid Glass tab bar */
-export const TabVideosIcon: React.FC<TabIconProps> = ({ size = 23, color, active, bgColor = '#000000' }) => {
-  const outer = Math.round(size * 0.92);
-  const radius = Math.round(size * 0.24);
-  const triSize = Math.round(size * 0.26);
-  const cutoutColor = active ? (color.toLowerCase() === '#ffffff' ? bgColor : '#FFFFFF') : color;
-  return (
-    <View
-      style={{
-        width: outer,
-        height: outer * 0.86,
-        borderRadius: radius,
-        backgroundColor: active ? color : 'transparent',
-        borderWidth: active ? 0 : 1.9,
-        borderColor: color,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}>
-      <View
-        style={{
-          width: 0,
-          height: 0,
-          marginLeft: Math.round(size * 0.08),
-          borderTopWidth: triSize * 0.78,
-          borderBottomWidth: triSize * 0.78,
-          borderLeftWidth: triSize * 1.25,
-          borderTopColor: 'transparent',
-          borderBottomColor: 'transparent',
-          borderLeftColor: cutoutColor,
-        }}
+      </>
+    ) : (
+      <Path
+        d="M3.2 10.6 11.3 3.7a1.1 1.1 0 0 1 1.4 0l8.1 6.9a1.1 1.1 0 0 1 .4.85V19a2.2 2.2 0 0 1-2.2 2.2H15v-5.4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v5.4H5a2.2 2.2 0 0 1-2.2-2.2v-7.55a1.1 1.1 0 0 1 .4-.85Z"
+        stroke={color}
+        strokeWidth={2.1}
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
-    </View>
-  );
-};
+    )}
+  </Svg>
+);
 
-/** Stacked Library icon: solid filled when active, clean outline when inactive */
-export const TabLibraryIcon: React.FC<TabIconProps> = ({ size = 22, color, active, bgColor = '#000000' }) => {
-  const stroke = 1.85;
-  const cardW = size * 0.84;
-  const cardH = size * 0.56;
+/** Compass / Explore SVG icon */
+export const TabExploreIcon: React.FC<TabIconProps> = ({ size = 25, color, active }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx="12" cy="12" r="9" stroke={color} strokeWidth={active ? 2.4 : 2.05} />
+    <Path
+      d="m15.6 8.4-2.1 5.1-5.1 2.1 2.1-5.1 5.1-2.1Z"
+      fill={active ? color : 'none'}
+      stroke={color}
+      strokeWidth={1.85}
+      strokeLinejoin="round"
+    />
+  </Svg>
+);
 
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', gap: 2 }}>
-      <View style={{ width: size * 0.52, height: stroke, borderRadius: 1, backgroundColor: color }} />
-      <View style={{ width: size * 0.68, height: stroke, borderRadius: 1, backgroundColor: color }} />
-      <View
-        style={[
-          {
-            width: cardW,
-            height: cardH,
-            borderRadius: 3.5,
-            alignItems: 'center',
-            justifyContent: 'center',
-          },
-          active
-            ? { backgroundColor: color }
-            : { borderWidth: stroke, borderColor: color },
-        ]}>
-        <View
-          style={{
-            width: size * 0.28,
-            height: 2,
-            borderRadius: 1,
-            backgroundColor: active ? bgColor : color,
-          }}
+/** Sleek rounded Videos / Play-Square SVG icon (crisp rounded play cutout when active) */
+export const TabVideosIcon: React.FC<TabIconProps> = ({ size = 26, color, active, bgColor = '#FFFFFF' }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    {active ? (
+      <>
+        <Rect x="2.5" y="3.5" width="19" height="17" rx="5.2" fill={color} />
+        <Path
+          d="M10.1 8.85a.9.9 0 0 1 1.36-.77l5.2 3.15a.9.9 0 0 1 0 1.54l-5.2 3.15a.9.9 0 0 1-1.36-.77V8.85Z"
+          fill={bgColor}
         />
-      </View>
-    </View>
-  );
-};
+      </>
+    ) : (
+      <>
+        <Rect
+          x="2.8"
+          y="3.8"
+          width="18.4"
+          height="16.4"
+          rx="4.8"
+          stroke={color}
+          strokeWidth={2.1}
+        />
+        <Path
+          d="M10.2 9.05a.7.7 0 0 1 1.06-.6l4.65 2.95a.7.7 0 0 1 0 1.2l-4.65 2.95a.7.7 0 0 1-1.06-.6V9.05Z"
+          fill={color}
+        />
+      </>
+    )}
+  </Svg>
+);
 
-/** Instagram-style Search magnifying glass: bold/filled ring when active, clean outline when inactive */
-export const TabSearchIcon: React.FC<TabIconProps> = ({ size = 22, color, active }) => {
-  const lens = size * 0.66;
-  const stroke = active ? 2.6 : 1.9;
-  const handleW = active ? 2.7 : 2.0;
-  const handleH = size * 0.34;
+/** Sleek rounded Music Library / Stack SVG icon (Apple Music / iOS aesthetic) */
+export const TabLibraryIcon: React.FC<TabIconProps> = ({ size = 26, color, active, bgColor = '#FFFFFF' }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    {active ? (
+      <>
+        <Path d="M7.2 3.2h9.6a1.1 1.1 0 0 1 0 2.2H7.2a1.1 1.1 0 0 1 0-2.2Z" fill={color} />
+        <Path d="M5.1 6.7h13.8a1.1 1.1 0 0 1 0 2.2H5.1a1.1 1.1 0 0 1 0-2.2Z" fill={color} />
+        <Rect x="2.5" y="10.2" width="19" height="11" rx="3.4" fill={color} />
+        <Circle cx="12" cy="15.7" r="2.2" fill={bgColor} />
+      </>
+    ) : (
+      <>
+        <Line x1="7.5" y1="4.2" x2="16.5" y2="4.2" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+        <Line x1="5.2" y1="7.7" x2="18.8" y2="7.7" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+        <Rect x="3" y="11" width="18" height="9.8" rx="3" stroke={color} strokeWidth={2.1} />
+        <Circle cx="12" cy="15.9" r="1.9" stroke={color} strokeWidth={1.9} />
+      </>
+    )}
+  </Svg>
+);
 
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-      <View
-        style={{
-          width: lens,
-          height: lens,
-          borderRadius: lens / 2,
-          borderWidth: stroke,
-          borderColor: color,
-          transform: [{ translateX: -size * 0.08 }, { translateY: -size * 0.08 }],
-        }}
-      />
-      <View
-        style={{
-          position: 'absolute',
-          right: size * 0.14,
-          bottom: size * 0.11,
-          width: handleW,
-          height: handleH,
-          borderRadius: handleW / 2,
-          backgroundColor: color,
-          transform: [{ rotate: '-45deg' }],
-        }}
-      />
-    </View>
-  );
-};
+/** Sleek rounded Search magnifying glass SVG icon */
+export const TabSearchIcon: React.FC<TabIconProps> = ({ size = 26, color, active }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle
+      cx="11"
+      cy="11"
+      r="7.1"
+      stroke={color}
+      strokeWidth={active ? 2.75 : 2.2}
+    />
+    <Line
+      x1="16.3"
+      y1="16.3"
+      x2="20.6"
+      y2="20.6"
+      stroke={color}
+      strokeWidth={active ? 2.85 : 2.3}
+      strokeLinecap="round"
+    />
+  </Svg>
+);
 
 /** Clean outline Notification Bell icon for header */
 export const NotificationBellIcon: React.FC<IconProps> = ({ size = 22, color = '#FFFFFF' }) => {
