@@ -1588,7 +1588,7 @@ function AppInner() {
       const ses = cloudSessionRef.current;
       if (!ses) return;
       if (Date.now() - lastCloudPullRef.current < 20000) return;
-      reconcileAndSyncCloud(ses, false);
+      reconcileAndSyncCloud(ses, true);
     });
     return () => sub.remove();
   }, [reconcileAndSyncCloud]);
@@ -5284,96 +5284,37 @@ function AppInner() {
                         )}
                       </View>
                       <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8, width: '100%' }}>
-                          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2 }}>
-                            {cloudSession.displayName}
-                          </Text>
-                          <View
-                            style={{
-                              paddingHorizontal: 7,
-                              paddingVertical: 2.5,
-                              borderRadius: 999,
-                              backgroundColor: isDark ? 'rgba(52,199,89,0.20)' : 'rgba(22,163,74,0.13)',
-                              flexDirection: isRTL ? 'row-reverse' : 'row',
-                              alignItems: 'center',
-                              gap: 4,
-                              flexShrink: 0,
-                            }}>
-                            <View style={{ width: 5.5, height: 5.5, borderRadius: 3, backgroundColor: '#22C55E' }} />
-                            <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 10.5, fontWeight: '700' }}>
-                              {isRTL ? 'متصل' : 'Synced'}
-                            </Text>
-                          </View>
-                        </View>
+                        <Text numberOfLines={1} style={{ color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2 }}>
+                          {cloudSession.displayName}
+                        </Text>
                         <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
                           {cloudSession.email}
                         </Text>
                       </View>
                     </View>
 
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10 }}>
-                      <TouchableOpacity
-                        disabled={cloudBusy}
-                        activeOpacity={0.82}
-                        onPress={async () => {
-                          setCloudBusy(true);
-                          setCloudMsg(null);
-                          const res = await reconcileAndSyncCloud(cloudSession, true);
-                          setCloudBusy(false);
-                          if (res) {
-                            setCloudSession(res.session);
-                            setCloudMsg(
-                              res.queuedCount > 0
-                                ? isRTL
-                                  ? `تمت المزامنة — جاري تنزيل ${res.queuedCount} أغنية محلياً تلقائياً ✓`
-                                  : `Synced — auto-downloading ${res.queuedCount} track(s) locally ✓`
-                                : isRTL
-                                ? 'تمت المزامنة السحابية بنجاح ✓'
-                                : 'Synced with cloud ✓',
-                            );
-                          } else {
-                            setCloudMsg(isRTL ? 'فشلت المزامنة — أعد المحاولة.' : 'Sync failed — retry.');
-                          }
-                        }}
-                        style={{
-                          flex: 1,
-                          paddingVertical: 11,
-                          borderRadius: 14,
-                          borderCurve: 'continuous',
-                          backgroundColor: theme.accent,
-                          flexDirection: isRTL ? 'row-reverse' : 'row',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 7,
-                        }}>
-                        {cloudBusy ? (
-                          <ActivityIndicator size="small" color={colors.accentContrast} />
-                        ) : (
-                          <RefreshIcon size={15} color={colors.accentContrast} />
-                        )}
-                        <Text style={{ color: colors.accentContrast, fontWeight: '700', fontSize: 14 }}>
-                          {cloudBusy ? (isRTL ? 'جاري المزامنة...' : 'Syncing...') : (isRTL ? 'مزامنة الآن' : 'Sync Now')}
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        activeOpacity={0.78}
-                        onPress={async () => {
-                          await saveCloudSession(null);
-                          setCloudSession(null);
-                          setCloudMsg(null);
-                        }}
-                        style={{
-                          paddingVertical: 11,
-                          paddingHorizontal: 18,
-                          borderRadius: 14,
-                          borderCurve: 'continuous',
-                          backgroundColor: isDark ? 'rgba(255,69,58,0.14)' : 'rgba(239,68,68,0.10)',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}>
-                        <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 14 }}>{isRTL ? 'خروج' : 'Sign Out'}</Text>
-                      </TouchableOpacity>
-                    </View>
+                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)' }} />
+
+                    <TouchableOpacity
+                      activeOpacity={0.78}
+                      onPress={async () => {
+                        await saveCloudSession(null);
+                        setCloudSession(null);
+                        setCloudMsg(null);
+                      }}
+                      style={{
+                        width: '100%',
+                        paddingVertical: 10.5,
+                        borderRadius: 14,
+                        borderCurve: 'continuous',
+                        backgroundColor: isDark ? 'rgba(255,69,58,0.14)' : 'rgba(239,68,68,0.09)',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}>
+                      <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 14.5 }}>
+                        {isRTL ? 'تسجيل الخروج' : 'Sign Out'}
+                      </Text>
+                    </TouchableOpacity>
                   </>
                 ) : (
                   <>
