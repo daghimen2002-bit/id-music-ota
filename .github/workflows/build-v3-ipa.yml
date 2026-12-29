@@ -1,4 +1,4 @@
-name: Build ID Music v3.0.0-beta Native IPA (macOS Intel + Simulator Verified)
+name: Build ID Music v3.0.0-beta Native IPA (macOS + Simulator Verified)
 
 on:
   push:
@@ -6,25 +6,33 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS Intel runner label"
+        description: "macOS runner label"
         required: false
-        default: "macos-15-intel"
+        default: "macos-15"
         type: choice
         options:
+          - macos-15
+          - macos-14
+          - macos-latest
           - macos-15-intel
           - macos-26-intel
+
+concurrency:
+  group: v3-ipa-build
+  cancel-in-progress: true
 
 permissions:
   contents: write
 
 jobs:
   build-v3-beta-ipa:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
 
     steps:
-      - name: Print Runner Environment (macOS Intel)
+      - name: Print Runner Environment
         run: |
+          echo "Runner label: ${{ inputs.runner || 'macos-15' }}"
           echo "Runner: ${{ runner.os }} / ${{ runner.arch }}"
           uname -a
           sw_vers
@@ -284,18 +292,20 @@ jobs:
           unzip -t "$GITHUB_WORKSPACE/IDMusic-v3.0.0-beta.ipa" | tail -n 5
           ls -lh "$GITHUB_WORKSPACE/IDMusic-v3.0.0-beta.ipa"
 
-      - name: Build Release Simulator binary (iphonesimulator x86_64)
+      - name: Build Release Simulator binary (iphonesimulator, host arch)
         working-directory: ios
         env:
           SKIP_BUNDLING: "1"
           RCT_NEW_ARCH_ENABLED: "0"
         run: |
+          SIM_ARCH=$(uname -m)
+          echo "Building iphonesimulator for host arch: $SIM_ARCH"
           xcodebuild build \
             -workspace IDMusic.xcworkspace \
             -scheme IDMusic \
             -configuration Release \
             -sdk iphonesimulator \
-            ARCHS=x86_64 \
+            ARCHS="$SIM_ARCH" \
             ONLY_ACTIVE_ARCH=NO \
             -derivedDataPath "$RUNNER_TEMP/dd-sim" \
             CODE_SIGNING_ALLOWED=NO \
@@ -421,7 +431,7 @@ jobs:
           name: "ID Music v3.0.0-beta (Build 1) — Future-Proof Native Foundation"
           body: |
             **ID Music Beta `v3.0.0` (Build `1`)** — Bundle ID: `com.idaghamin.music.beta`
-            Built & Simulator anti-crash verified via GitHub Actions on `${{ inputs.runner || 'macos-15-intel' }}`.
+            Built & Simulator anti-crash verified via GitHub Actions on `${{ inputs.runner || 'macos-15' }}`.
 
             ### Highlights
             - **Zero Interference with Production `v2.5.6`:** Distinct Bundle ID (`com.idaghamin.music.beta`), Display Name (`ID Music Beta`), and isolated `v3` OTA channel guard.
