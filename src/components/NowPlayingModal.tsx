@@ -5,7 +5,10 @@ import {
   Animated,
   Dimensions,
   Image,
+  InputAccessoryView,
+  Keyboard,
   Modal,
+  Platform,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -157,6 +160,31 @@ export const NowPlayingModal: React.FC<Props> = ({
   useEffect(() => {
     setShowSyncBar(false);
   }, [track?.id, panel]);
+
+  const LYRICS_EDITOR_ACCESSORY_ID = 'idmusic_lyrics_editor_accessory';
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const sSub = Keyboard.addListener(showEvt, (e) => {
+      setKeyboardHeight(Math.max(0, e?.endCoordinates?.height || 0));
+    });
+    const hSub = Keyboard.addListener(hideEvt, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      sSub.remove();
+      hSub.remove();
+    };
+  }, []);
+
+  const saveDraftAndClose = () => {
+    Keyboard.dismiss();
+    onSaveLyrics(draft);
+    setShowLrcSearch(false);
+    setEditingLyrics(false);
+  };
 
   const toggleToolsBar = (force?: boolean) => {
     const next = typeof force === 'boolean' ? force : !showToolsBar;
@@ -767,8 +795,26 @@ export const NowPlayingModal: React.FC<Props> = ({
                         <Text style={styles.pillTxt}>{isRTL ? 'مشاركة' : 'Share'}</Text>
                       </TouchableOpacity>
                     )}
+                    {editingLyrics ? (
+                      <TouchableOpacity
+                        onPress={saveDraftAndClose}
+                        style={[
+                          styles.pillBtn,
+                          {
+                            backgroundColor: accent,
+                            borderWidth: 0.8,
+                            borderColor: accent,
+                            paddingHorizontal: 14,
+                          },
+                        ]}>
+                        <Text style={[styles.pillTxt, { color: getContrastTextColor(accent), fontWeight: '800' }]}>
+                          {s.save}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
                     <TouchableOpacity
                       onPress={() => {
+                        Keyboard.dismiss();
                         if (editingLyrics) {
                           setEditingLyrics(false);
                           setShowLrcSearch(false);
@@ -837,7 +883,7 @@ export const NowPlayingModal: React.FC<Props> = ({
               </View>
 
               {editingLyrics ? (
-                <View style={{ flex: 1, gap: 10 }}>
+                <View style={{ flex: 1, gap: 10, paddingBottom: keyboardHeight > 0 ? Math.max(0, keyboardHeight - 16) : 0 }}>
                   <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
                     <Text style={{ flex: 1, minWidth: 120, color: '#FFFFFFAA', fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }}>
                       {isRTL
@@ -914,6 +960,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                       <ScrollView
                         style={{ maxHeight: 230 }}
                         keyboardShouldPersistTaps="handled"
+                        keyboardDismissMode="interactive"
                         showsVerticalScrollIndicator={false}
                         contentContainerStyle={{ gap: 6, paddingTop: 6 }}>
                         {lrcResults.map((cand) => (
@@ -922,6 +969,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                             onPress={() => {
                               const chosen = cand.syncedLyrics || cand.plainLyrics;
                               if (chosen) {
+                                Keyboard.dismiss();
                                 onSaveLyrics(chosen);
                                 setShowLrcSearch(false);
                                 setEditingLyrics(false);
@@ -965,21 +1013,64 @@ export const NowPlayingModal: React.FC<Props> = ({
 
                   <TextInput
                     multiline
+                    scrollEnabled
+                    textAlignVertical="top"
                     value={draft}
                     onChangeText={setDraft}
-                    style={[styles.lyricsInput, { textAlign: isRTL ? 'right' : 'left' }]}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? LYRICS_EDITOR_ACCESSORY_ID : undefined}
+                    style={[styles.lyricsInput, { flex: 1, textAlign: isRTL ? 'right' : 'left' }]}
                     placeholderTextColor="#888"
                     placeholder={isRTL ? 'اكتب أو الصق كلمات الأغنية هنا...' : 'Paste lyrics here...'}
                   />
-                  <TouchableOpacity
-                    onPress={() => {
-                      onSaveLyrics(draft);
-                      setShowLrcSearch(false);
-                      setEditingLyrics(false);
-                    }}
-                    style={[styles.saveBtn, { backgroundColor: accent }]}>
-                    <Text style={[styles.saveTxt, { color: getContrastTextColor(accent) }]}>{s.save}</Text>
-                  </TouchableOpacity>
+                  {keyboardHeight === 0 ? (
+                    <TouchableOpacity
+                      onPress={saveDraftAndClose}
+                      style={[styles.saveBtn, { backgroundColor: accent }]}>
+                      <Text style={[styles.saveTxt, { color: getContrastTextColor(accent) }]}>{s.save}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {Platform.OS === 'ios' && (
+                    <InputAccessoryView nativeID={LYRICS_EDITOR_ACCESSORY_ID}>
+                      <View
+                        style={{
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          backgroundColor: '#1C1C22',
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: 'rgba(255,255,255,0.20)',
+                        }}>
+                        <TouchableOpacity
+                          onPress={() => Keyboard.dismiss()}
+                          hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
+                          style={{
+                            paddingHorizontal: 14,
+                            paddingVertical: 6,
+                            borderRadius: 16,
+                            backgroundColor: 'rgba(255,255,255,0.14)',
+                          }}>
+                          <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '700' }}>
+                            {isRTL ? 'إخفاء الكيبورد' : 'Done'}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={saveDraftAndClose}
+                          hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
+                          style={{
+                            paddingHorizontal: 16,
+                            paddingVertical: 6,
+                            borderRadius: 16,
+                            backgroundColor: accent,
+                          }}>
+                          <Text style={{ color: getContrastTextColor(accent), fontSize: 13.5, fontWeight: '800' }}>
+                            {s.save}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </InputAccessoryView>
+                  )}
                 </View>
               ) : loadingLyrics && syncedLines.length === 0 && !plainLyrics ? (
                 <View style={styles.centerEmpty}>
@@ -1279,7 +1370,9 @@ export const NowPlayingModal: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Scrubber (supports both instant single-tap and smooth finger drag!) */}
+          {/* Scrubber (hidden while typing in lyrics editor so TextInput sits cleanly above keyboard) */}
+          {!(editingLyrics && keyboardHeight > 0) && (
+          <>
           <View style={styles.scrubWrap}>
             <View
               hitSlop={{ top: 8, bottom: 8, left: 0, right: 0 }}
@@ -1347,6 +1440,8 @@ export const NowPlayingModal: React.FC<Props> = ({
               </Text>
             </TouchableOpacity>
           </View>
+          </>
+          )}
         </SafeAreaView>
 
         {/* Compact Floating Glass Icon Pill Bar (Tap outside or toggle to collapse) */}

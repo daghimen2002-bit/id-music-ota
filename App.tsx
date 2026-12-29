@@ -5198,7 +5198,11 @@ function AppInner() {
         onClearQueue={() => currentTrack && setQueue([currentTrack])}
         onMoveQueueItem={handleMoveQueueItem}
         onRemoveQueueItem={handleRemoveQueueItem}
-        onSaveLyrics={(txt) => currentTrack && persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }))}
+        onSaveLyrics={(txt) => {
+          if (!currentTrack) return;
+          markTrackManuallyEdited(currentTrack.id).catch(() => {});
+          persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }));
+        }}
         onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
         onSetSleep={handleSetSleep}
         sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
