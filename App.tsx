@@ -3696,20 +3696,6 @@ function AppInner() {
                       playTrack(resolved, undefined, { forceOriginal: true });
                     },
                   )}
-                {renderTile(
-                  'download_fmt',
-                  downloaded
-                    ? (isRTL ? 'منزّل ✓' : 'Downloaded ✓')
-                    : (isRTL ? 'تنزيل' : 'Download'),
-                  <Text style={{ fontSize: 19, fontWeight: '800', color: downloaded ? '#34C759' : theme.accent }}>
-                    {downloaded ? '✓' : '↓'}
-                  </Text>,
-                  () => {
-                    setContextMenuTrack(null);
-                    setDownloadSheetTrack(resolved);
-                  },
-                  Boolean(downloaded),
-                )}
                 {downloaded && /\.(mp4|mov|m4v)(\?|$)/i.test(resolved.localPath || resolved.localFileName || '') && NativeShare?.saveMediaToPhotos
                   ? renderTile(
                       'save_photos',
