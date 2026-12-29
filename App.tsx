@@ -690,8 +690,28 @@ function AppInner() {
   const { width: winW } = useWindowDimensions();
   const isTablet = winW >= 768;
   const contentMaxW = isTablet ? 820 : undefined;
-  const { prefs: themePrefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setAccentColor } = useAppTheme();
+  const { prefs: themePrefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setAccentColor, setOverrideAccent } = useAppTheme();
   const [showAccentPicker, setShowAccentPicker] = useState(false);
+  const [dynamicAccent, setDynamicAccent] = useState<boolean>(() => {
+    try { return FastKV.getString('idmusic_dynamic_accent_v1') === '1'; } catch { return false; }
+  });
+  const [crossfadeSec, setCrossfadeSec] = useState<0 | 3 | 5>(() => {
+    try {
+      const v = Number(FastKV.getString('idmusic_crossfade_sec_v1'));
+      return v === 3 || v === 5 ? v : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const crossfadeSecRef = useRef<0 | 3 | 5>(crossfadeSec);
+  const lastFadeVolRef = useRef<number>(1);
+  useEffect(() => {
+    crossfadeSecRef.current = crossfadeSec;
+    if (crossfadeSec === 0 && lastFadeVolRef.current !== 1) {
+      lastFadeVolRef.current = 1;
+      try { NativeAudio.setVolume?.(1); } catch {}
+    }
+  }, [crossfadeSec]);
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const theme = useMemo(
     () => applyThemePrefs(THEMES[state.themeStyle], themePrefs, accentColor),
@@ -699,6 +719,64 @@ function AppInner() {
   );
   const s = useMemo(() => getStrings(state.language), [state.language]);
   const isRTL = state.language === 'ar';
+
+  // #9 Dynamic Accent — adapt app accent color to current track artwork when enabled
+  useEffect(() => {
+    if (!dynamicAccent) {
+      setOverrideAccent(null);
+      return;
+    }
+    const art = currentTrack?.artworkURL;
+    if (!art || !NativeAudioTools?.extractDominantColors) {
+      setOverrideAccent(null);
+      return;
+    }
+    let active = true;
+    NativeAudioTools.extractDominantColors(art)
+      .then((res: any) => {
+        if (!active || !res) return;
+        const candidate = [res.primary, res.secondary].find(
+          (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
+        );
+        if (candidate) {
+          setOverrideAccent(candidate);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [dynamicAccent, currentTrack?.id, currentTrack?.artworkURL, setOverrideAccent]);
+
+  // #12 Instant offline/library search matches while typing (zero network latency)
+  const instantLibraryMatches = useMemo(() => {
+    const rawQ = query.trim();
+    if (!rawQ) return [] as Track[];
+    const norm = (str: string) =>
+      (str || '')
+        .toLowerCase()
+        .replace(/[\u064B-\u065F\u0670]/g, '')
+        .replace(/[أإآ]/g, 'ا')
+        .replace(/ة/g, 'ه')
+        .replace(/ى/g, 'ي')
+        .trim();
+    const nq = norm(rawQ);
+    if (!nq) return [] as Track[];
+    const pool: Track[] = [
+      ...(state.offlineTracks || []),
+      ...(state.favorites || []),
+      ...(state.recentlyPlayed || []),
+    ];
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    for (const tr of pool) {
+      if (!tr?.id || seen.has(tr.id)) continue;
+      if (norm(tr.title).includes(nq) || norm(tr.artist).includes(nq)) {
+        seen.add(tr.id);
+        out.push(tr);
+        if (out.length >= 6) break;
+      }
+    }
+    return out;
+  }, [query, state.offlineTracks, state.favorites, state.recentlyPlayed]);
 
   const queueRef = useRef(queue);
   const idxRef = useRef(currentIndex);
@@ -2088,6 +2166,26 @@ function AppInner() {
               lastTimeEmitRef.current = now;
               lastTimeValRef.current = ev.currentTime;
               emitPlaybackTime(ev.currentTime);
+            }
+            // #10 Smart Fade (smooth single-player Fade Out / Fade In via IDAudioPlayer.setVolume)
+            const fadeSec = crossfadeSecRef.current;
+            const totalDur = durationRef.current;
+            if (fadeSec > 0 && totalDur > fadeSec * 2 + 2 && repeatRef.current !== 'one' && isPlayingRef.current) {
+              const fadeInDur = Math.min(2.2, fadeSec * 0.6);
+              let targetVol = 1;
+              if (ev.currentTime < fadeInDur) {
+                targetVol = 0.15 + 0.85 * (ev.currentTime / fadeInDur);
+              } else if (ev.currentTime > totalDur - fadeSec) {
+                const rem = Math.max(0, totalDur - ev.currentTime);
+                targetVol = 0.12 + 0.88 * (rem / fadeSec);
+              }
+              if (Math.abs(targetVol - lastFadeVolRef.current) >= 0.04) {
+                lastFadeVolRef.current = targetVol;
+                try { NativeAudio.setVolume?.(Math.max(0.05, Math.min(1, targetVol))); } catch {}
+              }
+            } else if (lastFadeVolRef.current !== 1) {
+              lastFadeVolRef.current = 1;
+              try { NativeAudio.setVolume?.(1); } catch {}
             }
           }
         }),
@@ -4013,6 +4111,7 @@ function AppInner() {
         onOpenMenu={() => openTrackMenu(tr)}
         onDownload={() => startDownload(tr)}
         onFavorite={() => toggleFavorite(tr)}
+        onPlayNext={() => handlePlayNext(tr)}
         onAddToPlaylist={() => setPlaylistPickerTrack(tr)}
         onCopyLink={
           tr.source === 'youtube' && (tr.externalURL || tr.youtubeVideoId)
@@ -4926,6 +5025,27 @@ function AppInner() {
                     <Text style={{ color: '#30D158', fontSize: 12.5, fontWeight: '700' }}>
                       {isRTL ? 'تم نسخ رابط الأغنية ✓' : 'Link copied to clipboard ✓'}
                     </Text>
+                  </View>
+                )}
+
+                {instantLibraryMatches.length > 0 && (
+                  <View style={{ marginBottom: 14, width: '100%', maxWidth: 880, alignSelf: 'center' }}>
+                    <View
+                      style={{
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingHorizontal: 16,
+                        paddingBottom: 6,
+                      }}>
+                      <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '800', letterSpacing: 0.2 }}>
+                        {isRTL ? 'من مكتبتك · فوري' : 'From Your Library · Instant'}
+                      </Text>
+                      <Text style={{ color: colors.textMuted, fontSize: 11.5, fontWeight: '600' }}>
+                        {instantLibraryMatches.length}
+                      </Text>
+                    </View>
+                    {renderTrackList(instantLibraryMatches, false, false, (tr) => recordSearchResultTap(tr, query))}
                   </View>
                 )}
 
@@ -5997,6 +6117,75 @@ function AppInner() {
                       </View>
                     </>
                   ) : null}
+
+                  {/* #9 Dynamic Accent */}
+                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
+                    <SettingsIconBadge bg={isDark ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.13)'}>
+                      <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: theme.accent, borderWidth: 2, borderColor: '#FFFFFF' }} />
+                    </SettingsIconBadge>
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                        {isRTL ? 'الألوان الديناميكية' : 'Dynamic Accent'}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                        {isRTL ? 'تلوين التطبيق تلقائياً بلون غلاف الأغنية' : 'Match app color to current artwork'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={dynamicAccent}
+                      trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
+                      ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
+                      onValueChange={(on) => {
+                        setDynamicAccent(on);
+                        try { FastKV.set('idmusic_dynamic_accent_v1', on ? '1' : '0'); } catch {}
+                        if (!on) setOverrideAccent(null);
+                      }}
+                    />
+                  </View>
+
+                  {/* #10 Smart Fade (Fade Out / Fade In) */}
+                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
+                    <SettingsIconBadge bg={isDark ? 'rgba(16,185,129,0.22)' : 'rgba(16,185,129,0.13)'}>
+                      <Text style={{ color: isDark ? '#34D399' : '#059669', fontSize: 13, fontWeight: '800' }}>≈</Text>
+                    </SettingsIconBadge>
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                        {isRTL ? 'الانتقال السلس' : 'Smart Fade'}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                        {isRTL ? 'خفض ورفع الصوت تدريجياً بين الأغاني' : 'Smooth fade out / in between tracks'}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', direction: 'ltr', gap: 4 }}>
+                      {([0, 3, 5] as const).map((sec) => {
+                        const active = crossfadeSec === sec;
+                        return (
+                          <TouchableOpacity
+                            key={`xf-${sec}`}
+                            activeOpacity={0.75}
+                            onPress={() => {
+                              try { NativeHaptics?.selection?.(); } catch {}
+                              setCrossfadeSec(sec);
+                              try { FastKV.set('idmusic_crossfade_sec_v1', String(sec)); } catch {}
+                            }}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 5,
+                              borderRadius: 10,
+                              backgroundColor: active
+                                ? theme.accent
+                                : isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
+                            }}>
+                            <Text style={{ color: active ? '#FFFFFF' : colors.textSecondary, fontSize: 12, fontWeight: '700' }}>
+                              {sec === 0 ? (isRTL ? 'إيقاف' : 'Off') : `${sec}s`}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
                 </View>
               </View>
             ) : null}

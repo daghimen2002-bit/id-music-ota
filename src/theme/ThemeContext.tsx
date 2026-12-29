@@ -297,6 +297,7 @@ interface ThemeContextValue {
   setOledBlack: (enabled: boolean) => void;
   setAccentKey: (key: AccentKey) => void;
   setAccentColor: (hex: string) => void;
+  setOverrideAccent: (hex: string | null) => void;
 }
 
 const STORAGE_KEY = 'idmusic_theme_prefs_v1';
@@ -312,6 +313,7 @@ const ThemeContext = createContext<ThemeContextValue>({
   setOledBlack: () => {},
   setAccentKey: () => {},
   setAccentColor: () => {},
+  setOverrideAccent: () => {},
 });
 
 function parseThemePrefs(raw: string | null | undefined): ThemePrefs | null {
@@ -421,7 +423,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return ACCENT_PRESETS.find((p) => p.key === prefs.accentKey) || ACCENT_PRESETS[0];
   }, [prefs.accentKey, prefs.accentHex]);
 
-  const accentColor = activeAccentPreset.color;
+  const [overrideAccent, setOverrideAccentState] = useState<string | null>(null);
+  const setOverrideAccent = useCallback((hex: string | null) => {
+    if (hex && /^#[0-9A-Fa-f]{6}$/.test(hex)) {
+      setOverrideAccentState(hex.toUpperCase());
+    } else {
+      setOverrideAccentState(null);
+    }
+  }, []);
+
+  const accentColor = overrideAccent || activeAccentPreset.color;
 
   const colors = useMemo(
     () => buildThemeColors(isDark, accentColor),
@@ -439,8 +450,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setOledBlack,
       setAccentKey,
       setAccentColor,
+      setOverrideAccent,
     }),
-    [prefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setOledBlack, setAccentKey, setAccentColor],
+    [prefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setOledBlack, setAccentKey, setAccentColor, setOverrideAccent],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

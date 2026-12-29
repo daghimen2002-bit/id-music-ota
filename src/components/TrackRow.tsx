@@ -1,9 +1,10 @@
-import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Artwork } from './Artwork';
-import { DownloadedCheckBadge, MoreDotsIcon } from './PlayerIcons';
+import { DownloadedCheckBadge, HeartVectorIcon, MoreDotsIcon, NextIcon, TrashIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
+import { NativeHaptics } from '../services/nativeV3';
 
 interface Props {
   track: Track;
@@ -20,6 +21,7 @@ interface Props {
   onOpenMenu?: () => void;
   onDownload?: () => void;
   onFavorite?: () => void;
+  onPlayNext?: () => void;
   onAddToPlaylist?: () => void;
   onCopyLink?: () => void;
   copied?: boolean;
@@ -41,12 +43,73 @@ export const TrackRow: React.FC<Props> = React.memo(({
   onOpenMenu,
   onDownload,
   onFavorite,
+  onPlayNext,
   onAddToPlaylist,
   onCopyLink,
   copied,
   onDelete,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
+  const actionCount = (onPlayNext ? 1 : 0) + (onFavorite ? 1 : 0) + (onDelete ? 1 : 0);
+  const swipeEnabled = !selectMode && actionCount > 0;
+  const maxReveal = actionCount * 56;
+  const translateX = useRef(new Animated.Value(0)).current;
+  const [swipeOpen, setSwipeOpen] = useState(false);
+  const swipeOpenRef = useRef(false);
+  const swipeEnabledRef = useRef(swipeEnabled);
+  const maxRevealRef = useRef(maxReveal);
+  const isRTLRef = useRef(isRTL);
+  swipeEnabledRef.current = swipeEnabled;
+  maxRevealRef.current = maxReveal;
+  isRTLRef.current = isRTL;
+
+  const snapRow = (open: boolean) => {
+    swipeOpenRef.current = open;
+    setSwipeOpen(open);
+    const target = open ? (isRTLRef.current ? maxRevealRef.current : -maxRevealRef.current) : 0;
+    Animated.spring(translateX, {
+      toValue: target,
+      damping: 20,
+      stiffness: 240,
+      mass: 0.7,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        swipeEnabledRef.current &&
+        Math.abs(g.dx) > 12 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+      onPanResponderTerminationRequest: () => true,
+      onPanResponderMove: (_evt, g) => {
+        const limit = maxRevealRef.current;
+        const base = swipeOpenRef.current ? (isRTLRef.current ? limit : -limit) : 0;
+        const raw = base + g.dx;
+        if (isRTLRef.current) {
+          translateX.setValue(Math.max(-18, Math.min(limit + 18, raw)));
+        } else {
+          translateX.setValue(Math.min(18, Math.max(-limit - 18, raw)));
+        }
+      },
+      onPanResponderRelease: (_evt, g) => {
+        const opening = isRTLRef.current ? g.dx > 36 || g.vx > 0.4 : g.dx < -36 || g.vx < -0.4;
+        const closing = isRTLRef.current ? g.dx < -24 || g.vx < -0.35 : g.dx > 24 || g.vx > 0.35;
+        if (closing) {
+          snapRow(false);
+        } else if (opening) {
+          try { NativeHaptics?.selection?.(); } catch {}
+          snapRow(true);
+        } else {
+          snapRow(swipeOpenRef.current);
+        }
+      },
+      onPanResponderTerminate: () => snapRow(swipeOpenRef.current),
+    }),
+  ).current;
+
   const badgeColor =
     track.source === 'youtube'
       ? '#FF0033'
@@ -76,11 +139,23 @@ export const TrackRow: React.FC<Props> = React.memo(({
     ? 'LOCAL'
     : '30s';
 
-  return (
+  const rowContent = (
     <TouchableOpacity
       activeOpacity={0.72}
-      onPress={onPress}
-      style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+      onPress={() => {
+        if (swipeOpenRef.current) {
+          snapRow(false);
+          return;
+        }
+        onPress();
+      }}
+      style={[
+        styles.row,
+        {
+          flexDirection: isRTL ? 'row-reverse' : 'row',
+          backgroundColor: 'transparent',
+        },
+      ]}>
       {selectMode && (
         <View
           style={{
@@ -209,6 +284,102 @@ export const TrackRow: React.FC<Props> = React.memo(({
         )}
     </TouchableOpacity>
   );
+
+  if (!swipeEnabled) {
+    return rowContent;
+  }
+
+  const actionsOpacity = translateX.interpolate({
+    inputRange: isRTL ? [0, 18, maxReveal] : [-maxReveal, -18, 0],
+    outputRange: isRTL ? [0, 0.35, 1] : [1, 0.35, 0],
+    extrapolate: 'clamp',
+  });
+
+  return (
+    <View style={{ position: 'relative', overflow: 'hidden' }}>
+      <Animated.View
+        pointerEvents={swipeOpen ? 'auto' : 'none'}
+        style={{
+          position: 'absolute',
+          top: 5,
+          bottom: 5,
+          ...(isRTL ? { left: 10 } : { right: 10 }),
+          flexDirection: isRTL ? 'row-reverse' : 'row',
+          alignItems: 'center',
+          gap: 6,
+          opacity: actionsOpacity,
+        }}>
+        {onPlayNext && (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            accessibilityLabel={isRTL ? 'تشغيل التالي' : 'Play Next'}
+            onPress={() => {
+              try { NativeHaptics?.selection?.(); } catch {}
+              snapRow(false);
+              onPlayNext();
+            }}
+            style={{
+              width: 48,
+              height: '100%',
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              backgroundColor: isDark ? 'rgba(10,132,255,0.88)' : '#0A84FF',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <NextIcon size={17} color="#FFFFFF" />
+          </TouchableOpacity>
+        )}
+        {onFavorite && (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            accessibilityLabel={isRTL ? 'المفضلة' : 'Favorite'}
+            onPress={() => {
+              try { NativeHaptics?.selection?.(); } catch {}
+              snapRow(false);
+              onFavorite();
+            }}
+            style={{
+              width: 48,
+              height: '100%',
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              backgroundColor: isFavorite ? '#FF2D55' : (isDark ? 'rgba(255,45,85,0.82)' : '#FF375F'),
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <HeartVectorIcon size={17} color="#FFFFFF" filled={isFavorite} />
+          </TouchableOpacity>
+        )}
+        {onDelete && (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            accessibilityLabel={isRTL ? 'حذف' : 'Delete'}
+            onPress={() => {
+              try { NativeHaptics?.selection?.(); } catch {}
+              snapRow(false);
+              onDelete();
+            }}
+            style={{
+              width: 48,
+              height: '100%',
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              backgroundColor: '#EF4444',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <TrashIcon size={17} color="#FFFFFF" />
+          </TouchableOpacity>
+        )}
+      </Animated.View>
+      <Animated.View
+        {...panResponder.panHandlers}
+        style={{ transform: [{ translateX }] }}>
+        {rowContent}
+      </Animated.View>
+    </View>
+  );
 }, (prev, next) => (
   prev.track.id === next.track.id &&
   prev.track.title === next.track.title &&
@@ -226,6 +397,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
   prev.selected === next.selected &&
   prev.copied === next.copied &&
   Boolean(prev.onDelete) === Boolean(next.onDelete) &&
+  Boolean(prev.onPlayNext) === Boolean(next.onPlayNext) &&
+  Boolean(prev.onFavorite) === Boolean(next.onFavorite) &&
   Boolean(prev.onDownload) === Boolean(next.onDownload) &&
   Boolean(prev.onCopyLink) === Boolean(next.onCopyLink) &&
   Boolean(prev.onOpenMenu) === Boolean(next.onOpenMenu)
