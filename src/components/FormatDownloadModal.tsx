@@ -275,27 +275,41 @@ export const FormatDownloadModal: React.FC<Props> = ({
           </ScrollView>
         ) : (
           <View style={{ gap: 10, paddingVertical: 8 }}>
-            <Text style={{ color: '#FF9F0A', fontSize: 13, textAlign: 'center', fontWeight: '600' }}>
+            <Text style={{ color: '#FF9F0A', fontSize: 12.5, textAlign: 'center', fontWeight: '600' }}>
               {errorMsg}
             </Text>
-            {ytUrl ? (
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {errorMsg ? (
                 <TouchableOpacity
-                  onPress={handleCopyLink}
-                  style={[styles.altBtn, { flex: 1, backgroundColor: cardBg, borderColor: 'transparent' }]}>
-                  <Text style={{ color: textPrimary, fontWeight: '700', fontSize: 13 }}>
-                    {isRTL ? 'نسخ الرابط' : 'Copy Link'}
+                  onPress={() => {
+                    Clipboard.setString(errorMsg);
+                    onToast(isRTL ? 'تم نسخ الخطأ' : 'Error copied');
+                  }}
+                  style={[styles.altBtn, { backgroundColor: cardBg, borderColor: 'transparent', paddingHorizontal: 10 }]}>
+                  <Text style={{ color: textSub, fontWeight: '700', fontSize: 12 }}>
+                    {isRTL ? 'نسخ الخطأ' : 'Copy Error'}
                   </Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={handleOpenExternal}
-                  style={[styles.altBtn, { flex: 1, backgroundColor: accent, borderColor: accent }]}>
-                  <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
-                    {isRTL ? 'منزّل خارجي' : 'External Downloader'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
+              ) : null}
+              {ytUrl ? (
+                <>
+                  <TouchableOpacity
+                    onPress={handleCopyLink}
+                    style={[styles.altBtn, { flex: 1, backgroundColor: cardBg, borderColor: 'transparent' }]}>
+                    <Text style={{ color: textPrimary, fontWeight: '700', fontSize: 13 }}>
+                      {isRTL ? 'نسخ الرابط' : 'Copy Link'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={handleOpenExternal}
+                    style={[styles.altBtn, { flex: 1, backgroundColor: accent, borderColor: accent }]}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+                      {isRTL ? 'منزّل خارجي' : 'External'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              ) : null}
+            </View>
           </View>
         )}
       </>

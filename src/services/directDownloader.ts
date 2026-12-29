@@ -1,6 +1,6 @@
 import { API_BASE_URL } from '../config/fetcherConfig';
 import { cleanTrackTitle, type Track } from '../types';
-import { BgDownloadEvents, NativeAudioTools, NativeBackgroundDownload, NativeFileSystem, NativeSystem } from './nativeV3';
+import { BgDownloadEvents, NativeAudioTools, NativeBackgroundDownload, NativeSystem } from './nativeV3';
 import { fetchSyncedLyrics } from './lyrics';
 
 export interface DownloadFormatOption {
@@ -26,39 +26,140 @@ export interface ResolveFormatsResult {
   title?: string;
 }
 
-const CLIENT_SPECS = [
+interface InnerTubeSpec {
+  name: string;
+  clientName: string;
+  clientVersion: string;
+  clientId: string;
+  ua: string;
+  extra: Record<string, any>;
+}
+
+// Live-verified YouTube InnerTube player specs (20.10.x / ANDROID_VR 1.60.19 / VISIONOS 0.1)
+// Note: Older 19.45.x clients return HTTP 400 "Precondition check failed."
+const CLIENT_SPECS: InnerTubeSpec[] = [
+  {
+    name: 'ANDROID_VR',
+    clientName: 'ANDROID_VR',
+    clientVersion: '1.60.19',
+    clientId: '28',
+    ua: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+    extra: {
+      deviceMake: 'Oculus',
+      deviceModel: 'Quest 3',
+      osName: 'Android',
+      osVersion: '12L',
+      androidSdkVersion: 32,
+    },
+  },
   {
     name: 'ANDROID',
     clientName: 'ANDROID',
-    clientVersion: '19.45.38',
+    clientVersion: '20.10.38',
     clientId: '3',
-    ua: 'com.google.android.youtube/19.45.38 (Linux; U; Android 14; en_US) gzip',
+    ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip',
+    extra: {
+      osName: 'Android',
+      osVersion: '14',
+      androidSdkVersion: 34,
+    },
   },
   {
     name: 'IOS',
     clientName: 'IOS',
-    clientVersion: '19.45.4',
+    clientVersion: '20.10.4',
     clientId: '5',
-    ua: 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)',
+    ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)',
+    extra: {
+      deviceMake: 'Apple',
+      deviceModel: 'iPhone16,2',
+      osName: 'iPhone',
+      osVersion: '18.3.0.22D60',
+    },
   },
   {
-    name: 'TV_EMBEDDED',
-    clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-    clientVersion: '2.0',
-    clientId: '85',
-    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    name: 'VISIONOS',
+    clientName: 'VISIONOS',
+    clientVersion: '0.1',
+    clientId: '101',
+    ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+    extra: {},
   },
 ];
 
 export function extractTrackYouTubeId(track: Track): string {
-  if (track.youtubeVideoId && /^[A-Za-z0-9_-]{11}$/.test(track.youtubeVideoId)) {
-    return track.youtubeVideoId;
+  const candidates = [
+    track.youtubeVideoId || '',
+    (track as any).videoId || '',
+    String(track.id || '').replace(/^(?:ytm?|youtube)[:_-]/i, ''),
+    track.externalURL || '',
+    track.streamURL || '',
+    track.downloadURL || '',
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const trimmed = String(raw).trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+    const m = trimmed.match(/(?:v=|youtu\.be\/|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/);
+    if (m?.[1]) return m[1];
   }
-  const fromId = track.id?.startsWith('yt-') ? track.id.slice(3) : '';
-  if (/^[A-Za-z0-9_-]{11}$/.test(fromId)) return fromId;
-  const raw = `${track.externalURL || ''} ${track.streamURL || ''} ${track.downloadURL || ''}`;
-  const m = raw.match(/(?:v=|youtu\.be\/|\/embed\/)([A-Za-z0-9_-]{11})/);
-  return m?.[1] || '';
+  return '';
+}
+
+function findFirstVideoId(obj: any): string {
+  if (!obj) return '';
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const hit = findFirstVideoId(item);
+      if (hit) return hit;
+    }
+    return '';
+  }
+  if (typeof obj !== 'object') return '';
+  const cand =
+    obj?.videoRenderer?.videoId ||
+    obj?.musicResponsiveListItemRenderer?.playlistItemData?.videoId ||
+    obj?.watchEndpoint?.videoId;
+  if (typeof cand === 'string' && /^[A-Za-z0-9_-]{11}$/.test(cand)) return cand;
+  for (const k of Object.keys(obj)) {
+    const hit = findFirstVideoId(obj[k]);
+    if (hit) return hit;
+  }
+  return '';
+}
+
+async function resolveVideoIdBySearch(title: string, artist: string): Promise<string> {
+  const q = `${cleanTrackTitle(title)} ${artist || ''}`.trim();
+  if (q.length < 2) return '';
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch('https://music.youtube.com/youtubei/v1/search?prettyPrint=false', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://music.youtube.com',
+        Referer: 'https://music.youtube.com/',
+        'X-YouTube-Client-Name': '67',
+        'X-YouTube-Client-Version': '1.20250101.01.00',
+      },
+      body: JSON.stringify({
+        context: {
+          client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' },
+        },
+        query: q,
+        params: 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D',
+      }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return '';
+    const data = await res.json().catch(() => null);
+    return findFirstVideoId(data);
+  } catch {
+    return '';
+  }
 }
 
 export function getTrackYouTubeUrl(track: Track): string {
@@ -71,6 +172,16 @@ function formatBytesLabel(bytes?: number): string {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
   const mb = bytes / (1024 * 1024);
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function shortErrorReason(rawText: string): string {
+  if (!rawText) return '';
+  try {
+    const j = JSON.parse(rawText);
+    const msg = j?.error?.message || j?.detail || j?.message || '';
+    if (msg) return String(msg).replace(/\s+/g, ' ').trim().slice(0, 64);
+  } catch {}
+  return rawText.replace(/\s+/g, ' ').trim().slice(0, 64);
 }
 
 async function probeUrlOk(url: string, headers: Record<string, string>): Promise<boolean> {
@@ -96,8 +207,14 @@ async function probeUrlOk(url: string, headers: Record<string, string>): Promise
  * - Video: Muxed MP4 with audio ONLY (360p / 720p / etc.)
  */
 export async function fetchDownloadFormats(track: Track): Promise<ResolveFormatsResult> {
-  const vid = extractTrackYouTubeId(track);
-  const youtubeUrl = getTrackYouTubeUrl(track);
+  let vid = extractTrackYouTubeId(track);
+
+  // If no valid 11-char videoId is present, try resolving via YouTube Music search once
+  if (!vid && track.title && !track.downloadURL && !track.streamURL?.match(/\.(mp3|m4a|mp4)(\?|$)/i)) {
+    vid = await resolveVideoIdBySearch(track.title, track.artist || '');
+  }
+
+  const youtubeUrl = vid ? `https://www.youtube.com/watch?v=${vid}` : getTrackYouTubeUrl(track);
 
   // Non-YouTube direct audio/video tracks
   if (!vid) {
@@ -128,17 +245,18 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
       headers: {},
       source: 'none',
       youtubeUrl,
-      error: 'No downloadable URL available for this track.',
+      error: 'No valid YouTube ID or downloadable URL found.',
     };
   }
 
   const errors: string[] = [];
 
-  // 1) Try on-device YouTube InnerTube (ANDROID -> IOS -> TV_EMBEDDED)
+  // 1) Try on-device YouTube InnerTube with live-verified 20.10.x / ANDROID_VR / VISIONOS specs
+  //    (intentionally NO web Cookie / SAPISIDHASH sent to mobile clients)
   for (const spec of CLIENT_SPECS) {
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 9000);
+      const timer = setTimeout(() => ctrl.abort(), 8000);
       const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
         method: 'POST',
         credentials: 'omit',
@@ -155,7 +273,7 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
               clientVersion: spec.clientVersion,
               hl: 'en',
               gl: 'US',
-              ...(spec.name === 'ANDROID' ? { androidSdkVersion: 34 } : {}),
+              ...spec.extra,
             },
           },
           videoId: vid,
@@ -166,12 +284,15 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
       });
       clearTimeout(timer);
       if (!res.ok) {
-        errors.push(`${spec.name}: HTTP ${res.status}`);
+        const bodyTxt = await res.text().catch(() => '');
+        const reason = shortErrorReason(bodyTxt);
+        errors.push(`${spec.name}: ${res.status}${reason ? ` (${reason})` : ''}`);
         continue;
       }
       const data = await res.json().catch(() => null);
       if (data?.playabilityStatus?.status !== 'OK') {
-        errors.push(`${spec.name}: ${data?.playabilityStatus?.reason || data?.playabilityStatus?.status || 'blocked'}`);
+        const reason = String(data?.playabilityStatus?.reason || data?.playabilityStatus?.status || 'blocked').slice(0, 64);
+        errors.push(`${spec.name}: ${reason}`);
         continue;
       }
 
@@ -179,7 +300,6 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
       const formats: DownloadFormatOption[] = [];
       const seen = new Set<string>();
 
-      // Audio adaptive formats (strictly genuine m4a or real mp3; skip webm/opus since AVPlayer/iOS doesn't play natively)
       const audioCandidates: DownloadFormatOption[] = [];
       for (const f of Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats : []) {
         const url = typeof f?.url === 'string' ? f.url.trim() : '';
@@ -206,7 +326,6 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
         });
       }
       audioCandidates.sort((a, b) => (b.bitrateKbps || 0) - (a.bitrateKbps || 0));
-      // Keep top 2 unique audio tiers
       if (audioCandidates.length > 0) {
         formats.push(audioCandidates[0]);
         const lower = audioCandidates.find((c) => (c.bitrateKbps || 0) < (audioCandidates[0].bitrateKbps || 0) - 20);
@@ -239,14 +358,10 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
         continue;
       }
 
-      const headers: Record<string, string> = {
-        'User-Agent': spec.ua,
-        ...(spec.name === 'TV_EMBEDDED' ? { Origin: 'https://www.youtube.com', Referer: 'https://www.youtube.com/' } : {}),
-      };
-
+      const headers: Record<string, string> = { 'User-Agent': spec.ua };
       const reachable = await probeUrlOk(formats[0].url, headers);
       if (!reachable) {
-        errors.push(`${spec.name}: stream 403/unreachable`);
+        errors.push(`${spec.name}: stream unreachable (403)`);
         continue;
       }
 
@@ -267,11 +382,11 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
     }
   }
 
-  // 2) Fallback: media-api POST /extract (no fake .mp3 — only genuinely returned m4a/mp3/mp4!)
+  // 2) Fallback: media-api POST /extract (shows actual short reason e.g. 429 Too Many Requests)
   if (API_BASE_URL && !API_BASE_URL.includes('YOUR_API_BASE_URL')) {
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 14000);
+      const timer = setTimeout(() => ctrl.abort(), 10000);
       const res = await fetch(`${API_BASE_URL.replace(/\/+$/, '')}/extract`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -309,7 +424,9 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
           };
         }
       } else {
-        errors.push(`media-api: HTTP ${res.status}`);
+        const bodyTxt = await res.text().catch(() => '');
+        const reason = shortErrorReason(bodyTxt);
+        errors.push(`media-api: ${res.status}${reason ? ` (${reason})` : ''}`);
       }
     } catch (e: any) {
       errors.push(`media-api: ${String(e?.message || 'error').slice(0, 40)}`);
@@ -332,14 +449,6 @@ export interface DirectDownloadCallbacks {
   onError: (message: string) => void;
 }
 
-/**
- * Starts a background download via IDBackgroundDownloadModule, then automatically:
- * 1) Reads real duration via extractAudioMetadata
- * 2) Caches cover locally via cacheArtworkToDisk
- * 3) Embeds title/artist/cover inside audio file via writeAudioMetadata
- * 4) Fetches & caches synced lyrics (LRCLIB -> YT Music MPLYt_ using known videoId -> lyrics.ovh)
- * 5) Indexes in CoreSpotlight
- */
 export async function startDirectFormatDownload(
   track: Track,
   fmt: DownloadFormatOption,
@@ -380,7 +489,6 @@ export async function startDirectFormatDownload(
         let finalFileName = String(ev?.fileName || finalPath.split('/').pop() || `${downloadId}.${fmt.ext}`);
         let realDuration = Number(track.duration || 0);
 
-        // Read real duration via extractAudioMetadata
         if (finalPath && NativeAudioTools?.extractAudioMetadata) {
           try {
             const meta = await NativeAudioTools.extractAudioMetadata(finalPath);
@@ -388,7 +496,6 @@ export async function startDirectFormatDownload(
           } catch {}
         }
 
-        // Cache artwork locally on disk
         let localCoverPath = '';
         let finalArtwork = track.artworkURL || '';
         if (track.artworkURL && /^https?:\/\//i.test(track.artworkURL) && NativeAudioTools?.cacheArtworkToDisk) {
@@ -401,7 +508,6 @@ export async function startDirectFormatDownload(
           } catch {}
         }
 
-        // Embed metadata inside downloaded audio file
         const cleanTitle = cleanTrackTitle(track.title);
         const cleanArtist = (track.artist || '').trim();
         if (fmt.kind === 'audio' && finalPath && NativeAudioTools?.writeAudioMetadata) {
@@ -434,14 +540,12 @@ export async function startDirectFormatDownload(
           addedAt: Date.now(),
         };
 
-        // Zero-guessing auto lyrics (uses exact known title, artist & youtubeVideoId -> MPLYt_)
         let lyricsFound = false;
         try {
           const lyr = await fetchSyncedLyrics(savedTrack);
           lyricsFound = Boolean(lyr.synced.length > 0 || (lyr.plain && lyr.plain.trim().length > 0));
         } catch {}
 
-        // Index in iOS CoreSpotlight
         try {
           NativeSystem?.indexTracksInSpotlight?.([
             {
