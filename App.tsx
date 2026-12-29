@@ -115,6 +115,7 @@ import {
   fetchYouTubeMusicPersonalTracks,
   getYouTubeMusicAuthState,
   loadCachedYouTubeMusicPersonalTracks,
+  saveCachedYouTubeMusicPersonalTracks,
   savePersistedYouTubeMusicCookies,
 } from './src/services/ytmHistory';
 import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, getColorName, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
@@ -824,10 +825,30 @@ function AppInner() {
       stateRef.current = mergedSnapshot;
       setState(mergedSnapshot);
       NativeStorage.setItem(STORE_KEY, JSON.stringify(mergedSnapshot));
+      // Pull cross-device YouTube Music personal tracks from iD Music Cloud (for iPad / devices without direct YT login)
+      const cloudYtm = Array.isArray(pulled.ytmPersonalTracks) ? pulled.ytmPersonalTracks : [];
+      if (cloudYtm.length > 0 && (!ytmConnected || ytmPersonalRef.current.length === 0)) {
+        const cleanCloudYtm = cloudYtm.filter((t) => t?.id && !isLocalOnlyTrack(t)).slice(0, 40);
+        if (cleanCloudYtm.length > 0) {
+          saveCachedYouTubeMusicPersonalTracks([], cleanCloudYtm);
+          setYtmPersonalTracks(cleanCloudYtm);
+          setYtmSyncCount(cleanCloudYtm.length);
+          setYtmDiagReason(isRTL ? 'مزامنة سحابية من iPhone' : 'Synced via iD Cloud');
+          const rpSeed = cleanCloudYtm.slice(0, 15);
+          const mergedRp = [
+            ...rpSeed.filter((yt) => !mergedSnapshot.recentlyPlayed.some((rp) => rp.id === yt.id)),
+            ...mergedSnapshot.recentlyPlayed,
+          ].slice(0, 60);
+          mergedSnapshot = { ...mergedSnapshot, recentlyPlayed: mergedRp };
+          stateRef.current = mergedSnapshot;
+          setState(mergedSnapshot);
+          NativeStorage.setItem(STORE_KEY, JSON.stringify(mergedSnapshot));
+        }
+      }
     }
 
     if (pushAfter) {
-      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot));
+      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), ytmPersonalRef.current);
       if (pushed) {
         activeSes = pushed.session;
         setCloudSession(activeSes);
@@ -835,7 +856,7 @@ function AppInner() {
     }
 
     return { session: activeSes, queuedCount: 0 };
-  }, [buildCloudSyncPayload, isLocalOnlyTrack, stripLocalFields]);
+  }, [buildCloudSyncPayload, isLocalOnlyTrack, isRTL, stripLocalFields, ytmConnected]);
 
   const downloadsDirRef = useRef('');
 
@@ -5397,6 +5418,13 @@ function AppInner() {
                                 ...prev.recentlyPlayed,
                               ].slice(0, 40),
                             }));
+                            if (cloudSession && combined.length > 0) {
+                              pushLibraryToCloud(cloudSession, buildCloudSyncPayload(stateRef.current), combined)
+                                .then((pushed) => {
+                                  if (pushed) setCloudSession(pushed.session);
+                                })
+                                .catch(() => {});
+                            }
                             showToast(isRTL ? `تم تحديث سجل YT (${reason})` : `YT History refreshed (${reason})`);
                           } else {
                             setYtmAuthExpired(status === 'expired');

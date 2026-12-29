@@ -277,7 +277,7 @@ export function loadCachedYouTubeMusicPersonalTracks(): { history: Track[]; home
   }
 }
 
-function saveCachedYouTubeMusicPersonalTracks(history: Track[], home: Track[]): void {
+export function saveCachedYouTubeMusicPersonalTracks(history: Track[], home: Track[]): void {
   try {
     FastKV.set(YTM_CACHE_KEY, JSON.stringify({ history: history.slice(0, 27), home: home.slice(0, 27), ts: Date.now() }));
   } catch {}
