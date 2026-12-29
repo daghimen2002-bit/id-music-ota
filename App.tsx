@@ -67,11 +67,13 @@ import {
   NativeMediaPicker,
   NativeShare,
   NativeSystem,
+  NativeVideoCover,
   NativeWifiTransfer,
   NativeYouTubeAuth,
   WifiTransferEvents,
   runNativeDiagnosticsAndConfirmHealth,
 } from './src/services/nativeV3';
+import { FormatDownloadModal } from './src/components/FormatDownloadModal';
 import {
   enableArtworkCachingAfterBoot,
   exportArtworkCacheSnapshot,
@@ -420,6 +422,7 @@ function AppInner() {
   );
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
+  const [downloadSheetTrack, setDownloadSheetTrack] = useState<Track | null>(null);
   const [contextMenuMode, setContextMenuMode] = useState<'menu' | 'edit'>('menu');
   const [editTitleDraft, setEditTitleDraft] = useState('');
   const [editArtistDraft, setEditArtistDraft] = useState('');
@@ -804,6 +807,16 @@ function AppInner() {
         }
       : baseResolved;
     const silent = Boolean(options?.silent);
+    if (
+      !options?.forceOriginal &&
+      fresh.source === 'local' &&
+      (fresh.genre === 'Video' || /\.(mp4|mov|m4v)(\?|$)/i.test(fresh.localPath || fresh.localFileName || '')) &&
+      NativeVideoCover?.presentFullScreenVideo &&
+      fresh.localPath
+    ) {
+      NativeVideoCover.presentFullScreenVideo(fresh.localPath, {}, cleanTrackTitle(fresh.title)).catch(() => {});
+      return;
+    }
 
     if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
       if (list && list.length > 0) {
@@ -3684,6 +3697,37 @@ function AppInner() {
                     },
                   )}
                 {renderTile(
+                  'download_fmt',
+                  downloaded
+                    ? (isRTL ? 'منزّل ✓' : 'Downloaded ✓')
+                    : (isRTL ? 'تنزيل' : 'Download'),
+                  <Text style={{ fontSize: 19, fontWeight: '800', color: downloaded ? '#34C759' : theme.accent }}>
+                    {downloaded ? '✓' : '↓'}
+                  </Text>,
+                  () => {
+                    setContextMenuTrack(null);
+                    setTimeout(() => setDownloadSheetTrack(resolved), 180);
+                  },
+                  Boolean(downloaded),
+                )}
+                {downloaded && /\.(mp4|mov|m4v)(\?|$)/i.test(resolved.localPath || resolved.localFileName || '') && NativeShare?.saveMediaToPhotos
+                  ? renderTile(
+                      'save_photos',
+                      isRTL ? 'حفظ بالصور' : 'Save Video',
+                      <Text style={{ fontSize: 17, color: ink }}>⊞</Text>,
+                      async () => {
+                        setContextMenuTrack(null);
+                        try {
+                          const p = (resolved.localPath || '').replace(/^file:\/\//i, '');
+                          await NativeShare.saveMediaToPhotos(p, true);
+                          showToast(isRTL ? 'تم حفظ الفيديو في الصور ✓' : 'Saved video to Photos ✓');
+                        } catch {
+                          showToast(isRTL ? 'تعذّر حفظ الفيديو في الصور' : 'Could not save video to Photos');
+                        }
+                      },
+                    )
+                  : null}
+                {renderTile(
                   'edit',
                   isRTL ? 'تعديل' : 'Edit',
                   <EditPencilIcon size={20} color={ink} />,
@@ -5044,7 +5088,7 @@ function AppInner() {
         onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
         onToggleHaptics={() => persist((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }))}
         onChangeSpeed={(r) => { setPlaybackSpeed(r); NativeAudio.setRate(r); }}
-        onDownload={() => currentTrack && startDownload(currentTrack)}
+        onDownload={() => currentTrack && setDownloadSheetTrack(currentTrack)}
         onSelectTrack={(t) => playTrack(t, queue)}
         onClearQueue={() => currentTrack && setQueue([currentTrack])}
         onMoveQueueItem={handleMoveQueueItem}
@@ -5053,6 +5097,41 @@ function AppInner() {
         onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
         onSetSleep={handleSetSleep}
         sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
+      />
+
+      {/* Unified Direct Download Format Picker Sheet (M4A / real MP3 / muxed MP4) */}
+      <FormatDownloadModal
+        visible={Boolean(downloadSheetTrack)}
+        track={downloadSheetTrack}
+        alreadyDownloaded={Boolean(
+          downloadSheetTrack &&
+            state.offlineTracks.some(
+              (x) =>
+                x.id === downloadSheetTrack.id ||
+                (downloadSheetTrack.youtubeVideoId && x.youtubeVideoId === downloadSheetTrack.youtubeVideoId),
+            ),
+        )}
+        accent={theme.accent}
+        isRTL={isRTL}
+        isDark={isDark}
+        onClose={() => setDownloadSheetTrack(null)}
+        onOpenMyFiles={() => {
+          setTab('library');
+          setLibrarySection('downloaded');
+        }}
+        onToast={showToast}
+        onDownloadComplete={(savedTrack, fmtExt, lyricsFound) => {
+          persist((prev) => ({
+            ...prev,
+            offlineTracks: [savedTrack, ...prev.offlineTracks.filter((x) => x.id !== savedTrack.id)],
+          }));
+          NativeStorage.getStorageUsage().then(setStorageBytes).catch(() => {});
+          showToast(
+            isRTL
+              ? `تم الحفظ: ${savedTrack.title} (${fmtExt})${lyricsFound ? ' · الكلمات جاهزة ✓' : ''}`
+              : `Saved: ${savedTrack.title} (${fmtExt})${lyricsFound ? ' · Lyrics ready ✓' : ''}`,
+          );
+        }}
       />
 
       {/* Local Listening Stats (Mini Wrapped) */}
