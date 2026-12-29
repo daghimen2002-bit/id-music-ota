@@ -280,6 +280,40 @@ export const TabExploreIcon: React.FC<TabIconProps> = ({ size = 22, color, activ
   );
 };
 
+/** Crisp Play-Square / Video icon for the Videos tab in the Liquid Glass tab bar */
+export const TabVideosIcon: React.FC<TabIconProps> = ({ size = 23, color, active }) => {
+  const outer = Math.round(size * 0.92);
+  const radius = Math.round(size * 0.24);
+  const triSize = Math.round(size * 0.26);
+  return (
+    <View
+      style={{
+        width: outer,
+        height: outer * 0.86,
+        borderRadius: radius,
+        backgroundColor: active ? color : 'transparent',
+        borderWidth: active ? 0 : 1.9,
+        borderColor: color,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}>
+      <View
+        style={{
+          width: 0,
+          height: 0,
+          marginLeft: Math.round(size * 0.08),
+          borderTopWidth: triSize * 0.78,
+          borderBottomWidth: triSize * 0.78,
+          borderLeftWidth: triSize * 1.25,
+          borderTopColor: 'transparent',
+          borderBottomColor: 'transparent',
+          borderLeftColor: active ? '#FFFFFF' : color,
+        }}
+      />
+    </View>
+  );
+};
+
 /** Stacked Library icon: solid filled when active, clean outline when inactive */
 export const TabLibraryIcon: React.FC<TabIconProps> = ({ size = 22, color, active, bgColor = '#000000' }) => {
   const stroke = 1.85;

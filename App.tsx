@@ -23,7 +23,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -75,6 +75,7 @@ import {
 } from './src/services/nativeV3';
 import LinearGradient from 'react-native-linear-gradient';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
+import { VideosTab } from './src/components/VideosTab';
 import { markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
 import {
   enableArtworkCachingAfterBoot,
@@ -4037,95 +4038,19 @@ function AppInner() {
         </View>
 
         <View style={{ flex: 1, display: tab === 'browse' ? 'flex' : 'none' }}>
-          <ScrollView
-            ref={browseScrollRef}
-            refreshControl={
-              <RefreshControl
-                refreshing={pullRefreshing}
-                onRefresh={handlePullToRefresh}
-                tintColor={theme.accent}
-                colors={[theme.accent]}
-              />
-            }
-            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 146 : 86 }}>
-            <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left', marginBottom: 8 }]}>{s.genres}</Text>
-            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: isTablet ? 24 : 16, gap: 8, marginBottom: 14 }}>
-              {GENRES.map((g) => {
-                const active = selectedGenreId === g.id;
-                return (
-                  <TouchableOpacity
-                    key={g.id}
-                    activeOpacity={0.8}
-                    onPress={async () => {
-                      setSelectedGenreId(g.id);
-                      setLoadingGenre(true);
-                      setGenreTracks([]);
-                      setTimeout(() => {
-                        if (genreResultsYRef.current > 0) {
-                          browseScrollRef.current?.scrollTo({ y: Math.max(0, genreResultsYRef.current - 10), animated: true });
-                        }
-                      }, 80);
-                      try {
-                        const items = await searchAudius(g.query, 18);
-                        setGenreTracks(items);
-                      } finally {
-                        setLoadingGenre(false);
-                      }
-                    }}
-                    style={{
-                      backgroundColor: active ? g.c1 : g.c1 + 'BF',
-                      borderColor: active ? '#FFFFFF' : 'rgba(255,255,255,0.16)',
-                      borderWidth: active ? 1.5 : 0.8,
-                      paddingVertical: 9,
-                      paddingHorizontal: 14,
-                      borderRadius: 12,
-                    }}>
-                    <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: active ? '900' : '700' }}>
-                      {isRTL ? g.titleAr : g.titleEn}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            {selectedGenreId && (
-              <View
-                style={[styles.section, { width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }]}
-                onLayout={(e) => {
-                  genreResultsYRef.current = e.nativeEvent.layout.y;
-                }}>
-                <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
-                  {(() => {
-                    const g = GENRES.find((x) => x.id === selectedGenreId);
-                    return g ? (isRTL ? g.titleAr : g.titleEn) : '';
-                  })()}
-                </Text>
-                {loadingGenre ? (
-                  <ActivityIndicator color={theme.accent} style={{ marginVertical: 20 }} />
-                ) : genreTracks.length > 0 ? (
-                  renderTrackList(genreTracks)
-                ) : (
-                  <Text style={{ color: '#8E8E93', fontSize: 13, paddingHorizontal: 16, textAlign: isRTL ? 'right' : 'left' }}>
-                    {isRTL ? 'لا توجد مقاطع في هذا التصنيف حالياً.' : 'No tracks found in this category.'}
-                  </Text>
-                )}
-              </View>
-            )}
-            {archiveAlbums.length > 0 && (
-              <View style={styles.section}>
-                <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.openArchive}</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 12 }}>
-                  {archiveAlbums.map((alb) => (
-                    <TouchableOpacity key={alb.id} onPress={() => openPlaylist(alb)} style={{ width: 150 }}>
-                      <Artwork uri={alb.artworkURL} size={150} radius={12} accent="#FF9F0A" iconSize={30} />
-                      <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{alb.name}</Text>
-                      <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{alb.description}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              </View>
-            )}
-          </ScrollView>
+          <VideosTab
+            isRTL={isRTL}
+            accent={theme.accent}
+            hasMiniPlayer={Boolean(currentTrack || activeYTTrack)}
+            onToast={showToast}
+            onAudioExtracted={(track) => {
+              persist((prev) => ({
+                ...prev,
+                offlineTracks: [track, ...prev.offlineTracks.filter((x) => x.id !== track.id)],
+              }));
+              NativeStorage.getStorageUsage().then(setStorageBytes).catch(() => {});
+            }}
+          />
         </View>
 
         <View style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
@@ -5101,7 +5026,7 @@ function AppInner() {
                     : (isDark ? 'rgba(255,255,255,0.82)' : '#1C1C1E');
                   const activeBg = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(11,107,50,0.13)';
                   const label =
-                    id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
+                    id === 'home' ? s.tabHome : id === 'browse' ? (isRTL ? 'الفيديوهات' : 'Videos') : id === 'library' ? s.tabLibrary : s.tabSearch;
                   return (
                     <TouchableOpacity
                       key={id}
@@ -5113,7 +5038,7 @@ function AppInner() {
                         active && { backgroundColor: activeBg },
                       ]}>
                       {id === 'home' && <TabHomeIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'browse' && <TabExploreIcon size={23} color={iconColor} active={active} />}
+                      {id === 'browse' && <TabVideosIcon size={23} color={iconColor} active={active} />}
                       {id === 'library' && <TabLibraryIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
                       {id === 'search' && <TabSearchIcon size={24} color={iconColor} active={active} />}
                     </TouchableOpacity>
