@@ -294,12 +294,19 @@ function stripRemixSuffix(s: string): string {
 
 function normText(s: string): string {
   return cleanHomoglyphs(expandHandle(s || ''))
+    .replace(/[İIı]/g, 'i')
+    .replace(/[Şş]/g, 's')
+    .replace(/[Ğğ]/g, 'g')
+    .replace(/[Öö]/g, 'o')
+    .replace(/[Üü]/g, 'u')
+    .replace(/[Çç]/g, 'c')
     .toLowerCase()
     .replace(/[إأآا]/g, 'ا')
     .replace(/ى/g, 'ي')
     .replace(/ة/g, 'ه')
     .replace(/[\u064B-\u065F\u0670]/g, '')
-    .replace(/\b(el|al|the|feat|ft|official|lyrics|lyric|video|audio|music|version|hd|4k|hq|extended|with|and|arabic|english|translation|offline|online|mp3|m4a)\b/g, ' ')
+    .replace(/\b(el|al|the|feat|ft|official|lyrics|lyric|video|audio|music|version|hd|4k|hq|extended|with|and|arabic|english|translation|offline|online|mp3|m4a|اغنيه|اغنية|كلمات|حصريا|موسيقى|فيديو|كليب)\b/g, ' ')
+    .replace(/\b(19|20)\d{2}\b/g, ' ')
     .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -934,44 +941,124 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     };
   }
 
-  // Source #2: Kugou HTTPS Synced LRC (strict bilingual title + artist matching!)
-  const kugouPairs = [...canonCandidates, ...pairs.filter((p) => Boolean(p.artist))];
-  for (const kp of kugouPairs.slice(0, 3)) {
-    const kg = await fetchKugouSyncedLyrics(kp.title, kp.artist, dur);
-    if (kg && kg.rawSynced.trim().length > 20) {
-      await saveCacheEntry(cacheKeys, { rawSynced: kg.rawSynced, plain: kg.plain, src: 'kugou', sig });
-      return {
-        synced: parseLRC(kg.rawSynced),
-        plain: kg.plain,
-        offsetSec: savedOffset,
-        source: 'kugou',
-      };
-    }
-    if (kg && kg.plain.trim().length > 20 && !plainFallback && !isJunkSavedLyrics(kg.plain)) {
-      plainFallback = { synced: [], plain: kg.plain.trim(), source: 'kugou' };
-    }
-  }
+  // Helper: script consistency guard prevents Latin/Turkish tracks from getting Uyghur/CJK/Arabic mismatches
+  const queryHasArabic = /[\u0600-\u06FF]/.test(`${track.title || ''} ${track.artist || ''}`);
+  const passesScriptGuard = (text: string): boolean => {
+    const sample = text.replace(/\s+/g, '');
+    if (sample.length < 16) return false;
+    const arChars = (sample.match(/[\u0600-\u06FF]/g) || []).length;
+    const cjkChars = (sample.match(/[\u4E00-\u9FFF]/g) || []).length;
+    if (cjkChars / sample.length > 0.25) return false;
+    if (!queryHasArabic && arChars / sample.length > 0.35) return false;
+    return true;
+  };
 
-  // Keep any plain-only hit we collected without permanently blocking future synced lookups in cache
-  if (plainFallback) {
-    return plainFallback;
-  }
+  // Helper: Tier 1 parallel NetEase synced LRC (strict title + script check)
+  const fetchNetEaseSynced = async (tTitle: string, tArtist: string): Promise<{ rawSynced: string; plain: string } | null> => {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3800);
+      const q = `${tTitle} ${tArtist}`.trim();
+      const sr = await fetch(`https://music.163.com/api/search/get?s=${encodeURIComponent(q)}&type=1&limit=5`, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: ctrl.signal,
+      });
+      const sd = await sr.json().catch(() => null);
+      clearTimeout(timer);
+      const songs: any[] = Array.isArray(sd?.result?.songs) ? sd.result.songs : [];
+      const bestSong = songs.find((s) => titleMatches(String(s?.name || ''), tTitle, 0.72));
+      if (!bestSong?.id) return null;
+      const ctrl2 = new AbortController();
+      const timer2 = setTimeout(() => ctrl2.abort(), 3500);
+      const lr = await fetch(`https://music.163.com/api/song/lyric?id=${bestSong.id}&lv=1&tv=-1`, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: ctrl2.signal,
+      });
+      const ld = await lr.json().catch(() => null);
+      clearTimeout(timer2);
+      const rawLrc = typeof ld?.lrc?.lyric === 'string' ? ld.lrc.lyric.trim() : '';
+      if (!rawLrc || !passesScriptGuard(rawLrc)) return null;
+      const lines = parseLRC(rawLrc);
+      if (lines.length < 4) return null;
+      const plain = lines.map((l) => l.text).join('\n');
+      return { rawSynced: rawLrc, plain };
+    } catch {
+      return null;
+    }
+  };
 
-  // Source #2.5: YouTube Music native InnerTube lyrics (search -> next MPLYt_ -> browse)
-  try {
-    const ytTitle = (titleFromRaw || cleanTrackTitle(track.title || '')).trim();
-    const ytArtist = (artistFromRaw || (isPlaceholderFallbackArtistEarly(track.artist || '') ? '' : (track.artist || ''))).trim();
-    const ytVid = track.youtubeVideoId || '';
-    if (ytTitle.length >= 2) {
-      const ytmText = await fetchYouTubeMusicLyrics(ytTitle, ytArtist, ytVid);
-      if (ytmText && ytmText.length > 40 && !isJunkSavedLyrics(ytmText)) {
-        await saveCacheEntry(cacheKeys, { rawSynced: '', plain: ytmText, src: 'kugou', sig });
-        return { synced: [], plain: ytmText, offsetSec: savedOffset, source: 'kugou' };
+  // Helper: Tier 2 YouTube Captions / TimedText (real synced timestamps when lyrics are in subtitles)
+  const fetchYouTubeCaptionsLyrics = async (vid: string): Promise<{ rawSynced: string; plain: string } | null> => {
+    if (!vid || !/^[A-Za-z0-9_-]{11}$/.test(vid)) return null;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4000);
+      const pr = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip',
+        },
+        body: JSON.stringify({
+          context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', hl: 'en', gl: 'US' } },
+          videoId: vid,
+        }),
+        signal: ctrl.signal,
+      });
+      const pd = await pr.json().catch(() => null);
+      clearTimeout(timer);
+      const tracks: any[] = Array.isArray(pd?.captions?.playerCaptionsTracklistRenderer?.captionTracks)
+        ? pd.captions.playerCaptionsTracklistRenderer.captionTracks
+        : [];
+      if (tracks.length === 0) return null;
+      const picked =
+        tracks.find((c) => queryHasArabic && String(c.languageCode || '').startsWith('ar')) ||
+        tracks.find((c) => c.kind !== 'asr' && String(c.baseUrl || '').startsWith('https://')) ||
+        tracks[0];
+      if (!picked?.baseUrl) return null;
+      const sep = String(picked.baseUrl).includes('?') ? '&' : '?';
+      const ctrl2 = new AbortController();
+      const timer2 = setTimeout(() => ctrl2.abort(), 3500);
+      const cr = await fetch(`${picked.baseUrl}${sep}fmt=json3`, { signal: ctrl2.signal });
+      const cd = await cr.json().catch(() => null);
+      clearTimeout(timer2);
+      const events: any[] = Array.isArray(cd?.events) ? cd.events : [];
+      const lrcLines: string[] = [];
+      const plainLines: string[] = [];
+      for (const ev of events) {
+        if (!Array.isArray(ev?.segs)) continue;
+        const txt = ev.segs
+          .map((s: any) => String(s?.utf8 || ''))
+          .join('')
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!txt || /^\[.*\]$/.test(txt)) continue;
+        const ms = Number(ev.tStartMs || 0);
+        const mm = String(Math.floor(ms / 60000)).padStart(2, '0');
+        const ss = ((ms % 60000) / 1000).toFixed(2).padStart(5, '0');
+        lrcLines.push(`[${mm}:${ss}] ${txt}`);
+        plainLines.push(txt);
       }
+      if (plainLines.length < 4) return null;
+      const joinedPlain = plainLines.join('\n');
+      if (!passesScriptGuard(joinedPlain) || isJunkSavedLyrics(joinedPlain)) return null;
+      return { rawSynced: lrcLines.join('\n'), plain: joinedPlain };
+    } catch {
+      return null;
     }
-  } catch {}
+  };
 
-  // Source #3: free legal plain-lyrics fallback api.lyrics.ovh (requires credible non-placeholder artist + title!)
+  // Tier 1 Parallel Race: Kugou, YTM MPLYt_, NetEase (script-guarded), lyrics.ovh (tight 4s timeouts!)
+  const kugouPairs = [...canonCandidates, ...pairs.filter((p) => Boolean(p.artist))];
+  const ytTitle = (titleFromRaw || cleanTrackTitle(track.title || '')).trim();
+  const ytArtist = (artistFromRaw || (isPlaceholderFallbackArtistEarly(track.artist || '') ? '' : (track.artist || ''))).trim();
+  const ytVid = track.youtubeVideoId || '';
+
   const FALLBACK_PLACEHOLDER_ARTIST_RE =
     /^(?:bad|unknown|various|various\s*artists|artist|none|null|n\/a|na|test|sample|demo|track|song|audio|music|mp3|m4a|wav|untitled|no\s*artist|default|user|admin|me|imported|local|downloaded|offline|online|غير\s*معروف|مجهول|فنان|متنوع)$/i;
   const isPlaceholderFallbackArtist = (rawArtist: string): boolean => {
@@ -979,29 +1066,109 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     return !clean || clean.length < 2 || FALLBACK_PLACEHOLDER_ARTIST_RE.test(clean);
   };
 
+  const racePromises: Array<Promise<{ synced?: LyricLine[]; rawSynced?: string; plain: string; source: LyricsResult['source'] } | null>> = [];
+
+  // Kugou candidate #1
+  if (kugouPairs[0]) {
+    const kp = kugouPairs[0];
+    racePromises.push(
+      fetchKugouSyncedLyrics(kp.title, kp.artist, dur)
+        .then((kg) => {
+          if (kg && kg.rawSynced.trim().length > 20 && passesScriptGuard(kg.plain || kg.rawSynced)) {
+            return { synced: parseLRC(kg.rawSynced), rawSynced: kg.rawSynced, plain: kg.plain, source: 'kugou' as const };
+          }
+          if (kg && kg.plain.trim().length > 20 && !isJunkSavedLyrics(kg.plain) && passesScriptGuard(kg.plain)) {
+            return { plain: kg.plain.trim(), source: 'kugou' as const };
+          }
+          return null;
+        })
+        .catch(() => null),
+    );
+  }
+
+  // YouTube Music native InnerTube lyrics (MPLYt_...)
+  if (ytTitle.length >= 2) {
+    racePromises.push(
+      fetchYouTubeMusicLyrics(ytTitle, ytArtist, ytVid)
+        .then((ytmText) => {
+          if (ytmText && ytmText.length > 40 && !isJunkSavedLyrics(ytmText) && passesScriptGuard(ytmText)) {
+            return { plain: ytmText, source: 'kugou' as const };
+          }
+          return null;
+        })
+        .catch(() => null),
+    );
+  }
+
+  // NetEase Cloud Music synced LRC (strict title + script guard)
+  if (ytTitle.length >= 3) {
+    racePromises.push(
+      fetchNetEaseSynced(ytTitle, ytArtist)
+        .then((ne) => (ne ? { synced: parseLRC(ne.rawSynced), rawSynced: ne.rawSynced, plain: ne.plain, source: 'kugou' as const } : null))
+        .catch(() => null),
+    );
+  }
+
+  // lyrics.ovh (requires non-placeholder artist)
   if (!isPlaceholderFallbackArtist(track.artist || '') && !isPlaceholderFallbackArtist(artistFromRaw)) {
     const expectedTitle = titleFromRaw || cleanTrackTitle(track.title);
-    for (const op of kugouPairs.slice(0, 2)) {
-      if (!op.artist || !op.title) continue;
-      if (isPlaceholderFallbackArtist(op.artist)) continue;
-      if (!titleMatches(op.title, expectedTitle, 0.78)) continue;
-      if (artistFromRaw && !artistMatches(op.artist, op.title, artistFromRaw)) continue;
-      const ovh = await fetchJSON(
-        `https://api.lyrics.ovh/v1/${encodeURIComponent(op.artist)}/${encodeURIComponent(op.title)}`,
-        5000,
+    const op = kugouPairs.find(
+      (c) =>
+        Boolean(c.artist && c.title) &&
+        !isPlaceholderFallbackArtist(c.artist) &&
+        titleMatches(c.title, expectedTitle, 0.78) &&
+        (!artistFromRaw || artistMatches(c.artist, c.title, artistFromRaw)),
+    );
+    if (op) {
+      racePromises.push(
+        fetchJSON(
+          `https://api.lyrics.ovh/v1/${encodeURIComponent(op.artist)}/${encodeURIComponent(op.title)}`,
+          4000,
+        )
+          .then((ovh) => {
+            const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
+            const ovhLines = ovhText.split(/\r?\n/).filter((l: string) => l.trim().length > 0);
+            if (
+              ovhText.length > 50 &&
+              ovhLines.length >= 4 &&
+              !/lyrics?\s+not\s+found/i.test(ovhText) &&
+              !isJunkSavedLyrics(ovhText) &&
+              passesScriptGuard(ovhText)
+            ) {
+              return { plain: ovhText, source: 'lyricsovh' as const };
+            }
+            return null;
+          })
+          .catch(() => null),
       );
-      const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
-      const ovhLines = ovhText.split(/\r?\n/).filter((l: string) => l.trim().length > 0);
-      if (
-        ovhText.length > 50 &&
-        ovhLines.length >= 3 &&
-        !/lyrics?\s+not\s+found/i.test(ovhText) &&
-        !isJunkSavedLyrics(ovhText)
-      ) {
-        await saveCacheEntry(cacheKeys, { rawSynced: '', plain: ovhText, src: 'lyricsovh', sig });
-        return { synced: [], plain: ovhText, source: 'lyricsovh' };
-      }
     }
+  }
+
+  const settled = await Promise.allSettled(racePromises);
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && s.value?.synced && s.value.synced.length >= 4) {
+      await saveCacheEntry(cacheKeys, { rawSynced: s.value.rawSynced || '', plain: s.value.plain, src: s.value.source, sig });
+      return { synced: s.value.synced, plain: s.value.plain, offsetSec: savedOffset, source: s.value.source };
+    }
+  }
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && s.value?.plain && !plainFallback) {
+      plainFallback = { synced: [], plain: s.value.plain, source: s.value.source };
+    }
+  }
+
+  // Tier 2 Fallback: YouTube Captions / TimedText (if known videoId has subtitles!)
+  if (ytVid) {
+    const cap = await fetchYouTubeCaptionsLyrics(ytVid);
+    if (cap) {
+      await saveCacheEntry(cacheKeys, { rawSynced: cap.rawSynced, plain: cap.plain, src: 'kugou', sig });
+      return { synced: parseLRC(cap.rawSynced), plain: cap.plain, offsetSec: savedOffset, source: 'kugou' };
+    }
+  }
+
+  if (plainFallback) {
+    await saveCacheEntry(cacheKeys, { rawSynced: '', plain: plainFallback.plain, src: plainFallback.source, sig });
+    return plainFallback;
   }
 
   return { synced: [], plain: '', source: 'none' };
