@@ -5349,6 +5349,7 @@ function AppInner() {
                         styles.setRow,
                         {
                           flexDirection: isRTL ? 'row-reverse' : 'row',
+                          gap: 12,
                           paddingVertical: 9,
                           borderTopWidth: StyleSheet.hairlineWidth,
                           borderTopColor: theme.border,

@@ -495,8 +495,10 @@ export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTu
     homeRes.httpStatus === 401 ||
     homeRes.httpStatus === 403;
 
-  // NEVER return guest home songs if InnerTube treated us as loggedOut or returned 0 history!
-  if (loggedOut || anyAuthFail || histRes.tracks.length === 0) {
+  // Only reject auth when InnerTube actually says loggedOut=true or returns 401/403.
+  // A valid logged-in account (loggedOut=false, 200 OK) may legitimately have 0 tracks in FEmusic_history
+  // (e.g. Watch History paused, brand-new account, or region/layout variance).
+  if (loggedOut || anyAuthFail) {
     clearCachedYouTubeMusicPersonalTracks();
     const statusLabel = histRes.errMsg || homeRes.errMsg || `HTTP ${histRes.httpStatus || homeRes.httpStatus || '?'}`;
     return {
@@ -512,16 +514,34 @@ export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTu
     };
   }
 
-  saveCachedYouTubeMusicPersonalTracks(histRes.tracks, homeRes.tracks);
+  // Fallback: if FEmusic_history returned 0 tracks, try FEmusic_liked_videos (VL/LM) once
+  let fallbackLiked: Track[] = [];
+  if (histRes.tracks.length === 0) {
+    const likedRes = await fetchInnerTubeBrowse('FEmusic_liked_videos', authHeader, auth.cookieHeader, limit);
+    if (likedRes.ok && !likedRes.loggedOut && likedRes.tracks.length > 0) {
+      fallbackLiked = likedRes.tracks;
+    }
+  }
+
+  const effectiveHistory = histRes.tracks.length > 0 ? histRes.tracks : fallbackLiked;
+  if (effectiveHistory.length > 0 || homeRes.tracks.length > 0) {
+    saveCachedYouTubeMusicPersonalTracks(effectiveHistory, homeRes.tracks);
+  }
+  const histLabel =
+    histRes.tracks.length > 0
+      ? `${histRes.tracks.length} history`
+      : fallbackLiked.length > 0
+        ? `${fallbackLiked.length} liked`
+        : '0 history';
   return {
-    history: histRes.tracks,
+    history: effectiveHistory,
     home: homeRes.tracks,
     signedIn: true,
     status: 'ok',
     httpStatus: histRes.httpStatus || homeRes.httpStatus,
     loggedOut: false,
-    reason: `${histRes.tracks.length} history, ${homeRes.tracks.length} home (${auth.source})`,
-    historyCount: histRes.tracks.length,
+    reason: `${histLabel}, ${homeRes.tracks.length} home (${auth.source})`,
+    historyCount: effectiveHistory.length,
     homeCount: homeRes.tracks.length,
   };
 }
