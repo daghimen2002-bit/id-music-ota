@@ -242,8 +242,8 @@ function sameIdList<T extends { id: string }>(a: T[], b: T[]): boolean {
 const MiniProgressBar: React.FC<{ duration: number; accent: string }> = React.memo(({ duration, accent }) => {
   const [time, setTime] = useState(() => getPlaybackTime());
   useEffect(() => subscribePlaybackTime(setTime), []);
-  const pct = Math.min(100, (time / Math.max(duration || 1, 1)) * 100);
-  return <View style={{ height: 2, backgroundColor: accent, width: `${pct}%` }} />;
+  const pct = duration > 0 ? Math.max(0, Math.min(100, (time / duration) * 100)) : 0;
+  return <View style={{ height: 2.5, backgroundColor: accent, width: `${pct}%` }} />;
 });
 
 export default function App() {
@@ -387,6 +387,7 @@ function AppInner() {
   const editFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [filesSelectMode, setFilesSelectMode] = useState(false);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+  const [librarySortKey, setLibrarySortKey] = useState<'newest' | 'name' | 'duration'>('newest');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const playCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2135,7 +2136,7 @@ function AppInner() {
   }, [resolveTrack]);
 
   useEffect(() => {
-    if (tab !== 'library' || librarySection !== 'fetcher') {
+    if (tab !== 'library' || librarySection === 'menu' || librarySection === 'playlists') {
       if (filesSelectMode) {
         setFilesSelectMode(false);
         setSelectedFileIds([]);
@@ -2145,12 +2146,16 @@ function AppInner() {
 
   useEffect(() => {
     if (!filesSelectMode) return;
-    const validIds = new Set(state.offlineTracks.map((x) => x.id));
+    const validIds = new Set([
+      ...state.offlineTracks.map((x) => x.id),
+      ...state.favorites.map((x) => x.id),
+      ...state.recentlyPlayed.map((x) => x.id),
+    ]);
     setSelectedFileIds((prev) => {
       const next = prev.filter((id) => validIds.has(id));
       return next.length === prev.length ? prev : next;
     });
-  }, [state.offlineTracks, filesSelectMode]);
+  }, [state.offlineTracks, state.favorites, state.recentlyPlayed, filesSelectMode]);
 
   const handleToggleSelectFile = useCallback((trackId: string) => {
     setSelectedFileIds((prev) =>
@@ -2866,8 +2871,15 @@ function AppInner() {
     );
   };
 
-  const renderTrackList = (tracks: Track[], numbered = false, allowDelete = false, onBeforePlay?: (tr: Track) => void) =>
-    tracks.map((tr, i) => (
+  const renderTrackList = (
+    tracks: Track[],
+    numbered = false,
+    allowDelete = false,
+    onBeforePlay?: (tr: Track) => void,
+    inSelectMode = false,
+  ) => {
+    const selectedSet = inSelectMode ? new Set(selectedFileIds) : null;
+    return tracks.map((tr, i) => (
       <TrackRow
         key={tr.id}
         track={tr}
@@ -2878,7 +2890,13 @@ function AppInner() {
         accent={theme.accent}
         isRTL={isRTL}
         indexNumber={numbered ? i + 1 : undefined}
+        selectMode={inSelectMode}
+        selected={Boolean(selectedSet?.has(tr.id))}
         onPress={() => {
+          if (inSelectMode) {
+            handleToggleSelectFile(tr.id);
+            return;
+          }
           onBeforePlay?.(tr);
           playTrack(tr, tracks);
         }}
@@ -2895,6 +2913,7 @@ function AppInner() {
         onDelete={allowDelete ? () => confirmDeleteOfflineTrack(tr) : undefined}
       />
     ));
+  };
 
   const renderShelf = (title: string, tracks: Track[]) => (
     <View style={styles.section}>
@@ -3520,9 +3539,144 @@ function AppInner() {
               </View>
             )}
 
-            {librarySection === 'downloaded' && renderTrackList(state.offlineTracks, false, true)}
-            {librarySection === 'favorites' && renderTrackList(state.favorites)}
-            {librarySection === 'songs' && renderTrackList(allLibraryTracks)}
+            {(librarySection === 'downloaded' || librarySection === 'favorites' || librarySection === 'songs') && (() => {
+              const baseList =
+                librarySection === 'downloaded'
+                  ? state.offlineTracks
+                  : librarySection === 'favorites'
+                  ? state.favorites
+                  : allLibraryTracks;
+              const sortedList = [...baseList].sort((a, b) => {
+                if (librarySortKey === 'name') {
+                  return cleanTrackTitle(a.title).localeCompare(cleanTrackTitle(b.title));
+                }
+                if (librarySortKey === 'duration') {
+                  return (b.duration || 0) - (a.duration || 0);
+                }
+                return (b.addedAt || 0) - (a.addedAt || 0);
+              });
+              const selectedSet = new Set(selectedFileIds);
+              const allVisibleSelected = sortedList.length > 0 && sortedList.every((t) => selectedSet.has(t.id));
+              return (
+                <View style={{ gap: 8 }}>
+                  {sortedList.length > 0 && (
+                    <View
+                      style={{
+                        paddingHorizontal: 16,
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                      }}>
+                      {([
+                        ['newest', isRTL ? 'الأحدث' : 'Newest'],
+                        ['name', isRTL ? 'الاسم' : 'Name'],
+                        ['duration', isRTL ? 'المدة' : 'Duration'],
+                      ] as const).map(([k, lbl]) => (
+                        <TouchableOpacity
+                          key={k}
+                          onPress={() => setLibrarySortKey(k)}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 12,
+                            borderWidth: 1,
+                            borderColor: librarySortKey === k ? theme.accent : theme.border,
+                            backgroundColor: librarySortKey === k ? theme.accent + '22' : 'transparent',
+                          }}>
+                          <Text
+                            style={{
+                              color: librarySortKey === k ? theme.accent : colors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: librarySortKey === k ? '800' : '600',
+                            }}>
+                            {lbl}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                      {!filesSelectMode && (
+                        <TouchableOpacity
+                          onPress={() => sortedList[0] && playTrack(sortedList[0], sortedList)}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 12,
+                            backgroundColor: theme.accent,
+                          }}>
+                          <Text style={{ color: colors.accentContrast, fontSize: 12, fontWeight: '800' }}>
+                            {isRTL ? '▶ تشغيل الكل' : '▶ Play All'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {!filesSelectMode && (
+                        <TouchableOpacity
+                          onPress={() => {
+                            setFilesSelectMode(true);
+                            setSelectedFileIds([]);
+                          }}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 12,
+                            borderWidth: 1,
+                            borderColor: 'rgba(34,197,94,0.45)',
+                            backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
+                            marginLeft: isRTL ? 0 : 'auto',
+                            marginRight: isRTL ? 'auto' : 0,
+                          }}>
+                          <Text style={{ color: '#22C55E', fontSize: 12, fontWeight: '800' }}>
+                            {isRTL ? '✓ تحديد' : '✓ Select'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
+
+                  {filesSelectMode && (
+                    <View
+                      style={{
+                        marginHorizontal: 16,
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingVertical: 8,
+                        paddingHorizontal: 10,
+                        borderRadius: 12,
+                        backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
+                        borderWidth: 1,
+                        borderColor: 'rgba(34,197,94,0.35)',
+                        gap: 8,
+                      }}>
+                      <Text style={{ color: '#22C55E', fontSize: 13.5, fontWeight: '800' }}>
+                        {isRTL ? `${selectedFileIds.length} محدد` : `${selectedFileIds.length} selected`}
+                      </Text>
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                        {sortedList.length > 0 && (
+                          <TouchableOpacity
+                            onPress={() => handleSelectAllVisibleFiles(sortedList.map((t) => t.id))}
+                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                            <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '700' }}>
+                              {allVisibleSelected
+                                ? isRTL ? 'إلغاء تحديد الكل' : 'Deselect All'
+                                : isRTL ? 'تحديد الكل' : 'Select All'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          onPress={handleCancelFilesSelectMode}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                          <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
+                            {isRTL ? 'إلغاء' : 'Cancel'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+
+                  {renderTrackList(sortedList, false, librarySection === 'downloaded', undefined, filesSelectMode)}
+                </View>
+              );
+            })()}
           </ScrollView>
         </View>
 
@@ -3829,8 +3983,8 @@ function AppInner() {
 
       {/* True Floating Bottom Overlay (transparent, content scrolls edge-to-edge behind pills) */}
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { justifyContent: 'flex-end', backgroundColor: 'transparent', zIndex: 30 }]}>
-        {/* Floating Batch Action Bar for My Files Multi-Select (stacks above Mini-Player & Tab Bar) */}
-        {tab === 'library' && librarySection === 'fetcher' && filesSelectMode && (() => {
+        {/* Floating Batch Action Bar for Library Multi-Select (stacks above Mini-Player & Tab Bar) */}
+        {tab === 'library' && librarySection !== 'menu' && librarySection !== 'playlists' && filesSelectMode && (() => {
           const disabled = selectedFileIds.length === 0;
           const delColor = isDark ? '#EF4444' : '#DC2626';
           return (
@@ -3915,12 +4069,14 @@ function AppInner() {
               <Text numberOfLines={1} style={styles.miniTitle}>{cleanTrackTitle(currentTrack.title)}</Text>
               <Text numberOfLines={1} style={styles.miniSub}>{currentTrack.artist}</Text>
             </View>
-            <TouchableOpacity onPress={togglePlay} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
-              {isPlaying ? <PauseIcon size={18} color={colors.text} /> : <PlayIcon size={18} color={colors.text} />}
-            </TouchableOpacity>
-            <TouchableOpacity onPress={playNext} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ padding: 6 }}>
-              <NextIcon size={18} color={colors.text} />
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 4 }}>
+              <TouchableOpacity onPress={togglePlay} hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }} style={{ padding: 6 }}>
+                {isPlaying ? <PauseIcon size={18} color={colors.text} /> : <PlayIcon size={18} color={colors.text} />}
+              </TouchableOpacity>
+              <TouchableOpacity onPress={playNext} hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }} style={{ padding: 6 }}>
+                <NextIcon size={18} color={colors.text} />
+              </TouchableOpacity>
+            </View>
             <View style={styles.miniProgressTrack}>
               <MiniProgressBar duration={duration} accent={theme.accent} />
             </View>
@@ -4883,7 +5039,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   miniTitle: { color: colors.text, fontWeight: '700', fontSize: 14 },
   miniSub: { color: colors.textSecondary, fontSize: 12 },
   miniIcon: { color: colors.text, fontSize: 20, paddingHorizontal: 4 },
-  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: colors.borderAccent },
+  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2.5, backgroundColor: colors.borderAccent },
   tabBar: {
     flexDirection: 'row',
     marginHorizontal: 20,
@@ -4892,6 +5048,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     paddingVertical: 5,
     borderRadius: 32,
     borderWidth: 1,
+    overflow: 'hidden',
     shadowColor: '#000000',
     shadowOpacity: isDark ? 0.50 : 0.14,
     shadowRadius: 18,

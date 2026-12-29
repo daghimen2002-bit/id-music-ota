@@ -308,7 +308,8 @@ export function isTaglessUUIDTrack(track: Pick<Track, 'title' | 'artist'>): bool
   const t = (track.title || '').trim();
   const isUuid =
     /^(?:local|web|dl|file)[-\s][0-9a-f-\s]{6,}$/i.test(t) ||
-    /^[0-9a-f]{8}[-\s][0-9a-f-\s]{12,}$/i.test(t);
+    /^[0-9a-f]{8}[-\s][0-9a-f-\s]{12,}$/i.test(t) ||
+    /^(?:web[\s_-]*)?\d{8,}(?:\s+\d+)?$/i.test(t);
   return isUuid && isPlaceholderArtist(track.artist);
 }
 

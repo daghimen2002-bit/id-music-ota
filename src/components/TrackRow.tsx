@@ -14,6 +14,8 @@ interface Props {
   accent: string;
   isRTL: boolean;
   indexNumber?: number;
+  selectMode?: boolean;
+  selected?: boolean;
   onPress: () => void;
   onOpenMenu?: () => void;
   onDownload?: () => void;
@@ -33,6 +35,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
   accent,
   isRTL,
   indexNumber,
+  selectMode = false,
+  selected = false,
   onPress,
   onOpenMenu,
   onDownload,
@@ -59,7 +63,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
       : '#8E8E93';
 
   const badgeLabel = isDownloaded
-    ? '↓'
+    ? ''
     : track.source === 'youtube'
     ? 'YT'
     : track.source === 'jamendo'
@@ -77,6 +81,33 @@ export const TrackRow: React.FC<Props> = React.memo(({
       activeOpacity={0.72}
       onPress={onPress}
       style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+      {selectMode && (
+        <View
+          style={{
+            width: 22,
+            height: 22,
+            borderRadius: 11,
+            borderWidth: selected ? 0 : 1.8,
+            borderColor: selected ? '#22C55E' : colors.textSecondary,
+            backgroundColor: selected ? '#22C55E' : 'transparent',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}>
+          {selected && (
+            <View
+              style={{
+                width: 10,
+                height: 5.5,
+                borderLeftWidth: 2.2,
+                borderBottomWidth: 2.2,
+                borderColor: '#FFFFFF',
+                transform: [{ rotate: '-45deg' }, { translateY: -1 }],
+              }}
+            />
+          )}
+        </View>
+      )}
       {indexNumber !== undefined ? (
         <Text style={[styles.index, { color: isCurrent ? accent : colors.textMuted }]}>
           {isCurrent ? '♪' : indexNumber}
@@ -106,66 +137,76 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </Text>
         <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={12} />}
-          <View style={[styles.badge, { backgroundColor: badgeColor + '2B' }]}>
-            <Text style={[styles.badgeTxt, { color: badgeColor }]}>{badgeLabel}</Text>
-          </View>
-          <Text numberOfLines={1} style={[styles.artist, { color: colors.textSecondary }]}>
+          {Boolean(badgeLabel) && (
+            <View style={[styles.badge, { backgroundColor: badgeColor + '2B' }]}>
+              <Text style={[styles.badgeTxt, { color: badgeColor }]}>{badgeLabel}</Text>
+            </View>
+          )}
+          <Text
+            numberOfLines={1}
+            style={[styles.artist, { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' }]}>
             {track.artist}
           </Text>
           {track.duration > 0 && (
-            <Text style={[styles.dur, { color: colors.textMuted }]}>· {fmtTime(track.duration)}</Text>
+            <>
+              <Text style={[styles.dur, { color: colors.textMuted }]}>·</Text>
+              <Text style={[styles.dur, { color: colors.textMuted, writingDirection: 'ltr' }]}>
+                {fmtTime(track.duration)}
+              </Text>
+            </>
           )}
         </View>
       </View>
 
-      {((dlProgress !== undefined && dlProgress > 0 && dlProgress < 1) ||
-        (!isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload) ||
-        onCopyLink ||
-        onOpenMenu) && (
-        <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
-            <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
-          ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
-            <TouchableOpacity
-              onPress={(e) => { e?.stopPropagation?.(); onDownload(); }}
-              style={[styles.pillAction, { backgroundColor: colors.card, borderColor: colors.border }]}
-              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-              <Text style={[styles.iconBtn, { color: colors.text }]}>↓</Text>
-            </TouchableOpacity>
-          ) : null}
+      {!selectMode &&
+        ((dlProgress !== undefined && dlProgress > 0 && dlProgress < 1) ||
+          (!isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload) ||
+          onCopyLink ||
+          onOpenMenu) && (
+          <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
+              <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
+            ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
+              <TouchableOpacity
+                onPress={(e) => { e?.stopPropagation?.(); onDownload(); }}
+                style={[styles.pillAction, { backgroundColor: colors.card, borderColor: colors.border }]}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+                <Text style={[styles.iconBtn, { color: colors.text }]}>↓</Text>
+              </TouchableOpacity>
+            ) : null}
 
-          {onCopyLink && (
-            <TouchableOpacity
-              onPress={(e) => { e?.stopPropagation?.(); onCopyLink(); }}
-              accessibilityLabel="Copy link"
-              style={[
-                styles.pillAction,
-                { backgroundColor: colors.card, borderColor: colors.border },
-                copied ? { backgroundColor: '#30D15833' } : null,
-              ]}
-              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
-              {copied ? (
-                <Text style={[styles.copyCheck, { color: '#30D158' }]}>✓</Text>
-              ) : (
-                <View style={styles.copyIconWrap}>
-                  <View style={[styles.copyBack, { borderColor: colors.textSecondary }]} />
-                  <View style={[styles.copyFront, { borderColor: colors.text, backgroundColor: colors.bg }]} />
-                </View>
-              )}
-            </TouchableOpacity>
-          )}
+            {onCopyLink && (
+              <TouchableOpacity
+                onPress={(e) => { e?.stopPropagation?.(); onCopyLink(); }}
+                accessibilityLabel="Copy link"
+                style={[
+                  styles.pillAction,
+                  { backgroundColor: colors.card, borderColor: colors.border },
+                  copied ? { backgroundColor: '#30D15833' } : null,
+                ]}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+                {copied ? (
+                  <Text style={[styles.copyCheck, { color: '#30D158' }]}>✓</Text>
+                ) : (
+                  <View style={styles.copyIconWrap}>
+                    <View style={[styles.copyBack, { borderColor: colors.textSecondary }]} />
+                    <View style={[styles.copyFront, { borderColor: colors.text, backgroundColor: colors.bg }]} />
+                  </View>
+                )}
+              </TouchableOpacity>
+            )}
 
-          {onOpenMenu && (
-            <TouchableOpacity
-              onPress={(e) => { e?.stopPropagation?.(); onOpenMenu(); }}
-              accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
-              hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
-              style={{ width: 28, height: 32, alignItems: 'center', justifyContent: 'center' }}>
-              <MoreDotsIcon size={17} color={colors.textSecondary} />
-            </TouchableOpacity>
-          )}
-        </View>
-      )}
+            {onOpenMenu && (
+              <TouchableOpacity
+                onPress={(e) => { e?.stopPropagation?.(); onOpenMenu(); }}
+                accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+                style={{ width: 28, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+                <MoreDotsIcon size={17} color={colors.textSecondary} />
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
     </TouchableOpacity>
   );
 }, (prev, next) => (
@@ -181,6 +222,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
   prev.accent === next.accent &&
   prev.isRTL === next.isRTL &&
   prev.indexNumber === next.indexNumber &&
+  prev.selectMode === next.selectMode &&
+  prev.selected === next.selected &&
   prev.copied === next.copied &&
   Boolean(prev.onDelete) === Boolean(next.onDelete) &&
   Boolean(prev.onDownload) === Boolean(next.onDownload) &&
