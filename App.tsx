@@ -430,7 +430,7 @@ function AppInner() {
   const [activePlaylist, setActivePlaylist] = useState<Playlist | null>(null);
   const [activePlaylistTracks, setActivePlaylistTracks] = useState<Track[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
-  const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('menu');
+  const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('downloaded');
   const prevTabRef = useRef<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
   const searchInputRef = useRef<TextInput>(null);
   const shouldFocusSearchRef = useRef(false);
@@ -459,7 +459,7 @@ function AppInner() {
         setLoadingGenre(false);
         browseScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'library') {
-        setLibrarySection('menu');
+        setLibrarySection('downloaded');
         libraryScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'search') {
         if (searchDebounceRef.current) {
@@ -4144,57 +4144,162 @@ function AppInner() {
               maxWidth: contentMaxW,
               alignSelf: 'center',
             }}>
-            {librarySection !== 'menu' && (
-              <TouchableOpacity onPress={() => setLibrarySection('menu')} style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
-                <Text style={{ color: theme.accent, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
-                  {isRTL ? '‹ رجوع للمكتبة' : '‹ Back to Library'}
-                </Text>
-              </TouchableOpacity>
-            )}
-
-            {librarySection === 'menu' && (
-              <>
-                <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8 }}>
+            {/* Modern Liquid Glass Circular/Pill Category Bar (stays visible at top of Library) */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{
+                flexDirection: isRTL ? 'row-reverse' : 'row',
+                alignItems: 'center',
+                gap: 10,
+                paddingHorizontal: isTablet ? 24 : 16,
+                paddingTop: 6,
+                paddingBottom: 14,
+              }}>
+              {[
+                { key: 'downloaded' as const, label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
+                { key: 'favorites' as const, label: s.favorites, count: state.favorites.length, icon: '♥' },
+                { key: 'songs' as const, label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
+                { key: 'fetcher' as const, label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
+                { key: 'stats' as const, label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: '✨' },
+              ].map((item) => {
+                const active = item.key !== 'stats' && (librarySection === item.key || (librarySection === 'menu' && item.key === 'downloaded'));
+                return (
                   <TouchableOpacity
-                    activeOpacity={0.82}
-                    onPress={() => setShowStats(true)}
-                    style={[
-                      styles.actionBtn,
-                      {
-                        backgroundColor: theme.accent + '22',
-                        borderWidth: 1,
-                        borderColor: theme.accent + '55',
-                        flexDirection: isRTL ? 'row-reverse' : 'row',
-                        justifyContent: 'space-between',
-                        paddingHorizontal: 16,
-                      },
-                    ]}>
-                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>
-                      {isRTL ? '✨ إحصائياتي' : '✨ My Listening Stats'}
-                    </Text>
-                    <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 13 }}>
-                      {isRTL ? 'ملخص الاستماع ›' : 'Mini Wrapped ›'}
-                    </Text>
+                    key={item.key}
+                    activeOpacity={0.78}
+                    onPress={() => {
+                      if (item.key === 'stats') {
+                        setShowStats(true);
+                        return;
+                      }
+                      setLibrarySection(item.key);
+                      setFilesSelectMode(false);
+                      setSelectedFileIds([]);
+                    }}
+                    style={{
+                      borderRadius: 999,
+                      borderCurve: 'continuous',
+                      shadowColor: active ? theme.accent : '#000000',
+                      shadowOpacity: active ? (isDark ? 0.38 : 0.22) : (isDark ? 0.28 : 0.08),
+                      shadowRadius: active ? 10 : 8,
+                      shadowOffset: { width: 0, height: 3 },
+                      elevation: active ? 6 : 3,
+                    }}>
+                    <View
+                      style={{
+                        borderRadius: 999,
+                        borderCurve: 'continuous',
+                        overflow: 'hidden',
+                        borderWidth: active ? 1.1 : StyleSheet.hairlineWidth,
+                        borderColor: active
+                          ? (isDark ? 'rgba(255,255,255,0.28)' : theme.accent + '66')
+                          : (isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.08)'),
+                      }}>
+                      {IDBlurView ? (
+                        <IDBlurView
+                          blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
+                          blurAlpha={isDark ? 0.90 : 0.94}
+                          style={StyleSheet.absoluteFillObject}
+                        />
+                      ) : null}
+                      <View
+                        pointerEvents="none"
+                        style={[
+                          StyleSheet.absoluteFillObject,
+                          {
+                            backgroundColor: active
+                              ? (isDark ? theme.accent + 'D9' : theme.accent + '1F')
+                              : (isDark ? 'rgba(34,34,38,0.68)' : 'rgba(255,255,255,0.74)'),
+                          },
+                        ]}
+                      />
+                      {LinearGradient ? (
+                        <LinearGradient
+                          pointerEvents="none"
+                          colors={
+                            isDark
+                              ? ['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.01)']
+                              : ['rgba(255,255,255,0.62)', 'rgba(255,255,255,0.08)']
+                          }
+                          start={{ x: 0.5, y: 0 }}
+                          end={{ x: 0.5, y: 1 }}
+                          style={StyleSheet.absoluteFillObject}
+                        />
+                      ) : null}
+                      <View
+                        style={{
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          gap: 7,
+                          paddingVertical: 7,
+                          paddingHorizontal: 12,
+                        }}>
+                        <View
+                          style={{
+                            width: 26,
+                            height: 26,
+                            borderRadius: 13,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundColor: active
+                              ? (isDark ? 'rgba(255,255,255,0.24)' : theme.accent)
+                              : (isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)'),
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: item.icon === '✨' ? 12 : 14,
+                              fontWeight: '800',
+                              color: active
+                                ? '#FFFFFF'
+                                : (isDark ? '#FFFFFF' : '#1C1C1E'),
+                              marginTop: item.icon === '♥' ? 1 : 0,
+                            }}>
+                            {item.icon}
+                          </Text>
+                        </View>
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            fontSize: 13.5,
+                            fontWeight: active ? '800' : '600',
+                            color: active
+                              ? (isDark ? '#FFFFFF' : theme.accent)
+                              : colors.text,
+                          }}>
+                          {item.label}
+                        </Text>
+                        {typeof item.count === 'number' ? (
+                          <View
+                            style={{
+                              minWidth: 20,
+                              height: 20,
+                              borderRadius: 10,
+                              paddingHorizontal: 6,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              backgroundColor: active
+                                ? (isDark ? 'rgba(255,255,255,0.22)' : theme.accent + '22')
+                                : (isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.06)'),
+                            }}>
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '700',
+                                color: active
+                                  ? (isDark ? '#FFFFFF' : theme.accent)
+                                  : colors.textSecondary,
+                              }}>
+                              {item.count}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </View>
                   </TouchableOpacity>
-                </View>
-
-                {[
-                  { key: 'fetcher' as const, label: isRTL ? 'تنزيل الموسيقى' : 'Download Music', count: state.offlineTracks.length, icon: '⇩' },
-                  { key: 'downloaded' as const, label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
-                  { key: 'favorites' as const, label: s.favorites, count: state.favorites.length, icon: '♥' },
-                  { key: 'songs' as const, label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
-                ].map((m) => (
-                  <TouchableOpacity
-                    key={m.key}
-                    onPress={() => setLibrarySection(m.key)}
-                    style={[styles.libRow, { borderBottomColor: theme.border, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                    <Text style={[styles.libIcon, { color: theme.accent }]}>{m.icon}</Text>
-                    <Text style={[styles.libLabel, { textAlign: isRTL ? 'right' : 'left' }]}>{m.label}</Text>
-                    <Text style={{ color: '#8E8E93', fontSize: 15 }}>{m.count}</Text>
-                  </TouchableOpacity>
-                ))}
-              </>
-            )}
+                );
+              })}
+            </ScrollView>
 
             {librarySection === 'fetcher' && (
               <MediaFetcherSection
@@ -4410,9 +4515,9 @@ function AppInner() {
               </View>
             )}
 
-            {(librarySection === 'downloaded' || librarySection === 'favorites' || librarySection === 'songs') && (() => {
+            {(librarySection === 'downloaded' || librarySection === 'menu' || librarySection === 'favorites' || librarySection === 'songs') && (() => {
               const baseList =
-                librarySection === 'downloaded'
+                librarySection === 'downloaded' || librarySection === 'menu'
                   ? state.offlineTracks
                   : librarySection === 'favorites'
                   ? state.favorites
