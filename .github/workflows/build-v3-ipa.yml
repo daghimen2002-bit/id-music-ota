@@ -193,6 +193,16 @@ jobs:
             puts "Xcode project updated with #{native_files.length} native files and v3.0.0-beta settings."
           '
 
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/Pods
+            ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-${{ runner.arch }}-pods-${{ hashFiles('ios/Podfile', 'package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-pods-
+
       - name: Install CocoaPods (RN 0.76.9 classic bridge + Hermes)
         working-directory: ios
         env:
