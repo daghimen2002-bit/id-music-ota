@@ -166,7 +166,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     setListenStatusMsg('');
     setIdentifiedTrack(null);
     try {
-      const resp = await listenAndGetLyrics(track);
+      const resp = await listenAndGetLyrics(track, getPlaybackTime());
       if (resp.ok && resp.result) {
         setSyncedLines(resp.result.synced);
         setPlainLyrics(resp.result.plain);
@@ -179,6 +179,12 @@ export const NowPlayingModal: React.FC<Props> = ({
           isRTL
             ? `تم التعرّف على: ${resp.identified.title} — ${resp.identified.artist}`
             : `Identified: "${resp.identified.title}" by ${resp.identified.artist}`,
+        );
+      } else if (resp.error === 'm4a_too_large') {
+        setListenStatusMsg(
+          isRTL
+            ? 'حجم ملف M4A يتجاوز حد الرفع (3.8 MB) ويتطلب أداة قص مدمجة في تحديث قادم أو تحويله إلى MP3.'
+            : 'This M4A file exceeds the 3.8 MB upload limit and requires a built-in trimmer in a future app build (or converting to MP3).',
         );
       } else if (resp.error === 'file_too_large') {
         setListenStatusMsg(

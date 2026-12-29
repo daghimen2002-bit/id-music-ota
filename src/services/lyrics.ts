@@ -1043,15 +1043,102 @@ export interface ListenLyricsResponse {
 }
 
 const VERCEL_SAFE_UPLOAD_BYTES = 3_800_000;
+const CLIP_SLICE_BYTES = 900_000; // ~900 KB (~22-38s of MP3 audio, well under 3.8 MB limit)
+
+function findMp3FrameSyncOffset(bytes: Uint8Array, maxScan = 65536): number {
+  const limit = Math.min(bytes.length - 4, maxScan);
+  const bitratesV1L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+  const sampleRatesV1 = [44100, 48000, 32000, 0];
+
+  for (let i = 0; i < limit; i += 1) {
+    const b0 = bytes[i];
+    const b1 = bytes[i + 1];
+    if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) continue;
+    const versionBits = (b1 >> 3) & 0x03; // 01 reserved
+    const layerBits = (b1 >> 1) & 0x03; // 00 reserved
+    if (versionBits === 0x01 || layerBits === 0x00) continue;
+
+    const b2 = bytes[i + 2];
+    const brIdx = (b2 >> 4) & 0x0f;
+    const srIdx = (b2 >> 2) & 0x03;
+    if (brIdx === 0 || brIdx === 0x0f || srIdx === 0x03) continue;
+
+    // Verify next frame sync if MPEG-1 Layer III (most common)
+    if (versionBits === 0x03 && layerBits === 0x01) {
+      const br = bitratesV1L3[brIdx] * 1000;
+      const sr = sampleRatesV1[srIdx];
+      const pad = (b2 >> 1) & 0x01;
+      const frameLen = Math.floor((144 * br) / sr) + pad;
+      if (frameLen >= 24 && i + frameLen + 1 < bytes.length) {
+        if (bytes[i + frameLen] === 0xff && (bytes[i + frameLen + 1] & 0xe0) === 0xe0) {
+          return i;
+        }
+        continue;
+      }
+    }
+    return i;
+  }
+  return 0;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < len ? bytes[i + 1] : 0;
+    const b2 = i + 2 < len ? bytes[i + 2] : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += chars[(n >> 18) & 63];
+    out += chars[(n >> 12) & 63];
+    out += i + 1 < len ? chars[(n >> 6) & 63] : '=';
+    out += i + 2 < len ? chars[n & 63] : '=';
+  }
+  return out;
+}
+
+function blobSliceToBytes(blob: Blob, start: number, end: number): Promise<Uint8Array | null> {
+  return new Promise((resolve) => {
+    try {
+      const sliced = blob.slice(start, end);
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (reader.result instanceof ArrayBuffer) {
+          resolve(new Uint8Array(reader.result));
+        } else {
+          resolve(null);
+        }
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsArrayBuffer(sliced);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function getId3v2HeaderSize(head: Uint8Array): number {
+  if (head.length < 10) return 0;
+  if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) {
+    const sz =
+      ((head[6] & 0x7f) << 21) |
+      ((head[7] & 0x7f) << 14) |
+      ((head[8] & 0x7f) << 7) |
+      (head[9] & 0x7f);
+    return 10 + sz;
+  }
+  return 0;
+}
 
 /**
- * Sends a local audio sample (FormData, <=3.8MB direct or ~1.85MB MP3 slice) or online track ID/URL
- * to media-api POST /lyrics/listen for keyless Shazam recognition + LRCLIB/lyrics.ovh lookup.
+ * Sends a local audio sample (FormData, <=3.8MB direct or ~900KB frame-aligned MP3 clip at ~32% / ~55%)
+ * or online track ID/URL to media-api POST /lyrics/listen for keyless Shazam recognition + LRCLIB/lyrics.ovh lookup.
  */
-export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResponse> {
+export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Promise<ListenLyricsResponse> {
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 32000);
+  const timer = setTimeout(() => ctrl.abort(), 35000);
   try {
     const localUriRaw = track.localPath || (track.streamURL?.startsWith('file://') ? track.streamURL : '');
     let res: Response | null = null;
@@ -1061,7 +1148,7 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
       const extMatch = uri.match(/\.([a-z0-9]{2,5})(?:\?|$)/i);
       const ext = (extMatch?.[1] || 'm4a').toLowerCase();
       const mime =
-        ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : 'audio/mp4';
+        ext === 'mp3' ? 'audio/mpeg' : ext === 'aac' ? 'audio/aac' : ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : 'audio/mp4';
 
       let fileSize = 0;
       let blobRef: Blob | null = null;
@@ -1074,20 +1161,49 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
       }
 
       if (fileSize > VERCEL_SAFE_UPLOAD_BYTES) {
-        // Large offline file (>3.8MB):
-        if (ext === 'mp3' && blobRef && typeof blobRef.slice === 'function') {
-          const start = Math.floor(fileSize * 0.18);
-          const end = Math.min(fileSize, start + 1_850_000);
-          const sliceBlob = blobRef.slice(start, end, 'audio/mpeg');
-          const form = new FormData();
-          form.append('file', sliceBlob as any);
-          form.append('track_id', track.id);
-          if (track.duration) form.append('duration', String(Math.round(track.duration)));
-          res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
-            method: 'POST',
-            body: form,
-            signal: ctrl.signal,
-          });
+        if ((ext === 'mp3' || ext === 'aac') && blobRef && typeof blobRef.slice === 'function') {
+          const headBytes = await blobSliceToBytes(blobRef, 0, Math.min(fileSize, 64));
+          const id3Skip = headBytes ? getId3v2HeaderSize(headBytes) : 0;
+          const audioStart = Math.min(fileSize - 1, Math.max(0, id3Skip));
+          const audioLen = Math.max(0, fileSize - audioStart);
+
+          // Primary window: ~32% into the track (vocals + music, skipping intro)
+          // Fallback window: near currentTime if paused mid-song (25s..dur-30s), otherwise ~55%
+          const dur = Number(track.duration || 0);
+          const hasMidPause = dur > 60 && currentTimeSec >= 25 && currentTimeSec <= dur - 30;
+          const fallbackRatio = hasMidPause
+            ? Math.max(0.20, Math.min(0.75, currentTimeSec / dur))
+            : 0.55;
+          const ratios = [0.32, fallbackRatio];
+
+          for (let attempt = 0; attempt < ratios.length; attempt += 1) {
+            if (ctrl.signal.aborted) break;
+            const rawStart = audioStart + Math.floor(audioLen * ratios[attempt]);
+            const clampedStart = Math.max(audioStart, Math.min(Math.max(audioStart, fileSize - CLIP_SLICE_BYTES), rawStart));
+            const end = Math.min(fileSize, clampedStart + CLIP_SLICE_BYTES);
+            const rawSlice = await blobSliceToBytes(blobRef, clampedStart, end);
+            if (!rawSlice || rawSlice.length < 4096) continue;
+
+            const syncOffset = ext === 'mp3' ? findMp3FrameSyncOffset(rawSlice) : 0;
+            const aligned = syncOffset > 0 && rawSlice.length - syncOffset > 4096 ? rawSlice.subarray(syncOffset) : rawSlice;
+            const b64 = uint8ToBase64(aligned);
+            const dataUri = `data:${mime};base64,${b64}`;
+
+            const form = new FormData();
+            form.append('file', { uri: dataUri, name: `clip.${ext}`, type: mime } as any);
+            form.append('track_id', track.id);
+            if (track.duration) form.append('duration', String(Math.round(track.duration)));
+
+            res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
+              method: 'POST',
+              body: form,
+              signal: ctrl.signal,
+            });
+            if (res.status === 413) break;
+            const attemptData = await res.clone().json().catch(() => null);
+            if (attemptData?.ok) break;
+            if (attempt === 0 && ratios[1] === ratios[0]) break;
+          }
         } else if (track.youtubeVideoId || (track.externalURL && /^https?:\/\//i.test(track.externalURL))) {
           // Safe fallback for large M4A/MP4 downloaded from online: sample stream server-side without breaking container
           res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
@@ -1103,7 +1219,7 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
         } else {
           return {
             ok: false,
-            error: 'file_too_large',
+            error: ext === 'm4a' || ext === 'mp4' ? 'm4a_too_large' : 'file_too_large',
             detail: 'Large M4A/AAC file exceeds 3.8MB serverless upload limit.',
           };
         }
@@ -1168,6 +1284,11 @@ export async function listenAndGetLyrics(track: Track): Promise<ListenLyricsResp
         : 'recognized-lrclib';
 
     await saveCacheEntry(track.id, { rawSynced, plain, src, sig });
+    if (data.identified?.title) {
+      const idSig = `${normText(String(data.identified.title))}|${normText(String(data.identified.artist || ''))}`;
+      const idKey = `meta:${normText(String(data.identified.artist || ''))}|${normText(String(data.identified.title))}`;
+      await saveCacheEntry(idKey, { rawSynced, plain, src, sig: idSig });
+    }
     return {
       ok: true,
       result: {
