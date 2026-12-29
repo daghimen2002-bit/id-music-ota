@@ -4,6 +4,7 @@ import {
   Alert,
   AppState,
   Clipboard,
+  Image,
   InteractionManager,
   KeyboardAvoidingView,
   Linking,
@@ -4997,46 +4998,58 @@ function AppInner() {
                     <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 13 }}>
                       <View
                         style={{
-                          width: 52,
-                          height: 52,
-                          borderRadius: 26,
+                          width: 54,
+                          height: 54,
+                          borderRadius: 27,
+                          overflow: 'hidden',
                           backgroundColor: theme.accent + (isDark ? '33' : '1F'),
-                          borderWidth: 1.5,
+                          borderWidth: 2,
                           borderColor: theme.accent + '66',
                           alignItems: 'center',
                           justifyContent: 'center',
                           flexShrink: 0,
                         }}>
-                        <Text style={{ color: isDark ? '#FFFFFF' : theme.accent, fontSize: 19, fontWeight: '800', letterSpacing: 0.5 }}>
-                          {(cloudSession.displayName || cloudSession.email || 'ID')
-                            .trim()
-                            .split(/\s+/)
-                            .slice(0, 2)
-                            .map((w) => w[0]?.toUpperCase() || '')
-                            .join('') || 'ID'}
-                        </Text>
+                        {cloudSession.photoURL && /^https?:\/\//i.test(cloudSession.photoURL) ? (
+                          <Image
+                            source={{ uri: cloudSession.photoURL }}
+                            style={{ width: 54, height: 54, borderRadius: 27 }}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <Text style={{ color: isDark ? '#FFFFFF' : theme.accent, fontSize: 19, fontWeight: '800', letterSpacing: 0.5 }}>
+                            {(cloudSession.displayName || cloudSession.email || 'ID')
+                              .trim()
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((w) => w[0]?.toUpperCase() || '')
+                              .join('') || 'ID'}
+                          </Text>
+                        )}
                       </View>
                       <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <Text numberOfLines={1} style={{ color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2 }}>
-                          {cloudSession.displayName}
-                        </Text>
+                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8, width: '100%' }}>
+                          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2 }}>
+                            {cloudSession.displayName}
+                          </Text>
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2.5,
+                              borderRadius: 999,
+                              backgroundColor: isDark ? 'rgba(52,199,89,0.20)' : 'rgba(22,163,74,0.13)',
+                              flexDirection: isRTL ? 'row-reverse' : 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              flexShrink: 0,
+                            }}>
+                            <View style={{ width: 5.5, height: 5.5, borderRadius: 3, backgroundColor: '#22C55E' }} />
+                            <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 10.5, fontWeight: '700' }}>
+                              {isRTL ? 'متصل' : 'Synced'}
+                            </Text>
+                          </View>
+                        </View>
                         <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
                           {cloudSession.email}
-                        </Text>
-                      </View>
-                      <View
-                        style={{
-                          paddingHorizontal: 9,
-                          paddingVertical: 4,
-                          borderRadius: 999,
-                          backgroundColor: isDark ? 'rgba(52,199,89,0.18)' : 'rgba(22,163,74,0.12)',
-                          flexDirection: isRTL ? 'row-reverse' : 'row',
-                          alignItems: 'center',
-                          gap: 4,
-                        }}>
-                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#22C55E' }} />
-                        <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 11, fontWeight: '700' }}>
-                          {isRTL ? 'متصل' : 'Synced'}
                         </Text>
                       </View>
                     </View>
@@ -5461,8 +5474,8 @@ function AppInner() {
                           {wifiRunning && wifiUrl
                             ? wifiUrl
                             : isRTL
-                            ? 'ارفع MP3/M4A/MP4 من المتصفح'
-                            : 'Upload MP3/M4A/MP4 from a browser'}
+                            ? 'ارفع الصوت والفيديو من المتصفح'
+                            : 'Upload audio & video via browser'}
                         </Text>
                       </View>
                       <Switch
@@ -5580,7 +5593,7 @@ function AppInner() {
                               ? (isRTL ? 'الجلسة منتهية — اضغط لإعادة الاتصال' : 'Session expired — tap to reconnect')
                               : ytmConnected
                                 ? (ytmSyncCount > 0
-                                    ? (isRTL ? `متصل · تمت مزامنة ${ytmSyncCount} أغنية` : `Connected · ${ytmSyncCount} tracks synced`)
+                                    ? (isRTL ? `تمت مزامنة ${ytmSyncCount} أغنية` : `${ytmSyncCount} tracks synced`)
                                     : (isRTL ? 'متصل' : 'Connected'))
                                 : (isRTL ? 'ربط السجل والأغاني المفضلة' : 'Sync your watch history & mixes')}
                           </Text>
@@ -5831,14 +5844,18 @@ function AppInner() {
                     style={{
                       width: 44,
                       height: 44,
-                      borderRadius: 14,
+                      borderRadius: 13,
                       borderCurve: 'continuous',
-                      backgroundColor: isDark ? 'rgba(37, 211, 102, 0.18)' : 'rgba(37, 211, 102, 0.13)',
+                      backgroundColor: '#25D366',
                       alignItems: 'center',
                       justifyContent: 'center',
                       flexShrink: 0,
+                      shadowColor: '#25D366',
+                      shadowOpacity: 0.35,
+                      shadowRadius: 8,
+                      shadowOffset: { width: 0, height: 3 },
                     }}>
-                    <WhatsAppIcon size={24} color="#25D366" />
+                    <WhatsAppIcon size={25} color="#FFFFFF" />
                   </View>
                   <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                     <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>
