@@ -4452,7 +4452,7 @@ function AppInner() {
                       {IDBlurView ? (
                         <IDBlurView
                           blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
-                          blurAlpha={isDark ? 0.62 : 0.58}
+                          blurAlpha={isDark ? 0.88 : 0.86}
                           style={StyleSheet.absoluteFillObject}
                         />
                       ) : null}
@@ -4462,8 +4462,8 @@ function AppInner() {
                           StyleSheet.absoluteFillObject,
                           {
                             backgroundColor: active
-                              ? (isDark ? theme.accent + 'C4' : theme.accent + '22')
-                              : (isDark ? 'rgba(32,34,42,0.34)' : 'rgba(255,255,255,0.28)'),
+                              ? (isDark ? theme.accent + 'D4' : theme.accent + '28')
+                              : (isDark ? 'rgba(20,22,28,0.66)' : 'rgba(248,250,252,0.78)'),
                           },
                         ]}
                       />
@@ -6440,7 +6440,7 @@ function AppInner() {
               {IDBlurView ? (
                 <IDBlurView
                   blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
-                  blurAlpha={isDark ? 0.62 : 0.58}
+                  blurAlpha={isDark ? 0.88 : 0.86}
                   style={StyleSheet.absoluteFillObject}
                 />
               ) : null}
@@ -6448,7 +6448,7 @@ function AppInner() {
                 pointerEvents="none"
                 style={[
                   StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(30,32,40,0.34)' : 'rgba(255,255,255,0.28)' },
+                  { backgroundColor: isDark ? 'rgba(20,22,28,0.68)' : 'rgba(248,250,252,0.78)' },
                 ]}
               />
               {LinearGradient ? (

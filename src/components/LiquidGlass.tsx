@@ -60,37 +60,37 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
     const blurAlpha =
       variant === 'backdrop'
         ? isDark
-          ? 0.48
-          : 0.42
+          ? 0.56
+          : 0.48
         : variant === 'pill'
           ? isDark
-            ? 0.62
-            : 0.58
+            ? 0.88
+            : 0.86
           : variant === 'card'
             ? isDark
-              ? 0.64
-              : 0.60
+              ? 0.86
+              : 0.84
             : isDark
-              ? 0.72
-              : 0.68;
+              ? 0.90
+              : 0.88;
 
     const resolvedTint =
       tintColor ||
       (variant === 'backdrop'
         ? isDark
-          ? 'rgba(0,0,0,0.34)'
-          : 'rgba(15,23,42,0.16)'
+          ? 'rgba(0,0,0,0.42)'
+          : 'rgba(15,23,42,0.22)'
         : variant === 'card'
           ? isDark
-            ? 'rgba(28,30,38,0.32)'
-            : 'rgba(255,255,255,0.30)'
+            ? 'rgba(20,22,28,0.62)'
+            : 'rgba(248,250,252,0.74)'
           : variant === 'pill'
             ? isDark
-              ? 'rgba(30,32,40,0.34)'
-              : 'rgba(255,255,255,0.28)'
+              ? 'rgba(20,22,28,0.68)'
+              : 'rgba(248,250,252,0.78)'
             : isDark
-              ? 'rgba(22,24,30,0.48)'
-              : 'rgba(248,250,253,0.46)');
+              ? 'rgba(18,20,26,0.74)'
+              : 'rgba(248,250,252,0.82)');
 
     const outerBorder =
       borderColor ||
