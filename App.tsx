@@ -3706,7 +3706,7 @@ function AppInner() {
                   </Text>,
                   () => {
                     setContextMenuTrack(null);
-                    setTimeout(() => setDownloadSheetTrack(resolved), 180);
+                    setDownloadSheetTrack(resolved);
                   },
                   Boolean(downloaded),
                 )}
@@ -5088,7 +5088,12 @@ function AppInner() {
         onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
         onToggleHaptics={() => persist((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }))}
         onChangeSpeed={(r) => { setPlaybackSpeed(r); NativeAudio.setRate(r); }}
-        onDownload={() => currentTrack && setDownloadSheetTrack(currentTrack)}
+        onDownload={() => {
+          if (!currentTrack) return;
+          const t = currentTrack;
+          setShowNowPlaying(false);
+          setDownloadSheetTrack(t);
+        }}
         onSelectTrack={(t) => playTrack(t, queue)}
         onClearQueue={() => currentTrack && setQueue([currentTrack])}
         onMoveQueueItem={handleMoveQueueItem}
