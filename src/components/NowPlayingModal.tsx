@@ -25,11 +25,12 @@ import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProg
 import { getContrastTextColor } from '../theme/ThemeContext';
 import LinearGradient from 'react-native-linear-gradient';
 import {
+  IDBlurView,
   IDRoutePickerView,
-  IDVolumeSliderView,
   NativeAudioEngine,
   NativeAudioTools,
   NativeDevice,
+  NativeFileSystem,
   NativeHaptics,
   NativeVideoCover,
 } from '../services/nativeV3';
@@ -149,6 +150,29 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [eqEnabled, setEqEnabled] = useState(false);
   const [eqPreset, setEqPreset] = useState<'flat' | 'bass' | 'vocal' | 'treble' | 'night'>('flat');
   const [bassBoostDb, setBassBoostDb] = useState(0);
+  const [showToolsBar, setShowToolsBar] = useState(false);
+  const toolsAnim = useRef(new Animated.Value(0)).current;
+
+  const toggleToolsBar = (force?: boolean) => {
+    const next = typeof force === 'boolean' ? force : !showToolsBar;
+    hapticTap('selection');
+    setShowToolsBar(next);
+    Animated.spring(toolsAnim, {
+      toValue: next ? 1 : 0,
+      useNativeDriver: true,
+      damping: 18,
+      stiffness: 240,
+      mass: 0.7,
+    }).start();
+  };
+
+  const cycleSpeed = () => {
+    const speeds = [1, 1.25, 1.5, 2, 0.75];
+    const idx = speeds.findIndex((x) => Math.abs(x - playbackSpeed) < 0.01);
+    const next = speeds[(idx + 1) % speeds.length];
+    hapticTap('selection');
+    onChangeSpeed(next);
+  };
 
   const hapticTap = (kind: 'light' | 'medium' | 'selection' = 'light') => {
     try {
@@ -265,9 +289,37 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   const handleListenForLyrics = async () => {
     if (!track || listeningAudio) return;
-    setListeningAudio(true);
     setListenStatusMsg('');
     setIdentifiedTrack(null);
+
+    const isLocal = track.source === 'local' || Boolean(track.localPath) || Boolean(track.localFileName);
+    if (isLocal) {
+      const rawPath = (track.localPath || '').replace(/^file:\/\//i, '');
+      if (rawPath && NativeFileSystem?.statFile) {
+        try {
+          const st = await NativeFileSystem.statFile(rawPath);
+          if (!st?.exists || Number(st?.size || 0) <= 0) {
+            setListenStatusMsg(
+              isRTL
+                ? 'الملف الصوتي غير موجود أو فارغ على الجهاز. أعد استيراده.'
+                : 'Audio file is missing or empty on device. Please re-import it.',
+            );
+            return;
+          }
+        } catch {}
+      }
+      const effectiveDur = Math.max(Number(track.duration || 0), Number(duration || 0));
+      if (effectiveDur <= 0) {
+        setListenStatusMsg(
+          isRTL
+            ? 'مدة هذا الملف غير صالحة (0:00). تأكد من أن الملف الصوتي سليم.'
+            : 'Invalid audio duration (0:00). Please make sure this file is playable.',
+        );
+        return;
+      }
+    }
+
+    setListeningAudio(true);
     try {
       const resp = await listenAndGetLyrics(track, getPlaybackTime());
       const promptSaveIdentified = (idInfo: { title: string; artist?: string; coverUrl?: string | null }) => {
@@ -1226,18 +1278,8 @@ export const NowPlayingModal: React.FC<Props> = ({
             </View>
             <View style={styles.timeRow}>
               <Text style={styles.timeTxt}>{fmtTime(shownTime)}</Text>
-              <Text style={[styles.timeTxt, (supportsHaptics && hapticsEnabled && (hapticsState === 'synced' || hapticsState === 'apple')) && { color: '#FFFFFF' }]}>
-                {isBuffering
-                  ? '•••'
-                  : playbackSpeed !== 1
-                  ? `${playbackSpeed}×`
-                  : hapticsState === 'apple'
-                  ? (isRTL ? 'اهتزاز آبل ✓' : 'Apple Haptics ✓')
-                  : supportsHaptics && hapticsEnabled && hapticsState === 'analyzing'
-                  ? s.hapticsAnalyzing
-                  : supportsHaptics && hapticsEnabled && hapticsState === 'synced'
-                  ? s.hapticsSynced
-                  : ''}
+              <Text style={styles.timeTxt}>
+                {isBuffering ? '•••' : playbackSpeed !== 1 ? `${playbackSpeed}×` : ''}
               </Text>
               <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - shownTime))}</Text>
             </View>
@@ -1248,129 +1290,143 @@ export const NowPlayingModal: React.FC<Props> = ({
             )}
           </View>
 
-          {/* Transport Controls (strict LTR: Shuffle | Prev | -10s | Play/Pause | +10s | Next | Repeat) */}
-          <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 2 }]}>
-            <TouchableOpacity onPress={() => { hapticTap('selection'); onToggleShuffle(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
-              <Text style={[styles.sideIcon, { fontSize: 18, padding: 4, color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
+          {/* Clean Transport Controls (strict LTR: Shuffle | Prev | Play/Pause | Next | Repeat) */}
+          <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingHorizontal: 6 }]}>
+            <TouchableOpacity onPress={() => { hapticTap('selection'); onToggleShuffle(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 34, alignItems: 'center' }}>
+              <Text style={[styles.sideIcon, { fontSize: 19, padding: 4, color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('light'); onPrev(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
-              <PrevIcon size={24} color="#FFFFFF" />
+            <TouchableOpacity onPress={() => { hapticTap('light'); onPrev(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 42, height: 42, alignItems: 'center', justifyContent: 'center' }}>
+              <PrevIcon size={26} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('light'); seekBy(-10); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek backward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
-              <SeekBack10Icon size={24} color="#FFFFFF" />
+            <TouchableOpacity onPress={() => { hapticTap('medium'); onTogglePlay(); }} activeOpacity={0.82} style={[styles.playBtn, { width: 64, height: 64, borderRadius: 32 }]}>
+              {isPlaying ? <PauseIcon size={28} color="#FFFFFF" /> : <PlayIcon size={28} color="#FFFFFF" />}
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('medium'); onTogglePlay(); }} activeOpacity={0.8} style={[styles.playBtn, { width: 58, height: 58, borderRadius: 29 }]}>
-              {isPlaying ? <PauseIcon size={26} color="#FFFFFF" /> : <PlayIcon size={26} color="#FFFFFF" />}
+            <TouchableOpacity onPress={() => { hapticTap('light'); onNext(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 42, height: 42, alignItems: 'center', justifyContent: 'center' }}>
+              <NextIcon size={26} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('light'); seekBy(10); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek forward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
-              <SeekForward10Icon size={24} color="#FFFFFF" />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('light'); onNext(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
-              <NextIcon size={24} color="#FFFFFF" />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('selection'); onCycleRepeat(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
-              <Text style={[styles.sideIcon, { fontSize: 18, padding: 4, color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
+            <TouchableOpacity onPress={() => { hapticTap('selection'); onCycleRepeat(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 34, alignItems: 'center' }}>
+              <Text style={[styles.sideIcon, { fontSize: 19, padding: 4, color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
                 {repeatMode === 'one' ? '↻1' : '↻'}
               </Text>
             </TouchableOpacity>
           </View>
 
-          {/* Speed Pills */}
-          <View style={styles.utilRow}>
-            {[0.75, 1, 1.25, 1.5, 2].map((r) => (
-              <TouchableOpacity
-                key={r}
-                onPress={() => { hapticTap('selection'); onChangeSpeed(r); }}
-                style={[styles.tinyPill, playbackSpeed === r && { backgroundColor: accent }]}>
-                <Text style={[styles.tinyTxt, playbackSpeed === r && { color: getContrastTextColor(accent) }]}>{r}×</Text>
-              </TouchableOpacity>
-            ))}
+          {/* Single Sleek Expandable Tools Trigger (Default Minimal View) */}
+          <View style={styles.toolsAnchor}>
+            <TouchableOpacity
+              onPress={() => toggleToolsBar()}
+              activeOpacity={0.8}
+              accessibilityLabel={isRTL ? 'الأدوات' : 'Player Tools'}
+              hitSlop={{ top: 10, bottom: 10, left: 16, right: 16 }}
+              style={[
+                styles.toolsToggleBtn,
+                showToolsBar && { backgroundColor: accent + '38', borderColor: accent },
+              ]}>
+              <Text style={{ color: showToolsBar ? '#FFFFFF' : 'rgba(255,255,255,0.85)', fontSize: 18, fontWeight: '700', letterSpacing: 1 }}>
+                {showToolsBar ? '✕' : '⋯'}
+              </Text>
+            </TouchableOpacity>
           </View>
+        </SafeAreaView>
 
-          {/* Native iOS System Volume Slider */}
-          {IDVolumeSliderView ? (
-            <View style={styles.volumeRow} pointerEvents="box-none">
-              <Text style={styles.volGlyph}>🔈</Text>
-              <IDVolumeSliderView style={styles.volumeSlider} />
-              <Text style={styles.volGlyph}>🔊</Text>
-            </View>
-          ) : null}
-
-          {/* Bottom Compact Vector Icon Buttons (Haptics, Sleep Timer, EQ, AirPlay, Video) */}
-          <View style={styles.bottomBar}>
-            {supportsHaptics && (
+        {/* Compact Floating Glass Icon Pill Bar (Tap outside or toggle to collapse) */}
+        {showToolsBar && (
+          <View style={styles.toolsBackdrop} pointerEvents="box-none">
+            <TouchableOpacity
+              activeOpacity={1}
+              onPress={() => toggleToolsBar(false)}
+              style={StyleSheet.absoluteFillObject}
+            />
+            <Animated.View
+              style={[
+                styles.toolsFloatingPill,
+                {
+                  opacity: toolsAnim,
+                  transform: [
+                    { translateY: toolsAnim.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) },
+                    { scale: toolsAnim.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) },
+                  ],
+                },
+              ]}>
+              {IDBlurView ? (
+                <IDBlurView
+                  blurStyle="systemUltraThinMaterialDark"
+                  style={[StyleSheet.absoluteFillObject, { borderRadius: 28 }]}
+                />
+              ) : null}
               <TouchableOpacity
                 onPress={() => { hapticTap('selection'); onToggleHaptics(); }}
-                onLongPress={() => { hapticTap('medium'); setShowHapticPicker(true); }}
-                delayLongPress={280}
-                activeOpacity={0.75}
-                accessibilityLabel={isRTL ? 'الاهتزاز' : 'Haptics'}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                style={[
-                  styles.iconCircleBtn,
-                  hapticsEnabled && { backgroundColor: accent + '33', borderColor: accent },
-                ]}>
+                onLongPress={() => { toggleToolsBar(false); hapticTap('medium'); setShowHapticPicker(true); }}
+                delayLongPress={260}
+                activeOpacity={0.78}
+                accessibilityLabel={isRTL ? 'الاهتزاز' : 'Beat / Haptics'}
+                style={[styles.toolPillIcon, hapticsEnabled && { backgroundColor: accent + '40', borderColor: accent }]}>
                 <HapticsWaveIcon
                   size={20}
-                  color={hapticsEnabled ? accent : 'rgba(255,255,255,0.72)'}
+                  color={hapticsEnabled ? accent : 'rgba(255,255,255,0.82)'}
                   active={hapticsEnabled}
                 />
               </TouchableOpacity>
-            )}
-            <TouchableOpacity
-              onPress={() => { hapticTap('selection'); onSetSleep(sleepMinLeft > 0 ? 0 : 30); }}
-              activeOpacity={0.75}
-              accessibilityLabel={isRTL ? 'مؤقت النوم' : 'Sleep Timer'}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={[
-                styles.iconCircleBtn,
-                sleepMinLeft > 0 && { backgroundColor: accent + '33', borderColor: accent },
-              ]}>
-              <SleepMoonIcon
-                size={19}
-                color={sleepMinLeft > 0 ? accent : 'rgba(255,255,255,0.72)'}
-                bgColor={sleepMinLeft > 0 ? '#1A1A22' : '#141418'}
-              />
-              {sleepMinLeft > 0 && (
-                <View style={[styles.sleepBadge, { backgroundColor: accent }]}>
-                  <Text style={[styles.sleepBadgeTxt, { color: getContrastTextColor(accent) }]}>
-                    {isRTL ? `${sleepMinLeft}د` : `${sleepMinLeft}m`}
-                  </Text>
-                </View>
-              )}
-            </TouchableOpacity>
-            {NativeAudioEngine ? (
+
               <TouchableOpacity
-                onPress={() => { hapticTap('selection'); setShowEQ(true); }}
-                activeOpacity={0.75}
-                accessibilityLabel={isRTL ? 'معادل الصوت' : 'EQ & Bass Boost'}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                style={[
-                  styles.iconCircleBtn,
-                  eqEnabled && { backgroundColor: accent + '33', borderColor: accent },
-                ]}>
-                <Text style={{ color: eqEnabled ? accent : 'rgba(255,255,255,0.82)', fontSize: 12.5, fontWeight: '900' }}>
-                  EQ
+                onPress={() => { hapticTap('selection'); onSetSleep(sleepMinLeft > 0 ? 0 : 30); }}
+                activeOpacity={0.78}
+                accessibilityLabel={isRTL ? 'مؤقت النوم' : 'Sleep Timer'}
+                style={[styles.toolPillIcon, sleepMinLeft > 0 && { backgroundColor: accent + '40', borderColor: accent }]}>
+                <SleepMoonIcon
+                  size={19}
+                  color={sleepMinLeft > 0 ? accent : 'rgba(255,255,255,0.82)'}
+                  bgColor={sleepMinLeft > 0 ? '#1A1A22' : '#181820'}
+                />
+                {sleepMinLeft > 0 && (
+                  <View style={[styles.sleepBadge, { backgroundColor: accent }]}>
+                    <Text style={[styles.sleepBadgeTxt, { color: getContrastTextColor(accent) }]}>
+                      {isRTL ? `${sleepMinLeft}د` : `${sleepMinLeft}m`}
+                    </Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+
+              {NativeAudioEngine ? (
+                <TouchableOpacity
+                  onPress={() => { toggleToolsBar(false); hapticTap('selection'); setShowEQ(true); }}
+                  activeOpacity={0.78}
+                  accessibilityLabel={isRTL ? 'معادل الصوت' : 'EQ'}
+                  style={[styles.toolPillIcon, eqEnabled && { backgroundColor: accent + '40', borderColor: accent }]}>
+                  <Text style={{ color: eqEnabled ? accent : 'rgba(255,255,255,0.88)', fontSize: 12, fontWeight: '900' }}>
+                    EQ
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {IDRoutePickerView ? (
+                <View style={styles.toolPillIcon}>
+                  <IDRoutePickerView style={{ width: 24, height: 24 }} tintColor="#FFFFFFDD" activeTintColor={accent} />
+                </View>
+              ) : null}
+
+              <TouchableOpacity
+                onPress={cycleSpeed}
+                activeOpacity={0.78}
+                accessibilityLabel={isRTL ? 'سرعة التشغيل' : 'Playback Speed'}
+                style={[styles.toolPillIcon, Math.abs(playbackSpeed - 1) > 0.01 && { backgroundColor: accent + '40', borderColor: accent }]}>
+                <Text style={{ color: Math.abs(playbackSpeed - 1) > 0.01 ? accent : '#FFFFFFEE', fontSize: 12, fontWeight: '800' }}>
+                  {playbackSpeed}×
                 </Text>
               </TouchableOpacity>
-            ) : null}
-            {IDRoutePickerView ? (
-              <View style={styles.iconCircleBtn}>
-                <IDRoutePickerView style={{ width: 26, height: 26 }} tintColor="#FFFFFFCC" activeTintColor={accent} />
-              </View>
-            ) : null}
-            {isVideoTrack && NativeVideoCover?.presentFullScreenVideo ? (
-              <TouchableOpacity
-                onPress={openVideoFullScreen}
-                activeOpacity={0.75}
-                accessibilityLabel={isRTL ? 'عرض الفيديو' : 'Full-Screen Video'}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                style={styles.iconCircleBtn}>
-                <Text style={{ color: '#FFFFFFDD', fontSize: 15 }}>⛶</Text>
-              </TouchableOpacity>
-            ) : null}
+
+              {isVideoTrack && NativeVideoCover?.presentFullScreenVideo ? (
+                <TouchableOpacity
+                  onPress={() => { toggleToolsBar(false); openVideoFullScreen(); }}
+                  activeOpacity={0.78}
+                  accessibilityLabel={isRTL ? 'عرض الفيديو' : 'Full-Screen Video'}
+                  style={styles.toolPillIcon}>
+                  <Text style={{ color: '#FFFFFFEE', fontSize: 15 }}>⛶</Text>
+                </TouchableOpacity>
+              ) : null}
+            </Animated.View>
           </View>
-        </SafeAreaView>
+        )}
 
         {/* Compact Frosted Haptic Intensity Picker Popover (Long-Press) */}
         {showHapticPicker && (
@@ -1730,5 +1786,54 @@ const styles = StyleSheet.create({
   volGlyph: {
     fontSize: 12,
     opacity: 0.72,
+  },
+  toolsAnchor: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 2,
+    paddingBottom: 4,
+  },
+  toolsToggleBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolsBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    paddingBottom: 92,
+    zIndex: 35,
+  },
+  toolsFloatingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 28,
+    backgroundColor: 'rgba(20, 20, 28, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.4,
+    shadowRadius: 18,
+  },
+  toolPillIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

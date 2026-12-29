@@ -1,11 +1,21 @@
-import { NativeYouTubeAuth } from './nativeV3';
+import { FastKV, NativeYouTubeAuth } from './nativeV3';
 import type { Track } from '../types';
+
+const YTM_CACHE_KEY = 'idmusic_ytm_personal_v1';
 
 export interface YouTubeAuthState {
   signedIn: boolean;
   cookieCount: number;
   cookieHeader: string;
   cookies: Record<string, string>;
+}
+
+export interface YouTubePersonalResult {
+  history: Track[];
+  home: Track[];
+  signedIn: boolean;
+  status: 'ok' | 'expired' | 'signed_out' | 'error';
+  httpStatus?: number;
 }
 
 /**
@@ -100,11 +110,29 @@ function sha1Hex(input: string): string {
   return [h0, h1, h2, h3, h4].map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
 }
 
-export function buildSAPISIDHash(cookies: Record<string, string>, origin = 'https://music.youtube.com'): string {
+function parseCookieHeaderMap(cookieHeader: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (!cookieHeader) return map;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k && v) map[k] = v;
+  }
+  return map;
+}
+
+export function buildSAPISIDHash(
+  cookies: Record<string, string>,
+  cookieHeader = '',
+  origin = 'https://music.youtube.com',
+): string {
+  const parsed = cookieHeader ? { ...parseCookieHeaderMap(cookieHeader), ...cookies } : cookies;
   const sapisid =
-    cookies['SAPISID'] ||
-    cookies['__Secure-3PAPISID'] ||
-    cookies['__Secure-1PAPISID'] ||
+    parsed['SAPISID'] ||
+    parsed['__Secure-3PAPISID'] ||
+    parsed['__Secure-1PAPISID'] ||
     '';
   if (!sapisid) return '';
   const ts = Math.floor(Date.now() / 1000);
@@ -116,22 +144,50 @@ export async function getYouTubeMusicAuthState(): Promise<YouTubeAuthState | nul
   if (!NativeYouTubeAuth?.getYouTubeMusicCookies) return null;
   try {
     const res = await NativeYouTubeAuth.getYouTubeMusicCookies();
-    const cookies: Record<string, string> =
+    const rawCookies: Record<string, string> =
       res && res.cookies && typeof res.cookies === 'object' && !Array.isArray(res.cookies)
         ? res.cookies
         : {};
     const cookieHeader = typeof res?.cookieHeader === 'string' ? res.cookieHeader : '';
+    const cookies = cookieHeader ? { ...parseCookieHeaderMap(cookieHeader), ...rawCookies } : rawCookies;
     const cookieCount = typeof res?.cookieCount === 'number' ? res.cookieCount : Object.keys(cookies).length;
     const signedIn = Boolean(
       res?.signedIn ||
         cookies['SAPISID'] ||
         cookies['__Secure-3PAPISID'] ||
+        cookies['__Secure-1PAPISID'] ||
         cookies['SID'],
     );
     return { signedIn, cookieCount, cookieHeader, cookies };
   } catch {
     return null;
   }
+}
+
+export function loadCachedYouTubeMusicPersonalTracks(): { history: Track[]; home: Track[] } {
+  try {
+    const raw = FastKV.getString(YTM_CACHE_KEY);
+    if (!raw) return { history: [], home: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      history: Array.isArray(parsed?.history) ? parsed.history : [],
+      home: Array.isArray(parsed?.home) ? parsed.home : [],
+    };
+  } catch {
+    return { history: [], home: [] };
+  }
+}
+
+function saveCachedYouTubeMusicPersonalTracks(history: Track[], home: Track[]): void {
+  try {
+    FastKV.set(YTM_CACHE_KEY, JSON.stringify({ history: history.slice(0, 27), home: home.slice(0, 27), ts: Date.now() }));
+  } catch {}
+}
+
+export function clearCachedYouTubeMusicPersonalTracks(): void {
+  try {
+    FastKV.delete(YTM_CACHE_KEY);
+  } catch {}
 }
 
 function getRunsText(node: any): string {
@@ -157,7 +213,6 @@ function pickBestThumb(thumbs: any): string {
 function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
   if (!node || typeof node !== 'object') return null;
 
-  // Case 1: musicResponsiveListItemRenderer (history & shelf rows)
   const listItem = node.musicResponsiveListItemRenderer;
   if (listItem) {
     const videoId: string =
@@ -191,7 +246,6 @@ function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
     };
   }
 
-  // Case 2: musicTwoRowItemRenderer (home cards & quick picks)
   const card = node.musicTwoRowItemRenderer;
   if (card) {
     const videoId: string =
@@ -253,7 +307,7 @@ async function fetchInnerTubeBrowse(
   authHeader: string,
   cookieHeader: string,
   limit = 27,
-): Promise<Track[]> {
+): Promise<{ tracks: Track[]; httpStatus: number; ok: boolean }> {
   try {
     const res = await fetch('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false', {
       method: 'POST',
@@ -262,6 +316,7 @@ async function fetchInnerTubeBrowse(
         Origin: 'https://music.youtube.com',
         Referer: 'https://music.youtube.com/',
         'X-Origin': 'https://music.youtube.com',
+        'X-Goog-AuthUser': '0',
         'X-YouTube-Client-Name': '67',
         'X-YouTube-Client-Version': '1.20250101.01.00',
         'User-Agent':
@@ -281,33 +336,58 @@ async function fetchInnerTubeBrowse(
         browseId,
       }),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { tracks: [], httpStatus: res.status, ok: false };
     const data = await res.json();
     const out: Track[] = [];
     const seen = new Set<string>();
     walkCollectTracks(data, out, seen, limit);
-    return out;
+    return { tracks: out, httpStatus: res.status, ok: true };
   } catch {
-    return [];
+    return { tracks: [], httpStatus: 0, ok: false };
   }
 }
 
-export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<{
-  history: Track[];
-  home: Track[];
-  signedIn: boolean;
-}> {
+export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTubePersonalResult> {
   const auth = await getYouTubeMusicAuthState();
   if (!auth || !auth.signedIn || !auth.cookieHeader) {
-    return { history: [], home: [], signedIn: false };
+    return { history: [], home: [], signedIn: false, status: 'signed_out' };
   }
-  const authHeader = buildSAPISIDHash(auth.cookies, 'https://music.youtube.com');
+  const authHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://music.youtube.com');
   if (!authHeader) {
-    return { history: [], home: [], signedIn: false };
+    return { history: [], home: [], signedIn: true, status: 'expired' };
   }
-  const [history, home] = await Promise.all([
+  const [histRes, homeRes] = await Promise.all([
     fetchInnerTubeBrowse('FEmusic_history', authHeader, auth.cookieHeader, limit),
     fetchInnerTubeBrowse('FEmusic_home', authHeader, auth.cookieHeader, limit),
   ]);
-  return { history, home, signedIn: true };
+
+  const anyAuthFail = histRes.httpStatus === 401 || histRes.httpStatus === 403 || homeRes.httpStatus === 401 || homeRes.httpStatus === 403;
+  const totalTracks = histRes.tracks.length + homeRes.tracks.length;
+
+  if (totalTracks > 0) {
+    saveCachedYouTubeMusicPersonalTracks(histRes.tracks, homeRes.tracks);
+    return {
+      history: histRes.tracks,
+      home: homeRes.tracks,
+      signedIn: true,
+      status: 'ok',
+      httpStatus: histRes.httpStatus || homeRes.httpStatus,
+    };
+  }
+  if (anyAuthFail || (histRes.ok && homeRes.ok)) {
+    return {
+      history: [],
+      home: [],
+      signedIn: true,
+      status: 'expired',
+      httpStatus: histRes.httpStatus || homeRes.httpStatus,
+    };
+  }
+  return {
+    history: [],
+    home: [],
+    signedIn: true,
+    status: 'error',
+    httpStatus: histRes.httpStatus || homeRes.httpStatus,
+  };
 }

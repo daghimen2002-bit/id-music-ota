@@ -103,7 +103,12 @@ import {
   loadPinnedTracks,
   savePinnedTracks,
 } from './src/services/ytmSpeedDial';
-import { fetchYouTubeMusicPersonalTracks, getYouTubeMusicAuthState } from './src/services/ytmHistory';
+import {
+  clearCachedYouTubeMusicPersonalTracks,
+  fetchYouTubeMusicPersonalTracks,
+  getYouTubeMusicAuthState,
+  loadCachedYouTubeMusicPersonalTracks,
+} from './src/services/ytmHistory';
 import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, getColorName, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
@@ -297,6 +302,8 @@ function AppInner() {
   const [wifiUrl, setWifiUrl] = useState('');
   const [ytmConnected, setYtmConnected] = useState(false);
   const [ytmPersonalTracks, setYtmPersonalTracks] = useState<Track[]>([]);
+  const [ytmAuthExpired, setYtmAuthExpired] = useState(false);
+  const [ytmSyncCount, setYtmSyncCount] = useState(0);
   const ytmPersonalRef = useRef<Track[]>([]);
   ytmPersonalRef.current = ytmPersonalTracks;
   const [backingUp, setBackingUp] = useState(false);
@@ -1263,55 +1270,137 @@ function AppInner() {
           : [];
         if (!Array.isArray(items) || items.length === 0) return;
 
+        let dlDir = (downloadsDirRef.current || '').replace(/\/+$/, '');
+        if (!dlDir) {
+          try {
+            dlDir = ((await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
+            if (dlDir) downloadsDirRef.current = dlDir;
+          } catch {}
+        }
+
         const existingKeys = new Set<string>();
         for (const t of stateRef.current.offlineTracks || []) {
           if (t.localFileName) existingKeys.add(String(t.localFileName).toLowerCase());
-          if (t.localPath) existingKeys.add(String(t.localPath).toLowerCase());
+          if (t.localPath) {
+            existingKeys.add(String(t.localPath).toLowerCase());
+            existingKeys.add(String(t.localPath).replace(/^file:\/\//i, '').toLowerCase());
+          }
         }
+
+        const decodeCleanPath = (raw: string): string => {
+          let p = String(raw || '').trim();
+          p = p.replace(/^file:\/\//i, '');
+          try {
+            p = decodeURIComponent(p);
+          } catch {}
+          return p;
+        };
 
         const added: Track[] = [];
         for (const item of items) {
           if (!item || (!item.path && !item.uri && !item.fileName)) continue;
-          let targetPath = String(item.path || String(item.uri || '').replace(/^file:\/\//i, ''));
+          let targetPath = decodeCleanPath(item.path || item.uri || '');
           let targetFileName = String(item.fileName || targetPath.split('/').pop() || 'imported.m4a');
-          let duration = Number(item.duration || 0);
+          try {
+            targetFileName = decodeURIComponent(targetFileName);
+          } catch {}
+          const extMatch = targetFileName.match(/\.([a-z0-9]{2,5})$/i) || targetPath.match(/\.([a-z0-9]{2,5})$/i);
+          const ext = (extMatch?.[1] || 'm4a').toLowerCase();
+          const isVideo = Boolean(item.isVideo) || ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', '3gp'].includes(ext);
 
-          // If user opened a video file (MP4/MOV), extract clean .m4a audio into Downloads
-          if (item.isVideo && targetPath && NativeAudioTools?.extractAudioFromVideo) {
+          // 1) Verify source exists and is non-empty
+          if (targetPath && NativeFileSystem?.statFile) {
+            try {
+              const st = await NativeFileSystem.statFile(targetPath);
+              if (!st?.exists || Number(st?.size || 0) <= 0) {
+                continue;
+              }
+            } catch {}
+          }
+
+          let duration = Number(item.duration || 0);
+          let metaTitle = String(item.title || '');
+          let metaArtist = String(item.artist || '');
+          let metaAlbum = String(item.album || '');
+          let metaArtwork = '';
+
+          // 2) If video (MP4/MOV), extract clean .m4a audio into Documents/Downloads
+          if (isVideo && targetPath && NativeAudioTools?.extractAudioFromVideo) {
             try {
               const extracted = await NativeAudioTools.extractAudioFromVideo(
                 targetPath,
                 targetFileName.replace(/\.[^.]+$/, ''),
               );
-              if (extracted?.path) {
-                targetPath = String(extracted.path);
+              const outPath = extracted?.path || extracted?.outputPath;
+              if (outPath) {
+                targetPath = decodeCleanPath(String(outPath));
                 targetFileName = String(extracted.fileName || targetPath.split('/').pop() || targetFileName);
                 if (Number(extracted.duration || 0) > 0) duration = Number(extracted.duration);
               }
             } catch {
-              // Keep original imported video path if extraction fails
+              // Keep original path if extraction fails
             }
+          }
+
+          // 3) Ensure audio file is persisted inside Documents/Downloads (copy out of Inbox/temp if needed)
+          if (dlDir && targetPath && !targetPath.startsWith(dlDir) && NativeFileSystem?.copyFile) {
+            try {
+              const safeName = targetFileName.replace(/[/\\?%*|"<>\:]/g, '_');
+              const dstPath = `${dlDir}/${safeName}`;
+              const cp = await NativeFileSystem.copyFile(targetPath, dstPath);
+              if (cp?.path) {
+                targetPath = decodeCleanPath(String(cp.path));
+                targetFileName = targetPath.split('/').pop() || safeName;
+              }
+            } catch {}
+          }
+
+          // 4) Read real duration & metadata BEFORE adding to offlineTracks (prevents 0:00 / -0:01)
+          if (targetPath && NativeAudioTools?.extractAudioMetadata) {
+            try {
+              const meta = await NativeAudioTools.extractAudioMetadata(targetPath);
+              if (meta) {
+                if (Number(meta.duration || 0) > 0) duration = Number(meta.duration);
+                if (typeof meta.title === 'string' && meta.title.trim()) metaTitle = meta.title.trim();
+                if (typeof meta.artist === 'string' && meta.artist.trim()) metaArtist = meta.artist.trim();
+                if (typeof meta.album === 'string' && meta.album.trim()) metaAlbum = meta.album.trim();
+                if (typeof meta.artworkPath === 'string' && meta.artworkPath.trim()) {
+                  metaArtwork = meta.artworkPath.startsWith('file://') ? meta.artworkPath : `file://${meta.artworkPath}`;
+                }
+              }
+            } catch {}
           }
 
           if (
             existingKeys.has(targetFileName.toLowerCase()) ||
             (targetPath && existingKeys.has(targetPath.toLowerCase()))
           ) {
+            // If file was already imported previously, play it so Open With always responds
+            const existingTrack = (stateRef.current.offlineTracks || []).find(
+              (t) =>
+                (t.localFileName && t.localFileName.toLowerCase() === targetFileName.toLowerCase()) ||
+                (t.localPath && decodeCleanPath(t.localPath).toLowerCase() === targetPath.toLowerCase()),
+            );
+            if (existingTrack) {
+              setTab('library');
+              setLibrarySection('downloaded');
+              playTrackRef.current?.(existingTrack, stateRef.current.offlineTracks);
+            }
             continue;
           }
           existingKeys.add(targetFileName.toLowerCase());
           if (targetPath) existingKeys.add(targetPath.toLowerCase());
 
-          const rawTitle = String(item.title || targetFileName.replace(/\.[^.]+$/, '') || 'Audio');
-          const rawArtist = String(item.artist || '');
-          const cleaned = sanitizeDownloadedFilename(rawTitle, rawArtist);
+          const rawTitle = metaTitle || targetFileName.replace(/\.[^.]+$/, '') || 'Audio';
+          const cleaned = sanitizeDownloadedFilename(rawTitle, metaArtist);
           added.push({
             id: `incoming:${targetFileName}:${Date.now()}_${added.length}`,
             title: cleaned.title || rawTitle,
-            artist: cleaned.artist || (isPlaceholderArtist(rawArtist) ? '' : rawArtist),
-            album: String(item.album || 'Imported'),
-            duration,
+            artist: cleaned.artist || (isPlaceholderArtist(metaArtist) ? '' : metaArtist),
+            album: metaAlbum || 'Imported',
+            duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
             genre: 'Local',
+            artworkURL: metaArtwork || undefined,
             isDownloadable: false,
             source: 'local',
             localFileName: targetFileName,
@@ -1324,6 +1413,7 @@ function AppInner() {
         if (added.length > 0) {
           persist((prev) => ({ ...prev, offlineTracks: [...added, ...prev.offlineTracks] }));
           setTab('library');
+          setLibrarySection('downloaded');
           const ar = stateRef.current.language === 'ar';
           showToast(
             ar
@@ -1334,6 +1424,11 @@ function AppInner() {
               ? `Added to My Files: ${added[0].title}`
               : `Added ${added.length} files to My Files`,
           );
+          // Immediately play the newly imported track
+          const firstAdded = added[0];
+          setTimeout(() => {
+            playTrackRef.current?.(firstAdded, [...added, ...stateRef.current.offlineTracks]);
+          }, 120);
           const usage = await NativeStorage.getStorageUsage();
           setStorageBytes(usage);
           const named = added.filter((t) => !isTaglessUUIDTrack(t));
@@ -1913,7 +2008,8 @@ function AppInner() {
           if (isVid && NativeAudioTools?.extractAudioFromVideo) {
             try {
               const ex = await NativeAudioTools.extractAudioFromVideo(rawPath, name.replace(/\.[^.]+$/, ''));
-              if (ex?.outputPath) finalPath = ex.outputPath;
+              const outPath = ex?.path || ex?.outputPath;
+              if (outPath) finalPath = String(outPath);
             } catch {}
           }
           const cleaned = sanitizeDownloadedFilename(name.replace(/\.[^.]+$/, ''), '');
@@ -1937,25 +2033,57 @@ function AppInner() {
       );
     }
 
+    // Immediately hydrate cached YouTube Music history/home for instant startup
+    const cachedYtm = loadCachedYouTubeMusicPersonalTracks();
+    if (cachedYtm.history.length > 0 || cachedYtm.home.length > 0) {
+      const mergedCached: Track[] = [];
+      const seenCached = new Set<string>();
+      for (const t of [...cachedYtm.home, ...cachedYtm.history]) {
+        if (!t?.id || seenCached.has(t.id)) continue;
+        seenCached.add(t.id);
+        mergedCached.push(t);
+      }
+      if (mergedCached.length > 0) {
+        setYtmPersonalTracks(mergedCached);
+        setYtmSyncCount(mergedCached.length);
+      }
+    }
+
     getYouTubeMusicAuthState()
       .then((auth) => {
         if (!auth) return;
         setYtmConnected(auth.signedIn);
         if (auth.signedIn) {
           fetchYouTubeMusicPersonalTracks(27)
-            .then(({ history, home }) => {
+            .then(({ history, home, status }) => {
+              if (status === 'expired') {
+                setYtmAuthExpired(true);
+                return;
+              }
+              setYtmAuthExpired(false);
               const combined: Track[] = [];
               const seen = new Set<string>();
-              for (const t of [...history, ...home]) {
+              for (const t of [...home, ...history]) {
                 if (!t?.id || seen.has(t.id)) continue;
                 seen.add(t.id);
                 combined.push(t);
               }
               if (combined.length > 0) {
                 setYtmPersonalTracks(combined);
+                setYtmSyncCount(combined.length);
+                const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
+                persist((prev) => ({
+                  ...prev,
+                  recentlyPlayed: [
+                    ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
+                    ...prev.recentlyPlayed,
+                  ].slice(0, 40),
+                }));
               }
             })
             .catch(() => {});
+        } else {
+          setYtmAuthExpired(false);
         }
       })
       .catch(() => {});
@@ -2242,8 +2370,9 @@ function AppInner() {
           if (isVid && NativeAudioTools?.extractAudioFromVideo) {
             try {
               const ex = await NativeAudioTools.extractAudioFromVideo(rawPath, name.replace(/\.[^.]+$/, ''));
-              if (ex?.outputPath) {
-                finalPath = ex.outputPath;
+              const outPath = ex?.path || ex?.outputPath;
+              if (outPath) {
+                finalPath = String(outPath);
                 finalName = finalPath.split('/').pop() || `${name}.m4a`;
               }
             } catch {}
@@ -5238,9 +5367,12 @@ function AppInner() {
                   <TouchableOpacity
                     onPress={async () => {
                       try {
-                        if (ytmConnected) {
+                        if (ytmConnected && !ytmAuthExpired) {
                           await NativeYouTubeAuth.signOutYouTubeMusic();
+                          clearCachedYouTubeMusicPersonalTracks();
                           setYtmConnected(false);
+                          setYtmAuthExpired(false);
+                          setYtmSyncCount(0);
                           setYtmPersonalTracks([]);
                           showToast(isRTL ? 'تم تسجيل الخروج من YouTube Music' : 'Signed out of YouTube Music');
                         } else {
@@ -5252,22 +5384,34 @@ function AppInner() {
                           );
                           setYtmConnected(ok);
                           if (ok) {
+                            setYtmAuthExpired(false);
                             showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
                             fetchYouTubeMusicPersonalTracks(27)
-                              .then(({ history, home }) => {
+                              .then(({ history, home, status }) => {
+                                if (status === 'expired') {
+                                  setYtmAuthExpired(true);
+                                  showToast(
+                                    isRTL
+                                      ? 'انتهت جلسة YouTube Music — اضغط لإعادة الاتصال'
+                                      : 'Session expired — tap to reconnect',
+                                  );
+                                  return;
+                                }
                                 const combined: Track[] = [];
                                 const seen = new Set<string>();
-                                for (const t of [...history, ...home]) {
+                                for (const t of [...home, ...history]) {
                                   if (!t?.id || seen.has(t.id)) continue;
                                   seen.add(t.id);
                                   combined.push(t);
                                 }
                                 if (combined.length > 0) {
                                   setYtmPersonalTracks(combined);
+                                  setYtmSyncCount(combined.length);
+                                  const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
                                   persist((prev) => ({
                                     ...prev,
                                     recentlyPlayed: [
-                                      ...combined.slice(0, 12).filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
+                                      ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
                                       ...prev.recentlyPlayed,
                                     ].slice(0, 40),
                                   }));
@@ -5284,13 +5428,31 @@ function AppInner() {
                       } catch {}
                     }}
                     style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingVertical: 10 }]}>
-                    <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
-                      {ytmConnected
-                        ? (isRTL ? 'تسجيل الخروج من YouTube Music' : 'Sign out of YouTube Music')
-                        : (isRTL ? 'تسجيل الدخول إلى YouTube Music' : 'Sign in to YouTube Music')}
-                    </Text>
-                    <Text style={{ color: ytmConnected ? '#34C759' : theme.accent, fontSize: 13, fontWeight: '700' }}>
-                      {ytmConnected ? (isRTL ? 'متصل' : 'Connected') : (isRTL ? 'دخول' : 'Sign in')}
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                        {ytmConnected && !ytmAuthExpired
+                          ? (isRTL ? 'تسجيل الخروج من YouTube Music' : 'Sign out of YouTube Music')
+                          : (isRTL ? 'تسجيل الدخول إلى YouTube Music' : 'Sign in to YouTube Music')}
+                      </Text>
+                      {ytmConnected && ytmAuthExpired ? (
+                        <Text style={{ color: '#FF9F0A', fontSize: 11.5, fontWeight: '600', marginTop: 2 }}>
+                          {isRTL ? 'انتهت الجلسة — اضغط لإعادة الاتصال' : 'Session expired — tap to reconnect'}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <Text
+                      style={{
+                        color: ytmAuthExpired ? '#FF9F0A' : ytmConnected ? '#34C759' : theme.accent,
+                        fontSize: 13,
+                        fontWeight: '700',
+                      }}>
+                      {ytmAuthExpired
+                        ? (isRTL ? 'إعادة اتصال' : 'Reconnect')
+                        : ytmConnected
+                        ? (ytmSyncCount > 0
+                            ? (isRTL ? `متصل (${ytmSyncCount})` : `Connected (${ytmSyncCount})`)
+                            : (isRTL ? 'متصل' : 'Connected'))
+                        : (isRTL ? 'دخول' : 'Sign in')}
                     </Text>
                   </TouchableOpacity>
                 ) : null}
