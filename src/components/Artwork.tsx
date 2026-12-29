@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Image, Platform, StyleSheet, Text, View } from 'react-native';
+import FastImage from 'react-native-fast-image';
 import { isCleanArtworkURL } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
 import {
+  cacheArtworkNatively,
   getCachedArtworkUri,
   invalidateCachedArtwork,
   queueArtworkCache,
@@ -38,7 +40,14 @@ export const Artwork: React.FC<Props> = React.memo(({
     setLocalUri(resolved);
     if (!uri || !isCleanArtworkURL(uri)) return;
     if (!resolved?.startsWith('file://')) {
-      queueArtworkCache(uri);
+      cacheArtworkNatively(uri).then((cached) => {
+        if (cached?.startsWith('file://')) {
+          setFailed(false);
+          setLocalUri(cached);
+        } else {
+          queueArtworkCache(uri);
+        }
+      });
       return subscribeArtworkCached(uri, (cachedPath) => {
         setFailed(false);
         setLocalUri(cachedPath);
@@ -58,25 +67,45 @@ export const Artwork: React.FC<Props> = React.memo(({
         styles.box,
         { width: w, height: h, borderRadius: radius, backgroundColor: colors.card },
       ]}>
-      {valid ? (
-        <Image
-          source={
-            Platform.OS === 'ios' && !isLocalFile
-              ? { uri: activeUri, cache: 'force-cache' as const }
-              : { uri: activeUri }
-          }
-          style={{ width: w, height: h }}
-          resizeMode="cover"
-          fadeDuration={isLocalFile ? 0 : 120}
-          onError={() => {
-            if (isLocalFile && uri && activeUri !== uri) {
-              invalidateCachedArtwork(uri);
-              setLocalUri(uri);
-            } else {
-              setFailed(true);
+      {valid && activeUri ? (
+        FastImage ? (
+          <FastImage
+            source={{
+              uri: activeUri,
+              cache: FastImage.cacheControl?.immutable,
+              priority: FastImage.priority?.normal,
+            }}
+            style={{ width: w, height: h }}
+            resizeMode={FastImage.resizeMode?.cover || 'cover'}
+            onError={() => {
+              if (isLocalFile && uri && activeUri !== uri) {
+                invalidateCachedArtwork(uri);
+                setLocalUri(uri);
+              } else {
+                setFailed(true);
+              }
+            }}
+          />
+        ) : (
+          <Image
+            source={
+              Platform.OS === 'ios' && !isLocalFile
+                ? { uri: activeUri, cache: 'force-cache' as const }
+                : { uri: activeUri }
             }
-          }}
-        />
+            style={{ width: w, height: h }}
+            resizeMode="cover"
+            fadeDuration={isLocalFile ? 0 : 120}
+            onError={() => {
+              if (isLocalFile && uri && activeUri !== uri) {
+                invalidateCachedArtwork(uri);
+                setLocalUri(uri);
+              } else {
+                setFailed(true);
+              }
+            }}
+          />
+        )
       ) : (
         <View style={[styles.fallback, { backgroundColor: accent + '26' }]}>
           <Text style={{ fontSize: iconSize, color: accent }}>♫</Text>

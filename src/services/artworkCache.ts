@@ -1,6 +1,7 @@
 import { InteractionManager } from 'react-native';
 import { isCleanArtworkURL } from '../types';
 import { NativeStorage } from './native';
+import { FastKV, NativeAudioTools } from './nativeV3';
 
 const ART_CACHE_KEY = 'idmusic_art_cache_v1';
 const MAX_ART_CACHE = 120;
@@ -9,6 +10,7 @@ const MAX_CONCURRENT = 2;
 export interface ArtCacheEntry {
   fileName: string;
   ts: number;
+  directUri?: string;
 }
 
 let downloadsDir = '';
@@ -39,8 +41,10 @@ function scheduleSave() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    NativeStorage.setItem(ART_CACHE_KEY, JSON.stringify(memMap)).catch(() => {});
-  }, 800);
+    const raw = JSON.stringify(memMap);
+    FastKV.set(ART_CACHE_KEY, raw);
+    NativeStorage.setItem(ART_CACHE_KEY, raw).catch(() => {});
+  }, 600);
 }
 
 function pruneOldestIfNeeded() {
@@ -57,6 +61,13 @@ function pruneOldestIfNeeded() {
 
 export function initArtworkCacheSync(dlDir: string, snapshotMap?: Record<string, ArtCacheEntry>) {
   downloadsDir = (dlDir || '').replace(/\/+$/, '');
+  try {
+    const kvRaw = FastKV.getString(ART_CACHE_KEY);
+    if (kvRaw) {
+      const parsed = JSON.parse(kvRaw);
+      if (parsed && typeof parsed === 'object') memMap = { ...parsed, ...memMap };
+    }
+  } catch {}
   if (snapshotMap && typeof snapshotMap === 'object') {
     memMap = { ...snapshotMap, ...memMap };
   }
@@ -67,11 +78,12 @@ export async function hydrateArtworkCacheFromStorage(dlDir: string) {
   downloadsDir = (dlDir || '').replace(/\/+$/, '');
   if (!initialized) {
     try {
-      const raw = await NativeStorage.getItem(ART_CACHE_KEY);
+      const raw = FastKV.getString(ART_CACHE_KEY) || (await NativeStorage.getItem(ART_CACHE_KEY));
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
           memMap = { ...parsed, ...memMap };
+          FastKV.set(ART_CACHE_KEY, JSON.stringify(memMap));
         }
       }
     } catch {}
@@ -95,10 +107,31 @@ export function getCachedArtworkUri(remoteUri?: string): string | undefined {
   if (!remoteUri || !isCleanArtworkURL(remoteUri)) return remoteUri;
   if (!remoteUri.startsWith('http://') && !remoteUri.startsWith('https://')) return remoteUri;
   const hit = memMap[remoteUri];
+  if (hit?.directUri) return hit.directUri;
   if (hit?.fileName && downloadsDir) {
     return `file://${downloadsDir}/${hit.fileName}`;
   }
   return remoteUri;
+}
+
+export async function cacheArtworkNatively(remoteUri?: string): Promise<string | undefined> {
+  if (!remoteUri || !isCleanArtworkURL(remoteUri)) return remoteUri;
+  if (!remoteUri.startsWith('http://') && !remoteUri.startsWith('https://')) return remoteUri;
+  if (memMap[remoteUri]?.directUri) return memMap[remoteUri].directUri;
+  if (!NativeAudioTools?.cacheArtworkToDisk) return getCachedArtworkUri(remoteUri);
+  try {
+    const res = await NativeAudioTools.cacheArtworkToDisk(remoteUri, hashUrl(remoteUri));
+    const localUri = res?.uri || (res?.path ? `file://${res.path}` : '');
+    if (localUri) {
+      memMap[remoteUri] = { fileName: '', directUri: localUri, ts: Date.now() };
+      pruneOldestIfNeeded();
+      scheduleSave();
+      const cbs = listenersByUrl.get(remoteUri);
+      if (cbs) cbs.forEach((fn) => fn(localUri));
+      return localUri;
+    }
+  } catch {}
+  return getCachedArtworkUri(remoteUri);
 }
 
 export function invalidateCachedArtwork(remoteUri?: string) {

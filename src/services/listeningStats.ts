@@ -1,5 +1,6 @@
 import { cleanTrackTitle, type Track } from '../types';
 import { NativeStorage } from './native';
+import { FastKV } from './nativeV3';
 
 export interface TrackStatEntry {
   id: string;
@@ -50,14 +51,16 @@ function scheduleFlush() {
   if (flushTimer) clearTimeout(flushTimer);
   flushTimer = setTimeout(() => {
     if (!memStats) return;
-    NativeStorage.setItem(STATS_KEY, JSON.stringify(memStats)).catch(() => {});
-  }, 1500);
+    const raw = JSON.stringify(memStats);
+    FastKV.set(STATS_KEY, raw);
+    NativeStorage.setItem(STATS_KEY, raw).catch(() => {});
+  }, 1200);
 }
 
 export async function loadListeningStats(): Promise<ListeningStats> {
   if (memStats) return memStats;
   try {
-    const raw = await NativeStorage.getItem(STATS_KEY);
+    const raw = FastKV.getString(STATS_KEY) || (await NativeStorage.getItem(STATS_KEY));
     if (raw) {
       const parsed = JSON.parse(raw);
       memStats = {
@@ -66,6 +69,7 @@ export async function loadListeningStats(): Promise<ListeningStats> {
         tracks: parsed?.tracks && typeof parsed.tracks === 'object' ? parsed.tracks : {},
         artists: parsed?.artists && typeof parsed.artists === 'object' ? parsed.artists : {},
       };
+      FastKV.set(STATS_KEY, JSON.stringify(memStats));
       return memStats;
     }
   } catch {}

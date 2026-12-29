@@ -2,7 +2,7 @@ import { API_BASE_URL } from '../config/fetcherConfig';
 import { cleanTrackTitle, type Track } from '../types';
 import { cleanFilenameForLookup, extractArtistAndTitle, fetchCanonicalTrackMeta } from './metadata';
 import { NativeStorage } from './native';
-import { NativeAudioTools, NativeFileSystem, NativeShazam } from './nativeV3';
+import { NativeAudioTools, NativeFileSystem, NativeShazam, FastKV } from './nativeV3';
 
 export interface LyricWord {
   timeSec: number;
@@ -55,8 +55,9 @@ function getLyricsCacheKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'extern
 export async function getSavedLyricOffset(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): Promise<number> {
   if (!memOffsets) {
     try {
-      const raw = await NativeStorage.getItem(OFFSET_CACHE_KEY);
+      const raw = FastKV.getString(OFFSET_CACHE_KEY) || (await NativeStorage.getItem(OFFSET_CACHE_KEY));
       memOffsets = raw ? JSON.parse(raw) : {};
+      if (raw) FastKV.set(OFFSET_CACHE_KEY, raw);
     } catch {
       memOffsets = {};
     }
@@ -80,7 +81,9 @@ export async function saveLyricOffset(
     memOffsets[k] = val;
   }
   try {
-    await NativeStorage.setItem(OFFSET_CACHE_KEY, JSON.stringify(memOffsets));
+    const raw = JSON.stringify(memOffsets);
+    FastKV.set(OFFSET_CACHE_KEY, raw);
+    await NativeStorage.setItem(OFFSET_CACHE_KEY, raw);
   } catch {}
 }
 
@@ -129,10 +132,13 @@ function decodeBase64UTF8(b64: string): string {
 async function loadCache() {
   if (memCache) return memCache;
   try {
-    const raw = await NativeStorage.getItem(CACHE_KEY);
+    const raw = FastKV.getString(CACHE_KEY) || (await NativeStorage.getItem(CACHE_KEY));
     if (raw) {
       memCache = JSON.parse(raw);
-      if (memCache && typeof memCache === 'object') return memCache;
+      if (memCache && typeof memCache === 'object') {
+        FastKV.set(CACHE_KEY, raw);
+        return memCache;
+      }
     }
   } catch {}
   memCache = {};
@@ -162,7 +168,9 @@ async function saveCacheEntry(idOrKeys: string | string[], entry: { rawSynced?: 
       .forEach((k) => delete cache[k]);
   }
   try {
-    await NativeStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+    const raw = JSON.stringify(cache);
+    FastKV.set(CACHE_KEY, raw);
+    await NativeStorage.setItem(CACHE_KEY, raw);
   } catch {}
 }
 

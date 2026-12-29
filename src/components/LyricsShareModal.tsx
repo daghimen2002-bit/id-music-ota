@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 import { cleanTrackTitle, isCleanArtworkURL, type Track } from '../types';
+import { getCachedArtworkUri } from '../services/artworkCache';
+import { NativeHaptics, NativeShare } from '../services/nativeV3';
 import { Artwork } from './Artwork';
 
 interface Props {
@@ -34,6 +36,7 @@ export const LyricsShareModal: React.FC<Props> = ({
   onClose,
 }) => {
   const [selected, setSelected] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (visible) {
@@ -42,6 +45,7 @@ export const LyricsShareModal: React.FC<Props> = ({
   }, [visible, lines.length]);
 
   const toggleLine = (idx: number) => {
+    NativeHaptics?.selection?.();
     setSelected((prev) => {
       if (prev.includes(idx)) return prev.filter((x) => x !== idx);
       if (prev.length >= 4) {
@@ -59,17 +63,67 @@ export const LyricsShareModal: React.FC<Props> = ({
   if (!visible || !track) return null;
 
   const cleanTitle = cleanTrackTitle(track.title);
+  const localArtPath = (() => {
+    const u = getCachedArtworkUri(track.artworkURL);
+    return u && u.startsWith('file://') ? u.slice(7) : '';
+  })();
+
   const handleShare = async () => {
     if (selectedTexts.length === 0) {
       Alert.alert('iD Music', isRTL ? 'اختر سطراً واحداً على الأقل للمشاركة.' : 'Select at least 1 lyric line to share.');
       return;
     }
+    NativeHaptics?.impact?.('medium');
+    if (NativeShare?.shareLyricsCardImage) {
+      setBusy(true);
+      try {
+        await NativeShare.shareLyricsCardImage({
+          lyrics: selectedTexts.join('\n'),
+          title: cleanTitle,
+          artist: track.artist || 'ID Music',
+          watermark: 'ID Music',
+          artworkPath: localArtPath,
+          bgColors: [accent, '#08080D'],
+          share: true,
+        });
+        return;
+      } catch {
+        // Fall through to text share
+      } finally {
+        setBusy(false);
+      }
+    }
     const quote = selectedTexts.map((l) => `“${l}”`).join('\n');
     const byline = track.artist ? `${cleanTitle} — ${track.artist}` : cleanTitle;
-    const message = `${quote}\n\n♪ ${byline}\n— iD Music`;
+    const message = `${quote}\n\n♪ ${byline}\n— ID Music`;
     try {
       await Share.share({ message, title: cleanTitle });
     } catch {}
+  };
+
+  const handleSaveToPhotos = async () => {
+    if (selectedTexts.length === 0 || !NativeShare?.shareLyricsCardImage || !NativeShare?.saveMediaToPhotos) return;
+    setBusy(true);
+    try {
+      const rendered = await NativeShare.shareLyricsCardImage({
+        lyrics: selectedTexts.join('\n'),
+        title: cleanTitle,
+        artist: track.artist || 'ID Music',
+        watermark: 'ID Music',
+        artworkPath: localArtPath,
+        bgColors: [accent, '#08080D'],
+        share: false,
+      });
+      if (rendered?.path) {
+        await NativeShare.saveMediaToPhotos(rendered.path, false);
+        NativeHaptics?.notification?.('success');
+        Alert.alert('ID Music', isRTL ? 'تم حفظ بطاقة الكلمات في الصور!' : 'Lyrics card saved to Photos!');
+      }
+    } catch (e: any) {
+      Alert.alert('ID Music', e?.message || (isRTL ? 'تعذّر الحفظ في الصور.' : 'Could not save to Photos.'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -81,11 +135,22 @@ export const LyricsShareModal: React.FC<Props> = ({
             <Text style={styles.closeTxt}>{isRTL ? 'إغلاق' : 'Close'}</Text>
           </TouchableOpacity>
           <Text style={styles.headTitle}>{isRTL ? 'مشاركة بطاقة الكلمات' : 'Share Lyrics Card'}</Text>
-          <TouchableOpacity
-            onPress={handleShare}
-            style={[styles.sharePill, { backgroundColor: accent, opacity: selectedTexts.length > 0 ? 1 : 0.45 }]}>
-            <Text style={styles.sharePillTxt}>{isRTL ? 'مشاركة ↗' : 'Share ↗'}</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {NativeShare?.saveMediaToPhotos && (
+              <TouchableOpacity
+                disabled={busy || selectedTexts.length === 0}
+                onPress={handleSaveToPhotos}
+                style={[styles.sharePill, { backgroundColor: 'rgba(255,255,255,0.14)', opacity: selectedTexts.length > 0 && !busy ? 1 : 0.45 }]}>
+                <Text style={styles.sharePillTxt}>{isRTL ? 'حفظ' : 'Save'}</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              disabled={busy}
+              onPress={handleShare}
+              style={[styles.sharePill, { backgroundColor: accent, opacity: selectedTexts.length > 0 && !busy ? 1 : 0.45 }]}>
+              <Text style={styles.sharePillTxt}>{isRTL ? 'مشاركة ↗' : 'Share ↗'}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Apple Music–Style Live Card Preview */}

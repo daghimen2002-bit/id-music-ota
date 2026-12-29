@@ -51,10 +51,25 @@ import {
 } from './src/services/youtube';
 import { clearEnrichAttemptedId, enrichLocalTrack, fetchCanonicalTrackMeta, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
+import NetInfo from '@react-native-community/netinfo';
 import {
+  AudioEngineEvents,
+  BgDownloadEvents,
+  FastKV,
+  IDBlurView,
   IncomingMediaEvents,
+  NativeAudioEngine,
   NativeAudioTools,
+  NativeBackgroundDownload,
+  NativeFileSystem,
+  NativeHaptics,
   NativeIncomingMedia,
+  NativeMediaPicker,
+  NativeShare,
+  NativeSystem,
+  NativeWifiTransfer,
+  NativeYouTubeAuth,
+  WifiTransferEvents,
   runNativeDiagnosticsAndConfirmHealth,
 } from './src/services/nativeV3';
 import {
@@ -276,6 +291,12 @@ function AppInner() {
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [sleepSecLeft, setSleepSecLeft] = useState(0);
+  const [isOffline, setIsOffline] = useState(false);
+  const [wifiRunning, setWifiRunning] = useState(false);
+  const [wifiUrl, setWifiUrl] = useState('');
+  const [ytmConnected, setYtmConnected] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const nativeSleepActiveRef = useRef(false);
   const [supportsHaptics, setSupportsHaptics] = useState(false);
   const [hapticsState, setHapticsState] = useState<'idle' | 'analyzing' | 'synced' | 'apple'>('idle');
   const [outputLatency, setOutputLatency] = useState(0);
@@ -607,6 +628,9 @@ function AppInner() {
   const persist = useCallback((updater: (prev: PersistedState) => PersistedState) => {
     setState((prev) => {
       const next = updater(prev);
+      try {
+        FastKV.set(STORE_KEY, JSON.stringify(next));
+      } catch {}
       if (kvWriteTimerRef.current) clearTimeout(kvWriteTimerRef.current);
       kvWriteTimerRef.current = setTimeout(() => {
         NativeStorage.setItem(STORE_KEY, JSON.stringify(next));
@@ -979,8 +1003,12 @@ function AppInner() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [raw, snapRaw, startupRaw, dlDir, pins, cachedSD, ses] = await Promise.all([
-        NativeStorage.getItem(STORE_KEY),
+      let fastRaw: string | undefined;
+      try {
+        fastRaw = FastKV.getString(STORE_KEY);
+      } catch {}
+      const [storageRaw, snapRaw, startupRaw, dlDir, pins, cachedSD, ses] = await Promise.all([
+        fastRaw ? Promise.resolve(fastRaw) : NativeStorage.getItem(STORE_KEY),
         NativeStorage.getItem(BOOT_SNAPSHOT_KEY),
         NativeStorage.getItem(STARTUP_SNAPSHOT_KEY),
         NativeStorage.getDownloadsPath(),
@@ -988,6 +1016,7 @@ function AppInner() {
         loadCachedSpeedDial(),
         loadCloudSession(),
       ]);
+      const raw = fastRaw || storageRaw;
       if (cancelled) return;
 
       const cleanDlDir = (dlDir || '').replace(/\/+$/, '');
@@ -1517,12 +1546,42 @@ function AppInner() {
           }
         }),
         AudioEvents.addListener('onRemoteCommand', (ev: any) => {
-          if (ev.command !== 'next' && ev.command !== 'prev') return;
-          const now = Date.now();
-          if (now - lastTrackEndRef.current < 1000) return;
-          lastTrackEndRef.current = now;
-          if (ev.command === 'next') playNextRef.current?.();
-          if (ev.command === 'prev') playPrevRef.current?.();
+          const cmd = String(ev?.command || '');
+          if (cmd === 'next' || cmd === 'prev') {
+            const now = Date.now();
+            if (now - lastTrackEndRef.current < 1000) return;
+            lastTrackEndRef.current = now;
+            if (cmd === 'next') playNextRef.current?.();
+            if (cmd === 'prev') playPrevRef.current?.();
+            return;
+          }
+          if (cmd === 'skipForward' || cmd === 'skipBackward') {
+            const delta = Number(ev?.interval || 10);
+            const cur = getPlaybackTime();
+            const target = Math.max(0, cur + (cmd === 'skipForward' ? delta : -delta));
+            emitPlaybackTime(target);
+            NativeAudio.seek(target);
+            return;
+          }
+          if (cmd === 'like' && currentTrackRef.current) {
+            toggleFavorite(currentTrackRef.current);
+            return;
+          }
+          if (cmd === 'repeat') {
+            setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'));
+            return;
+          }
+          if (cmd === 'shuffle') {
+            setIsShuffle((v) => !v);
+            return;
+          }
+          if (cmd === 'rate' && Number.isFinite(Number(ev?.rate))) {
+            const r = Number(ev.rate);
+            if (r >= 0.5 && r <= 2.5) {
+              setPlaybackSpeed(r);
+              NativeAudio.setRate(r);
+            }
+          }
         }),
       );
     }
@@ -1737,9 +1796,9 @@ function AppInner() {
     return () => subs.forEach((sub) => sub?.remove?.());
   }, []);
 
-  // Sleep timer
+  // Sleep timer (JS fallback when native IDAudioEngineModule is unavailable)
   useEffect(() => {
-    if (sleepSecLeft <= 0) return;
+    if (sleepSecLeft <= 0 || nativeSleepActiveRef.current) return;
     const t = setInterval(() => {
       setSleepSecLeft((prev) => {
         if (prev <= 1) {
@@ -1752,6 +1811,121 @@ function AppInner() {
     }, 1000);
     return () => clearInterval(t);
   }, [sleepSecLeft]);
+
+  const handleSetSleep = useCallback((minutes: number) => {
+    if (minutes <= 0) {
+      nativeSleepActiveRef.current = false;
+      setSleepSecLeft(0);
+      try {
+        NativeAudioEngine?.cancelSleepTimer?.();
+      } catch {}
+      return;
+    }
+    const secs = minutes * 60;
+    setSleepSecLeft(secs);
+    if (NativeAudioEngine?.setSleepTimer) {
+      nativeSleepActiveRef.current = true;
+      NativeAudioEngine.setSleepTimer(secs, 10).catch(() => {
+        nativeSleepActiveRef.current = false;
+      });
+    } else {
+      nativeSleepActiveRef.current = false;
+    }
+  }, []);
+
+  // v3: NetInfo offline detection, Native Sleep Timer events, Wi-Fi Transfer auto-import, YouTube Auth status
+  useEffect(() => {
+    const unsubNet = NetInfo.addEventListener((netState) => {
+      const offline = netState.isConnected === false || netState.isInternetReachable === false;
+      setIsOffline(offline);
+    });
+
+    const engineSubs: any[] = [];
+    if (AudioEngineEvents) {
+      engineSubs.push(
+        AudioEngineEvents.addListener('onSleepTimerTick', (ev: any) => {
+          const rem = Math.max(0, Math.ceil(Number(ev?.remainingSeconds || 0)));
+          setSleepSecLeft(rem);
+        }),
+        AudioEngineEvents.addListener('onSleepTimerExpired', () => {
+          nativeSleepActiveRef.current = false;
+          setSleepSecLeft(0);
+          NativeAudio.pause();
+          setIsPlaying(false);
+        }),
+      );
+    }
+
+    const wifiSubs: any[] = [];
+    if (WifiTransferEvents) {
+      wifiSubs.push(
+        WifiTransferEvents.addListener('onWifiFileReceived', async (ev: any) => {
+          const rawPath = String(ev?.path || ev?.localPath || '');
+          const name = String(ev?.fileName || ev?.name || 'Wi-Fi Track');
+          if (!rawPath) return;
+          const ar = stateRef.current.language === 'ar';
+          const isVid = /\.(mp4|mov|m4v)$/i.test(rawPath);
+          let finalPath = rawPath;
+          if (isVid && NativeAudioTools?.extractAudioFromVideo) {
+            try {
+              const ex = await NativeAudioTools.extractAudioFromVideo(rawPath, name.replace(/\.[^.]+$/, ''));
+              if (ex?.outputPath) finalPath = ex.outputPath;
+            } catch {}
+          }
+          const cleaned = sanitizeDownloadedFilename(name.replace(/\.[^.]+$/, ''), '');
+          const newTrack: Track = {
+            id: `wifi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: cleaned.title || name,
+            artist: cleaned.artist || '',
+            album: 'Wi-Fi Transfer',
+            duration: 0,
+            genre: 'Local',
+            isDownloadable: false,
+            source: 'local',
+            localFileName: finalPath.split('/').pop() || name,
+            localPath: finalPath,
+            addedAt: Date.now(),
+          };
+          persist((prev) => ({ ...prev, offlineTracks: [newTrack, ...prev.offlineTracks] }));
+          try { NativeHaptics?.notification?.('success'); } catch {}
+          showToast(ar ? `تم استلام: ${newTrack.title}` : `Received: ${newTrack.title}`);
+        }),
+      );
+    }
+
+    if (NativeYouTubeAuth?.getYouTubeMusicCookies) {
+      NativeYouTubeAuth.getYouTubeMusicCookies()
+        .then((res: any) => {
+          const count = Array.isArray(res?.cookies) ? res.cookies.length : res?.cookieString ? 1 : 0;
+          setYtmConnected(count > 0 || Boolean(res?.loggedIn));
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      unsubNet?.();
+      engineSubs.forEach((x) => x?.remove?.());
+      wifiSubs.forEach((x) => x?.remove?.());
+    };
+  }, [persist, showToast]);
+
+  // v3: Keep downloaded My Files indexed in iOS CoreSpotlight
+  useEffect(() => {
+    if (!NativeSystem?.indexTracksInSpotlight || state.offlineTracks.length === 0) return;
+    const timer = setTimeout(() => {
+      try {
+        const items = state.offlineTracks.slice(0, 200).map((t) => ({
+          id: t.id,
+          title: cleanTrackTitle(t.title),
+          artist: t.artist || '',
+          album: t.album || 'ID Music',
+          artworkUrl: t.artworkURL || '',
+        }));
+        NativeSystem.indexTracksInSpotlight(items).catch(() => {});
+      } catch {}
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [state.offlineTracks.length]);
 
   // Lightweight local listening time tracker (completely separate from Cloud Sync)
   useEffect(() => {
@@ -1994,7 +2168,44 @@ function AppInner() {
   }, [enrichLocalBatch]);
 
   const handleImportFiles = async () => {
-    const imported = await NativeStorage.importAudioFiles();
+    try { NativeHaptics?.selection?.(); } catch {}
+    let imported: any[] = [];
+    if (NativeMediaPicker?.pickAudioAndVideoFiles) {
+      try {
+        const picked = await NativeMediaPicker.pickAudioAndVideoFiles(true);
+        const list = Array.isArray(picked) ? picked : Array.isArray(picked?.files) ? picked.files : [];
+        for (const f of list) {
+          const rawPath = String(f?.path || f?.localPath || f?.uri || '');
+          const name = String(f?.fileName || f?.name || f?.title || 'Audio');
+          if (!rawPath) continue;
+          const isVid = Boolean(f?.isVideo) || /\.(mp4|mov|m4v)$/i.test(rawPath);
+          let finalPath = rawPath;
+          let finalName = name;
+          if (isVid && NativeAudioTools?.extractAudioFromVideo) {
+            try {
+              const ex = await NativeAudioTools.extractAudioFromVideo(rawPath, name.replace(/\.[^.]+$/, ''));
+              if (ex?.outputPath) {
+                finalPath = ex.outputPath;
+                finalName = finalPath.split('/').pop() || `${name}.m4a`;
+              }
+            } catch {}
+          }
+          imported.push({
+            id: f?.id || `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            title: String(f?.title || finalName.replace(/\.[^.]+$/, '')),
+            artist: String(f?.artist || ''),
+            duration: Number(f?.duration || 0),
+            localFileName: finalPath.split('/').pop() || finalName,
+            localPath: finalPath,
+          });
+        }
+      } catch {
+        imported = [];
+      }
+    }
+    if (imported.length === 0) {
+      imported = await NativeStorage.importAudioFiles();
+    }
     if (imported.length > 0) {
       const tracks: Track[] = imported.map((x) => {
         const cleaned = sanitizeDownloadedFilename(String(x.title || 'Audio'), String(x.artist || ''));
@@ -2245,9 +2456,14 @@ function AppInner() {
     }
 
     if (rawLocalPath) {
+      try { NativeHaptics?.selection?.(); } catch {}
       try {
         const stripped = rawLocalPath.replace(/^file:\/\//i, '');
         const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
+        if (NativeShare?.shareAudioWithTitle) {
+          await NativeShare.shareAudioWithTitle(normalized, title, resolved.artist || '');
+          return;
+        }
         const localFileUrl = `file://${encodeURI(normalized)}`;
         await Share.share({ url: localFileUrl, title });
       } catch {
@@ -2346,7 +2562,7 @@ function AppInner() {
       if (cleanDir) downloadsDirRef.current = cleanDir;
     }
 
-    const fileEntries: Array<{ url: string; title: string }> = [];
+    const fileEntries: Array<{ path: string; url: string; title: string; artist: string }> = [];
     for (const tr of targets) {
       let rawLocalPath = tr.localPath || '';
       if (tr.localFileName && cleanDir) {
@@ -2356,8 +2572,10 @@ function AppInner() {
       const stripped = rawLocalPath.replace(/^file:\/\//i, '');
       const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
       fileEntries.push({
+        path: normalized,
         url: `file://${encodeURI(normalized)}`,
         title: cleanTrackTitle(tr.title),
+        artist: tr.artist || '',
       });
     }
 
@@ -2369,6 +2587,18 @@ function AppInner() {
           : 'No valid local audio files found to share.',
       );
       return;
+    }
+
+    if (NativeShare?.shareMultipleAudioWithTitles) {
+      try { NativeHaptics?.selection?.(); } catch {}
+      try {
+        await NativeShare.shareMultipleAudioWithTitles(
+          fileEntries.map((e) => ({ filePath: e.path, title: e.title, artist: e.artist })),
+        );
+        return;
+      } catch {
+        // fall back to sequential Share.share
+      }
     }
 
     for (let i = 0; i < fileEntries.length; i++) {
@@ -4214,6 +4444,12 @@ function AppInner() {
                 flexDirection: isRTL ? 'row-reverse' : 'row',
               },
             ]}>
+            {IDBlurView ? (
+              <IDBlurView
+                blurStyle={isDark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
+                style={[StyleSheet.absoluteFillObject, { borderRadius: 22 }]}
+              />
+            ) : null}
             <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 22 }]} />
             <Artwork uri={currentTrack.artworkURL} size={42} radius={8} accent={theme.accent} iconSize={18} />
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
@@ -4259,8 +4495,15 @@ function AppInner() {
                 borderColor: colors.tabBarBorder,
                 borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
                 flexDirection: isRTL ? 'row-reverse' : 'row',
+                overflow: 'hidden',
               },
             ]}>
+            {IDBlurView ? (
+              <IDBlurView
+                blurStyle={isDark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
+                style={[StyleSheet.absoluteFillObject, { borderRadius: 32 }]}
+              />
+            ) : null}
             <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 32 }]} />
             {(['home', 'browse', 'library', 'search'] as const).map((id) => {
               const active = tab === id;
@@ -4357,7 +4600,7 @@ function AppInner() {
         onMoveQueueItem={handleMoveQueueItem}
         onRemoveQueueItem={handleRemoveQueueItem}
         onSaveLyrics={(txt) => currentTrack && persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }))}
-        onSetSleep={(m) => setSleepSecLeft(m * 60)}
+        onSetSleep={handleSetSleep}
         sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
       />
 
@@ -4762,7 +5005,161 @@ function AppInner() {
                 style={{ paddingVertical: 8 }}>
                 <Text style={{ color: '#FF453A', fontWeight: '700' }}>{s.clearDownloads}</Text>
               </TouchableOpacity>
+              {NativeFileSystem?.clearCache ? (
+                <TouchableOpacity
+                  onPress={async () => {
+                    try {
+                      await NativeFileSystem.clearCache();
+                      const usage = NativeFileSystem.getStorageUsage
+                        ? await NativeFileSystem.getStorageUsage()
+                        : null;
+                      if (typeof usage?.totalBytes === 'number') setStorageBytes(usage.totalBytes);
+                      else setStorageBytes(await NativeStorage.getStorageUsage());
+                      showToast(isRTL ? 'تم تنظيف الذاكرة المؤقتة' : 'Cache cleared');
+                    } catch {}
+                  }}
+                  style={{ paddingVertical: 8 }}>
+                  <Text style={{ color: theme.accent, fontWeight: '700' }}>
+                    {isRTL ? 'تنظيف الذاكرة المؤقتة (Cache)' : 'Clear Temporary Cache'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {NativeFileSystem?.zipPaths ? (
+                <TouchableOpacity
+                  disabled={backingUp}
+                  onPress={async () => {
+                    if (backingUp) return;
+                    setBackingUp(true);
+                    try {
+                      const dlDir = (downloadsDirRef.current || (await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
+                      if (dlDir) {
+                        const outZip = `${dlDir}/../IDMusic-Backup.zip`;
+                        const res = await NativeFileSystem.zipPaths([dlDir], outZip);
+                        const zipPath = res?.outputPath || res?.path || outZip;
+                        if (NativeShare?.shareAudioWithTitle) {
+                          await NativeShare.shareAudioWithTitle(zipPath, 'IDMusic-Backup', '');
+                        } else {
+                          await Share.share({ url: `file://${encodeURI(zipPath)}`, title: 'IDMusic-Backup.zip' });
+                        }
+                      }
+                    } catch {
+                      showToast(isRTL ? 'تعذّر إنشاء النسخة الاحتياطية' : 'Backup failed');
+                    } finally {
+                      setBackingUp(false);
+                    }
+                  }}
+                  style={{ paddingVertical: 8 }}>
+                  <Text style={{ color: colors.text, fontWeight: '600' }}>
+                    {backingUp
+                      ? (isRTL ? 'جاري إنشاء نسخة احتياطية...' : 'Creating backup ZIP...')
+                      : (isRTL ? 'نسخ احتياطي للمكتبة (ZIP)' : 'Backup Library (ZIP)')}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
+
+            {/* v3 Power Tools: Wi-Fi Transfer, Spotlight, Optional YouTube Music Auth */}
+            {(NativeWifiTransfer || NativeYouTubeAuth || NativeSystem) ? (
+              <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+                <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
+                  {isRTL ? 'أدوات متقدمة (v3)' : 'POWER TOOLS (V3)'}
+                </Text>
+                {NativeWifiTransfer ? (
+                  <View style={{ gap: 6, paddingVertical: 4 }}>
+                    <View style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                        <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                          {isRTL ? 'نقل عبر Wi-Fi' : 'Wi-Fi File Transfer'}
+                        </Text>
+                        <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                          {wifiRunning && wifiUrl
+                            ? wifiUrl
+                            : isRTL
+                            ? 'ارفع MP3/M4A/MP4 من المتصفح'
+                            : 'Upload MP3/M4A/MP4 from a browser'}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={wifiRunning}
+                        trackColor={{ true: theme.accent, false: colors.chipBg }}
+                        onValueChange={async (on) => {
+                          try {
+                            if (on) {
+                              const res = await NativeWifiTransfer.startServer(8080);
+                              const url = String(res?.url || (res?.ip && res?.port ? `http://${res.ip}:${res.port}` : ''));
+                              setWifiRunning(Boolean(res?.running ?? true));
+                              setWifiUrl(url);
+                              if (url) showToast(url);
+                            } else {
+                              await NativeWifiTransfer.stopServer();
+                              setWifiRunning(false);
+                              setWifiUrl('');
+                            }
+                          } catch {
+                            setWifiRunning(false);
+                          }
+                        }}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+                {NativeYouTubeAuth ? (
+                  <TouchableOpacity
+                    onPress={async () => {
+                      try {
+                        if (ytmConnected) {
+                          await NativeYouTubeAuth.signOutYouTubeMusic();
+                          setYtmConnected(false);
+                          showToast(isRTL ? 'تم تسجيل الخروج من YouTube Music' : 'Signed out of YouTube Music');
+                        } else {
+                          const res = await NativeYouTubeAuth.presentYouTubeMusicLogin();
+                          const ok = Boolean(res?.loggedIn || (Array.isArray(res?.cookies) && res.cookies.length > 0));
+                          setYtmConnected(ok);
+                          if (ok) showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
+                        }
+                      } catch {}
+                    }}
+                    style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingVertical: 10 }]}>
+                    <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                      {ytmConnected
+                        ? (isRTL ? 'تسجيل الخروج من YouTube Music' : 'Sign out of YouTube Music')
+                        : (isRTL ? 'تسجيل الدخول إلى YouTube Music' : 'Sign in to YouTube Music')}
+                    </Text>
+                    <Text style={{ color: ytmConnected ? '#34C759' : theme.accent, fontSize: 13, fontWeight: '700' }}>
+                      {ytmConnected ? (isRTL ? 'متصل' : 'Connected') : (isRTL ? 'دخول' : 'Sign in')}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {NativeSystem?.indexTracksInSpotlight ? (
+                  <TouchableOpacity
+                    onPress={async () => {
+                      try {
+                        const items = state.offlineTracks.slice(0, 200).map((t) => ({
+                          id: t.id,
+                          title: cleanTrackTitle(t.title),
+                          artist: t.artist || '',
+                          album: t.album || 'ID Music',
+                          artworkUrl: t.artworkURL || '',
+                        }));
+                        await NativeSystem.indexTracksInSpotlight(items);
+                        showToast(
+                          isRTL
+                            ? `تمت فهرسة ${items.length} مقطع في Spotlight`
+                            : `Indexed ${items.length} tracks in Spotlight`,
+                        );
+                      } catch {}
+                    }}
+                    style={[styles.setRow, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingVertical: 10 }]}>
+                    <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                      {isRTL ? 'فهرسة البحث في iOS Spotlight' : 'Re-index iOS Spotlight'}
+                    </Text>
+                    <Text style={{ color: colors.textSecondary, fontSize: 12.5 }}>
+                      {isOffline ? (isRTL ? 'بدون نت' : 'Offline') : '✓'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
 
             {/* Contact Us (WhatsApp) */}
             <View style={[styles.setCard, { backgroundColor: theme.card, borderRadius: 18, borderWidth: 1, borderColor: colors.border }]}>

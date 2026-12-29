@@ -1,24 +1,59 @@
 import type { Track } from '../types';
 import { API_BASE_URL } from '../config/fetcherConfig';
 import { NativeStorage } from './native';
+import { NativeKeychain } from './nativeV3';
 
 const YT_KEY_STORAGE = 'idmusic_yt_api_key_v1';
 const JAMENDO_ID_STORAGE = 'idmusic_jamendo_client_id_v1';
 
 export async function loadYouTubeAPIKey(): Promise<string> {
-  return ((await NativeStorage.getItem(YT_KEY_STORAGE)) || '').trim();
+  try {
+    if (NativeKeychain?.getSecret) {
+      const sec = await NativeKeychain.getSecret(YT_KEY_STORAGE);
+      if (typeof sec === 'string' && sec.trim()) return sec.trim();
+    }
+  } catch {}
+  const legacy = ((await NativeStorage.getItem(YT_KEY_STORAGE)) || '').trim();
+  if (legacy && NativeKeychain?.setSecret) {
+    NativeKeychain.setSecret(YT_KEY_STORAGE, legacy).catch(() => {});
+  }
+  return legacy;
 }
 
 export async function saveYouTubeAPIKey(key: string): Promise<void> {
-  await NativeStorage.setItem(YT_KEY_STORAGE, key.trim());
+  const clean = key.trim();
+  try {
+    if (NativeKeychain?.setSecret) {
+      if (clean) await NativeKeychain.setSecret(YT_KEY_STORAGE, clean);
+      else await NativeKeychain.deleteSecret?.(YT_KEY_STORAGE);
+    }
+  } catch {}
+  await NativeStorage.setItem(YT_KEY_STORAGE, clean);
 }
 
 export async function loadJamendoClientId(): Promise<string> {
-  return ((await NativeStorage.getItem(JAMENDO_ID_STORAGE)) || '').trim();
+  try {
+    if (NativeKeychain?.getSecret) {
+      const sec = await NativeKeychain.getSecret(JAMENDO_ID_STORAGE);
+      if (typeof sec === 'string' && sec.trim()) return sec.trim();
+    }
+  } catch {}
+  const legacy = ((await NativeStorage.getItem(JAMENDO_ID_STORAGE)) || '').trim();
+  if (legacy && NativeKeychain?.setSecret) {
+    NativeKeychain.setSecret(JAMENDO_ID_STORAGE, legacy).catch(() => {});
+  }
+  return legacy;
 }
 
 export async function saveJamendoClientId(cid: string): Promise<void> {
-  await NativeStorage.setItem(JAMENDO_ID_STORAGE, cid.trim());
+  const clean = cid.trim();
+  try {
+    if (NativeKeychain?.setSecret) {
+      if (clean) await NativeKeychain.setSecret(JAMENDO_ID_STORAGE, clean);
+      else await NativeKeychain.deleteSecret?.(JAMENDO_ID_STORAGE);
+    }
+  } catch {}
+  await NativeStorage.setItem(JAMENDO_ID_STORAGE, clean);
 }
 
 function decodeHtml(s: string): string {

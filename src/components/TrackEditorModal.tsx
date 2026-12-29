@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { fetchCanonicalTrackMeta } from '../services/metadata';
 import { searchYouTubeAPI } from '../services/youtube';
+import { NativeAudioTools, NativeHaptics, NativeMediaPicker } from '../services/nativeV3';
 import { cleanTrackTitle, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { useAppTheme } from '../theme/ThemeContext';
@@ -39,6 +40,7 @@ export const TrackEditorModal: React.FC<Props> = ({
   const [artist, setArtist] = useState('');
   const [artworkURL, setArtworkURL] = useState('');
   const [searchingCover, setSearchingCover] = useState(false);
+  const [pickingCover, setPickingCover] = useState(false);
 
   useEffect(() => {
     if (visible && track) {
@@ -78,17 +80,58 @@ export const TrackEditorModal: React.FC<Props> = ({
     }
   };
 
+  const handlePickCoverFromPhotos = async () => {
+    if (!NativeMediaPicker?.pickPhotoOrVideo) {
+      Alert.alert('iD Music', isRTL ? 'اختيار الصور غير متاح.' : 'Photo picker is unavailable.');
+      return;
+    }
+    setPickingCover(true);
+    try {
+      const picked = await NativeMediaPicker.pickPhotoOrVideo({ mediaType: 'image', selectionLimit: 1 });
+      const first = Array.isArray(picked) ? picked[0] : null;
+      if (!first?.path) return;
+      let finalUri = first.uri || `file://${first.path}`;
+      if (NativeAudioTools?.processImage) {
+        try {
+          const proc = await NativeAudioTools.processImage(first.path, 600, 0.84, true);
+          if (proc?.uri || proc?.path) {
+            finalUri = proc.uri || `file://${proc.path}`;
+          }
+        } catch {}
+      }
+      setArtworkURL(finalUri);
+      NativeHaptics?.notification?.('success');
+    } catch {
+      Alert.alert('iD Music', isRTL ? 'تعذّر اختيار الصورة.' : 'Could not pick cover image.');
+    } finally {
+      setPickingCover(false);
+    }
+  };
+
   const handleSave = () => {
     const cleanT = title.trim();
     if (!cleanT) {
       Alert.alert('iD Music', isRTL ? 'يرجى إدخال اسم الأغنية.' : 'Please enter a track title.');
       return;
     }
+    const cleanA = artist.trim();
     const cleanArt = artworkURL.trim();
+    const validArt = /^(https?|file):\/\//i.test(cleanArt) ? cleanArt : undefined;
+
+    if (track.localPath && NativeAudioTools?.writeAudioMetadata) {
+      NativeAudioTools.writeAudioMetadata(track.localPath, {
+        title: cleanT,
+        artist: cleanA,
+        album: track.album || '',
+        artworkPath: validArt?.startsWith('file://') ? validArt.slice(7) : '',
+      }).catch(() => {});
+    }
+
+    NativeHaptics?.notification?.('success');
     onSave(track.id, {
       title: cleanT,
-      artist: artist.trim(),
-      artworkURL: /^https?:\/\//i.test(cleanArt) ? cleanArt : undefined,
+      artist: cleanA,
+      artworkURL: validArt,
     });
     onClose();
   };
@@ -109,18 +152,32 @@ export const TrackEditorModal: React.FC<Props> = ({
         <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
           <View style={styles.coverPreview}>
             <Artwork uri={artworkURL.trim() || undefined} size={136} radius={18} accent={accent} iconSize={44} />
-            <TouchableOpacity
-              disabled={searchingCover}
-              onPress={handleSearchCover}
-              style={[styles.searchCoverBtn, { borderColor: accent, backgroundColor: colors.card }]}>
-              {searchingCover ? (
-                <ActivityIndicator color={accent} size="small" />
-              ) : (
-                <Text style={[styles.searchCoverTxt, { color: accent }]}>
-                  {isRTL ? '🔍 بحث عن غلاف تلقائياً' : '🔍 Search Cover Art'}
-                </Text>
-              )}
-            </TouchableOpacity>
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <TouchableOpacity
+                disabled={searchingCover}
+                onPress={handleSearchCover}
+                style={[styles.searchCoverBtn, { borderColor: accent, backgroundColor: colors.card }]}>
+                {searchingCover ? (
+                  <ActivityIndicator color={accent} size="small" />
+                ) : (
+                  <Text style={[styles.searchCoverTxt, { color: accent }]}>
+                    {isRTL ? '🔍 بحث عن غلاف' : '🔍 Search Cover'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={pickingCover}
+                onPress={handlePickCoverFromPhotos}
+                style={[styles.searchCoverBtn, { borderColor: colors.border, backgroundColor: colors.card }]}>
+                {pickingCover ? (
+                  <ActivityIndicator color={colors.text} size="small" />
+                ) : (
+                  <Text style={[styles.searchCoverTxt, { color: colors.text }]}>
+                    {isRTL ? '🖼️ من الصور' : '🖼️ From Photos'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
 
           <View style={styles.field}>

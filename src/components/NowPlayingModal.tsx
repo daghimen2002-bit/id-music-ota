@@ -22,6 +22,16 @@ import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Trac
 import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getContrastTextColor } from '../theme/ThemeContext';
+import LinearGradient from 'react-native-linear-gradient';
+import {
+  IDRoutePickerView,
+  IDVolumeSliderView,
+  NativeAudioEngine,
+  NativeAudioTools,
+  NativeDevice,
+  NativeHaptics,
+  NativeVideoCover,
+} from '../services/nativeV3';
 
 interface Props {
   visible: boolean;
@@ -129,6 +139,96 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [listeningAudio, setListeningAudio] = useState(false);
   const [listenStatusMsg, setListenStatusMsg] = useState('');
   const [identifiedTrack, setIdentifiedTrack] = useState<{ title: string; artist: string } | null>(null);
+
+  // v3: Dynamic artwork colors, EQ/Bass Boost sheet, Keep-Awake & Haptics
+  const [domColors, setDomColors] = useState<{ primary: string; secondary: string; background: string } | null>(null);
+  const [showEQ, setShowEQ] = useState(false);
+  const [eqEnabled, setEqEnabled] = useState(false);
+  const [eqPreset, setEqPreset] = useState<'flat' | 'bass' | 'vocal' | 'treble' | 'night'>('flat');
+  const [bassBoostDb, setBassBoostDb] = useState(0);
+
+  const hapticTap = (kind: 'light' | 'medium' | 'selection' = 'light') => {
+    try {
+      if (kind === 'selection') {
+        NativeHaptics?.selection?.();
+      } else {
+        NativeHaptics?.impact?.(kind);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    let active = true;
+    const art = track?.artworkURL;
+    if (!visible || !art || !isCleanArtworkURL(art) || !NativeAudioTools?.extractDominantColors) {
+      setDomColors(null);
+      return;
+    }
+    NativeAudioTools.extractDominantColors(art)
+      .then((res: any) => {
+        if (!active || !res) return;
+        if (typeof res.primary === 'string' && typeof res.secondary === 'string' && typeof res.background === 'string') {
+          setDomColors({ primary: res.primary, secondary: res.secondary, background: res.background });
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [visible, track?.id, track?.artworkURL]);
+
+  useEffect(() => {
+    try {
+      NativeDevice?.setKeepAwake?.(Boolean(visible && panel === 'lyrics'));
+    } catch {}
+    return () => {
+      try {
+        NativeDevice?.setKeepAwake?.(false);
+      } catch {}
+    };
+  }, [visible, panel]);
+
+  const applyEQPreset = (preset: 'flat' | 'bass' | 'vocal' | 'treble' | 'night') => {
+    hapticTap('selection');
+    setEqPreset(preset);
+    const map: Record<string, number[]> = {
+      flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      bass: [6, 5, 4, 2, 0, 0, 0, 1, 2, 2],
+      vocal: [-2, -1, 0, 2, 4, 4, 3, 1, 0, -1],
+      treble: [-1, 0, 0, 0, 1, 2, 4, 5, 5, 4],
+      night: [2, 1, 0, -1, -1, 0, 1, 2, 1, 0],
+    };
+    const gains = map[preset] || map.flat;
+    const nextEnabled = preset !== 'flat' || bassBoostDb > 0;
+    setEqEnabled(nextEnabled);
+    try {
+      NativeAudioEngine?.setEQEnabled?.(nextEnabled);
+      NativeAudioEngine?.setEQBands?.(gains);
+    } catch {}
+  };
+
+  const applyBassBoost = (db: number) => {
+    hapticTap('light');
+    setBassBoostDb(db);
+    const nextEnabled = db > 0 || eqPreset !== 'flat';
+    setEqEnabled(nextEnabled);
+    try {
+      NativeAudioEngine?.setEQEnabled?.(nextEnabled);
+      NativeAudioEngine?.setBassBoost?.(db);
+    } catch {}
+  };
+
+  const isVideoTrack = Boolean(
+    track &&
+      (/\.(mp4|mov|m4v)(\?|$)/i.test(track.localPath || '') ||
+        /\.(mp4|mov|m4v)(\?|$)/i.test(track.streamURL || '')),
+  );
+
+  const openVideoFullScreen = () => {
+    if (!track) return;
+    const url = track.localPath || track.streamURL;
+    if (!url || !NativeVideoCover?.presentFullScreenVideo) return;
+    hapticTap('medium');
+    NativeVideoCover.presentFullScreenVideo(url, {}, cleanTrackTitle(track.title)).catch(() => {});
+  };
 
   const openLyricsEditor = (initialText: string, prefill?: { title: string; artist: string }) => {
     setDraft(initialText);
@@ -447,6 +547,16 @@ export const NowPlayingModal: React.FC<Props> = ({
             />
           </Animated.View>
         )}
+        <LinearGradient
+          colors={
+            domColors
+              ? [domColors.primary + 'AA', domColors.secondary + 'DD', domColors.background + 'F5']
+              : ['rgba(18,18,26,0.52)', 'rgba(8,8,14,0.72)', 'rgba(6,6,12,0.88)']
+          }
+          locations={[0, 0.45, 1]}
+          style={StyleSheet.absoluteFillObject}
+          pointerEvents="none"
+        />
         <View style={styles.scrim} pointerEvents="none" />
 
         <SafeAreaView style={styles.safe}>
@@ -772,72 +882,85 @@ export const NowPlayingModal: React.FC<Props> = ({
                   </Text>
                 </View>
               ) : syncedLines.length > 0 ? (
-                <ScrollView
-                  ref={scrollRef}
-                  keyboardShouldPersistTaps="handled"
-                  onLayout={(e) => {
-                    scrollViewH.current = e.nativeEvent.layout.height;
-                  }}
-                  onScrollBeginDrag={handleUserScrollStart}
-                  onScrollEndDrag={handleUserScrollEnd}
-                  onMomentumScrollEnd={handleUserScrollEnd}
-                  showsVerticalScrollIndicator={false}
-                  contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
-                  {syncedLines.map((line, i) => {
-                    const isActive = i === activeIdx;
-                    const isPast = activeIdx >= 0 && i < activeIdx;
-                    const isNear = Math.abs(i - activeIdx) === 1;
-                    const rtlLine = isArabicLine(line.text);
-                    return (
-                      <TouchableOpacity
-                        key={`${i}-${line.timeSec}`}
-                        activeOpacity={0.75}
-                        hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
-                        onLayout={(e) => {
-                          lineLayouts.current[i] = {
-                            y: e.nativeEvent.layout.y,
-                            h: e.nativeEvent.layout.height,
-                          };
-                        }}
-                        onPress={() => {
-                          const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
-                          userScrolling.current = false;
-                          lastScrolledIdx.current = -1;
-                          anchorRef.current = { base: targetSec, at: Date.now() };
-                          setSmoothTime(targetSec);
-                          onSeek(targetSec, true);
-                        }}
-                        style={styles.lyricRow}>
-                        {isActive ? (
-                          <GlowingLyricLine
-                            text={line.text}
-                            startSec={line.timeSec}
-                            endSec={syncedLines[i + 1]?.timeSec ?? total}
-                            currentTime={effectiveLyricTime}
-                            isRTL={rtlLine}
-                            fontSize={26}
-                            lineHeight={39}
-                            words={line.words}
-                          />
-                        ) : (
-                          <Text
-                            style={[
-                              styles.syncedLine,
-                              { textAlign: rtlLine ? 'right' : 'left' },
-                              isPast
-                                ? styles.syncedLinePast
-                                : isNear
-                                ? styles.syncedLineNear
-                                : styles.syncedLineFar,
-                            ]}>
-                            {line.text}
-                          </Text>
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })}
-                  <Text style={styles.lrcCredit}>LRCLIB / Kugou Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
-                </ScrollView>
+                <View style={{ flex: 1 }}>
+                  <ScrollView
+                    ref={scrollRef}
+                    keyboardShouldPersistTaps="handled"
+                    onLayout={(e) => {
+                      scrollViewH.current = e.nativeEvent.layout.height;
+                    }}
+                    onScrollBeginDrag={handleUserScrollStart}
+                    onScrollEndDrag={handleUserScrollEnd}
+                    onMomentumScrollEnd={handleUserScrollEnd}
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
+                    {syncedLines.map((line, i) => {
+                      const isActive = i === activeIdx;
+                      const isPast = activeIdx >= 0 && i < activeIdx;
+                      const isNear = Math.abs(i - activeIdx) === 1;
+                      const rtlLine = isArabicLine(line.text);
+                      return (
+                        <TouchableOpacity
+                          key={`${i}-${line.timeSec}`}
+                          activeOpacity={0.75}
+                          hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+                          onLayout={(e) => {
+                            lineLayouts.current[i] = {
+                              y: e.nativeEvent.layout.y,
+                              h: e.nativeEvent.layout.height,
+                            };
+                          }}
+                          onPress={() => {
+                            hapticTap('selection');
+                            const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
+                            userScrolling.current = false;
+                            lastScrolledIdx.current = -1;
+                            anchorRef.current = { base: targetSec, at: Date.now() };
+                            setSmoothTime(targetSec);
+                            onSeek(targetSec, true);
+                          }}
+                          style={styles.lyricRow}>
+                          {isActive ? (
+                            <GlowingLyricLine
+                              text={line.text}
+                              startSec={line.timeSec}
+                              endSec={syncedLines[i + 1]?.timeSec ?? total}
+                              currentTime={effectiveLyricTime}
+                              isRTL={rtlLine}
+                              fontSize={26}
+                              lineHeight={39}
+                              words={line.words}
+                            />
+                          ) : (
+                            <Text
+                              style={[
+                                styles.syncedLine,
+                                { textAlign: rtlLine ? 'right' : 'left' },
+                                isPast
+                                  ? styles.syncedLinePast
+                                  : isNear
+                                  ? styles.syncedLineNear
+                                  : styles.syncedLineFar,
+                              ]}>
+                              {line.text}
+                            </Text>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                    <Text style={styles.lrcCredit}>LRCLIB / Kugou Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
+                  </ScrollView>
+                  <LinearGradient
+                    colors={[(domColors?.background || '#0A0A0E') + 'E6', 'transparent']}
+                    style={styles.lyricFadeTop}
+                    pointerEvents="none"
+                  />
+                  <LinearGradient
+                    colors={['transparent', (domColors?.background || '#0A0A0E') + 'E6']}
+                    style={styles.lyricFadeBottom}
+                    pointerEvents="none"
+                  />
+                </View>
               ) : plainLyrics ? (
                 <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 14, paddingBottom: 60 }}>
                   <Text style={[styles.lyricsBody, { textAlign: isArabicLine(plainLyrics) ? 'right' : 'left' }]}>
@@ -1092,25 +1215,25 @@ export const NowPlayingModal: React.FC<Props> = ({
 
           {/* Transport Controls (strict LTR: Shuffle | Prev | -10s | Play/Pause | +10s | Next | Repeat) */}
           <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 2 }]}>
-            <TouchableOpacity onPress={onToggleShuffle} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
+            <TouchableOpacity onPress={() => { hapticTap('selection'); onToggleShuffle(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
               <Text style={[styles.sideIcon, { fontSize: 18, padding: 4, color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={onPrev} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+            <TouchableOpacity onPress={() => { hapticTap('light'); onPrev(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
               <PrevIcon size={24} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => seekBy(-10)} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek backward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+            <TouchableOpacity onPress={() => { hapticTap('light'); seekBy(-10); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek backward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
               <SeekBack10Icon size={24} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={onTogglePlay} activeOpacity={0.8} style={[styles.playBtn, { width: 58, height: 58, borderRadius: 29 }]}>
+            <TouchableOpacity onPress={() => { hapticTap('medium'); onTogglePlay(); }} activeOpacity={0.8} style={[styles.playBtn, { width: 58, height: 58, borderRadius: 29 }]}>
               {isPlaying ? <PauseIcon size={26} color="#FFFFFF" /> : <PlayIcon size={26} color="#FFFFFF" />}
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => seekBy(10)} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek forward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+            <TouchableOpacity onPress={() => { hapticTap('light'); seekBy(10); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} accessibilityLabel="Seek forward 10 seconds" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
               <SeekForward10Icon size={24} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={onNext} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+            <TouchableOpacity onPress={() => { hapticTap('light'); onNext(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
               <NextIcon size={24} color="#FFFFFF" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={onCycleRepeat} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
+            <TouchableOpacity onPress={() => { hapticTap('selection'); onCycleRepeat(); }} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }} style={{ width: 30, alignItems: 'center' }}>
               <Text style={[styles.sideIcon, { fontSize: 18, padding: 4, color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
                 {repeatMode === 'one' ? '↻1' : '↻'}
               </Text>
@@ -1122,19 +1245,28 @@ export const NowPlayingModal: React.FC<Props> = ({
             {[0.75, 1, 1.25, 1.5, 2].map((r) => (
               <TouchableOpacity
                 key={r}
-                onPress={() => onChangeSpeed(r)}
+                onPress={() => { hapticTap('selection'); onChangeSpeed(r); }}
                 style={[styles.tinyPill, playbackSpeed === r && { backgroundColor: accent }]}>
                 <Text style={[styles.tinyTxt, playbackSpeed === r && { color: getContrastTextColor(accent) }]}>{r}×</Text>
               </TouchableOpacity>
             ))}
           </View>
 
-          {/* Bottom Compact Vector Icon Buttons (Haptics & Sleep Timer) */}
+          {/* Native iOS System Volume Slider */}
+          {IDVolumeSliderView ? (
+            <View style={styles.volumeRow} pointerEvents="box-none">
+              <Text style={styles.volGlyph}>🔈</Text>
+              <IDVolumeSliderView style={styles.volumeSlider} />
+              <Text style={styles.volGlyph}>🔊</Text>
+            </View>
+          ) : null}
+
+          {/* Bottom Compact Vector Icon Buttons (Haptics, Sleep Timer, EQ, AirPlay, Video) */}
           <View style={styles.bottomBar}>
             {supportsHaptics && (
               <TouchableOpacity
-                onPress={onToggleHaptics}
-                onLongPress={() => setShowHapticPicker(true)}
+                onPress={() => { hapticTap('selection'); onToggleHaptics(); }}
+                onLongPress={() => { hapticTap('medium'); setShowHapticPicker(true); }}
                 delayLongPress={280}
                 activeOpacity={0.75}
                 accessibilityLabel={isRTL ? 'الاهتزاز' : 'Haptics'}
@@ -1151,7 +1283,7 @@ export const NowPlayingModal: React.FC<Props> = ({
               </TouchableOpacity>
             )}
             <TouchableOpacity
-              onPress={() => onSetSleep(sleepMinLeft > 0 ? 0 : 30)}
+              onPress={() => { hapticTap('selection'); onSetSleep(sleepMinLeft > 0 ? 0 : 30); }}
               activeOpacity={0.75}
               accessibilityLabel={isRTL ? 'مؤقت النوم' : 'Sleep Timer'}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -1172,6 +1304,36 @@ export const NowPlayingModal: React.FC<Props> = ({
                 </View>
               )}
             </TouchableOpacity>
+            {NativeAudioEngine ? (
+              <TouchableOpacity
+                onPress={() => { hapticTap('selection'); setShowEQ(true); }}
+                activeOpacity={0.75}
+                accessibilityLabel={isRTL ? 'معادل الصوت' : 'EQ & Bass Boost'}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={[
+                  styles.iconCircleBtn,
+                  eqEnabled && { backgroundColor: accent + '33', borderColor: accent },
+                ]}>
+                <Text style={{ color: eqEnabled ? accent : 'rgba(255,255,255,0.82)', fontSize: 12.5, fontWeight: '900' }}>
+                  EQ
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            {IDRoutePickerView ? (
+              <View style={styles.iconCircleBtn}>
+                <IDRoutePickerView style={{ width: 26, height: 26 }} tintColor="#FFFFFFCC" activeTintColor={accent} />
+              </View>
+            ) : null}
+            {isVideoTrack && NativeVideoCover?.presentFullScreenVideo ? (
+              <TouchableOpacity
+                onPress={openVideoFullScreen}
+                activeOpacity={0.75}
+                accessibilityLabel={isRTL ? 'عرض الفيديو' : 'Full-Screen Video'}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={styles.iconCircleBtn}>
+                <Text style={{ color: '#FFFFFFDD', fontSize: 15 }}>⛶</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </SafeAreaView>
 
@@ -1213,6 +1375,81 @@ export const NowPlayingModal: React.FC<Props> = ({
                           active && { color: getContrastTextColor(accent), fontWeight: '800' },
                         ]}>
                         {isRTL ? item.labelAr : item.labelEn}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Compact EQ & Bass Boost Popover (v3 IDAudioEngineModule) */}
+        {showEQ && (
+          <View style={styles.hapticOverlay}>
+            <TouchableOpacity
+              activeOpacity={1}
+              onPress={() => setShowEQ(false)}
+              style={StyleSheet.absoluteFillObject}
+            />
+            <View style={[styles.hapticPopover, { borderColor: accent + '55', maxWidth: 360 }]}>
+              <Text style={styles.hapticPopTitle}>
+                {isRTL ? 'معادل الصوت وزيادة البيس (EQ)' : 'Equalizer & Bass Boost'}
+              </Text>
+              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 6 }}>
+                {([
+                  { key: 'flat' as const, labelAr: 'طبيعي', labelEn: 'Flat' },
+                  { key: 'bass' as const, labelAr: 'بيس', labelEn: 'Bass' },
+                  { key: 'vocal' as const, labelAr: 'صوت', labelEn: 'Vocal' },
+                  { key: 'treble' as const, labelAr: 'حاد', labelEn: 'Treble' },
+                  { key: 'night' as const, labelAr: 'ليلي', labelEn: 'Night' },
+                ]).map((p) => {
+                  const active = eqPreset === p.key;
+                  return (
+                    <TouchableOpacity
+                      key={p.key}
+                      activeOpacity={0.8}
+                      onPress={() => applyEQPreset(p.key)}
+                      style={[
+                        styles.hapticOpt,
+                        { minWidth: 58 },
+                        active && { backgroundColor: accent, borderColor: accent },
+                      ]}>
+                      <Text
+                        style={[
+                          styles.hapticOptTxt,
+                          { fontSize: 12 },
+                          active && { color: getContrastTextColor(accent), fontWeight: '800' },
+                        ]}>
+                        {isRTL ? p.labelAr : p.labelEn}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={[styles.hapticPopTitle, { fontSize: 12.5, opacity: 0.8 }]}>
+                {isRTL ? `تعزيز البيس: +${bassBoostDb} dB` : `Bass Boost: +${bassBoostDb} dB`}
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {[0, 3, 6, 9, 12].map((db) => {
+                  const active = bassBoostDb === db;
+                  return (
+                    <TouchableOpacity
+                      key={db}
+                      activeOpacity={0.8}
+                      onPress={() => applyBassBoost(db)}
+                      style={[
+                        styles.hapticOpt,
+                        { paddingVertical: 8 },
+                        active && { backgroundColor: accent, borderColor: accent },
+                      ]}>
+                      <Text
+                        style={[
+                          styles.hapticOptTxt,
+                          { fontSize: 12 },
+                          active && { color: getContrastTextColor(accent), fontWeight: '800' },
+                        ]}>
+                        +{db}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -1428,5 +1665,35 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13.5,
     fontWeight: '700',
+  },
+  lyricFadeTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 26,
+  },
+  lyricFadeBottom: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 54,
+  },
+  volumeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 6,
+    marginBottom: 8,
+    height: 28,
+  },
+  volumeSlider: {
+    flex: 1,
+    height: 26,
+  },
+  volGlyph: {
+    fontSize: 12,
+    opacity: 0.72,
   },
 });
