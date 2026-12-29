@@ -1370,7 +1370,7 @@ export const NowPlayingModal: React.FC<Props> = ({
               ]}>
               {IDBlurView ? (
                 <IDBlurView
-                  blurStyle="systemUltraThinMaterialDark"
+                  blurType="ultraThinMaterialDark"
                   style={[StyleSheet.absoluteFillObject, { borderRadius: 28 }]}
                 />
               ) : null}

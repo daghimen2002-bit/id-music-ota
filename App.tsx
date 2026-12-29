@@ -73,6 +73,7 @@ import {
   WifiTransferEvents,
   runNativeDiagnosticsAndConfirmHealth,
 } from './src/services/nativeV3';
+import LinearGradient from 'react-native-linear-gradient';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
 import { markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
 import {
@@ -4911,45 +4912,98 @@ function AppInner() {
           );
         })()}
 
-        {/* Floating Mini-Player Pill */}
+        {/* Floating Liquid Glass Mini-Player Capsule (Exact Match to Tab Bar) */}
         {currentTrack && !activeYTTrack && (
-          <TouchableOpacity
-            activeOpacity={0.92}
-            onPress={() => setShowNowPlaying(true)}
+          <View
             style={[
-              styles.mini,
+              styles.miniOuter,
               isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
               {
-                backgroundColor: colors.miniBg,
-                borderColor: colors.miniBorder,
-                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
-                flexDirection: isRTL ? 'row-reverse' : 'row',
+                shadowOpacity: isDark ? 0.36 : 0.12,
+                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
               },
             ]}>
-            {IDBlurView ? (
-              <IDBlurView
-                blurStyle={isDark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
-                style={[StyleSheet.absoluteFillObject, { borderRadius: 22 }]}
+            <View style={styles.miniClip}>
+              {IDBlurView ? (
+                <IDBlurView
+                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
+                  blurAlpha={isDark ? 0.92 : 0.96}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
+                ]}
               />
-            ) : null}
-            <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 22 }]} />
-            <Artwork uri={currentTrack.artworkURL} size={42} radius={8} accent={theme.accent} iconSize={18} />
-            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-              <Text numberOfLines={1} style={styles.miniTitle}>{cleanTrackTitle(currentTrack.title)}</Text>
-              <Text numberOfLines={1} style={styles.miniSub}>{currentTrack.artist}</Text>
-            </View>
-            <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 4 }}>
-              <TouchableOpacity onPress={togglePlay} hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }} style={{ padding: 6 }}>
-                {isPlaying ? <PauseIcon size={18} color={colors.text} /> : <PlayIcon size={18} color={colors.text} />}
+              {LinearGradient ? (
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={
+                    isDark
+                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
+                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
+                  }
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  {
+                    borderRadius: 28,
+                    borderCurve: 'continuous',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
+                  },
+                ]}
+              />
+              <TouchableOpacity
+                activeOpacity={0.9}
+                onPress={() => setShowNowPlaying(true)}
+                style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
+                  <Artwork uri={currentTrack.artworkURL} size={42} radius={11} accent={theme.accent} iconSize={18} />
+                </View>
+                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                  <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#111827' }]}>
+                    {cleanTrackTitle(currentTrack.title)}
+                  </Text>
+                  <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.68)' : '#4B5563' }]}>
+                    {currentTrack.artist}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
+                  <TouchableOpacity
+                    onPress={togglePlay}
+                    hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
+                    style={{ padding: 8 }}>
+                    {isPlaying
+                      ? <PauseIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />
+                      : <PlayIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={playNext}
+                    hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
+                    style={{ padding: 8 }}>
+                    <NextIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />
+                  </TouchableOpacity>
+                </View>
               </TouchableOpacity>
-              <TouchableOpacity onPress={playNext} hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }} style={{ padding: 6 }}>
-                <NextIcon size={18} color={colors.text} />
-              </TouchableOpacity>
+              <View
+                style={[
+                  styles.miniProgressTrack,
+                  { backgroundColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' },
+                ]}>
+                <MiniProgressBar duration={duration} accent={isDark ? '#22C55E' : '#0B6B32'} />
+              </View>
             </View>
-            <View style={styles.miniProgressTrack}>
-              <MiniProgressBar duration={duration} accent={theme.accent} />
-            </View>
-          </TouchableOpacity>
+          </View>
         )}
 
         {/* Persistent Built-in Official YouTube IFrame Player (Full Screen or Mini-Dock) */}
@@ -4988,59 +5042,87 @@ function AppInner() {
           onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
         />
 
-        {/* Lowered Compact Bottom Tab Bar with Solid/Frosted Skirt (Zero Content Peeking Beneath) */}
-        <View style={{ width: '100%', backgroundColor: isDark ? 'rgba(10,11,16,0.94)' : 'rgba(245,246,250,0.96)', borderTopWidth: 0.6, borderTopColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)', paddingTop: 4 }}>
-          {IDBlurView ? (
-            <IDBlurView
-              blurStyle={isDark ? 'systemChromeMaterialDark' : 'systemChromeMaterialLight'}
-              style={StyleSheet.absoluteFillObject}
-            />
-          ) : null}
-          <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent' }}>
-            <View
-              style={[
-                styles.tabBar,
-                isTablet && { maxWidth: 460, width: '100%', alignSelf: 'center' },
-                {
-                  backgroundColor: colors.tabBar,
-                  borderColor: colors.tabBarBorder,
-                  borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
-                  flexDirection: isRTL ? 'row-reverse' : 'row',
-                  overflow: 'hidden',
-                },
-              ]}>
+        {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (WhatsApp Style) */}
+        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent' }}>
+          <View
+            style={[
+              styles.tabBarOuter,
+              isTablet && { maxWidth: 460, width: '100%', alignSelf: 'center' },
+              {
+                shadowOpacity: isDark ? 0.36 : 0.12,
+                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
+              },
+            ]}>
+            <View style={styles.tabBarClip}>
               {IDBlurView ? (
                 <IDBlurView
-                  blurStyle={isDark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
-                  style={[StyleSheet.absoluteFillObject, { borderRadius: 28 }]}
+                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
+                  blurAlpha={isDark ? 0.92 : 0.96}
+                  style={StyleSheet.absoluteFillObject}
                 />
               ) : null}
-              <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 28 }]} />
-              {(['home', 'browse', 'library', 'search'] as const).map((id) => {
-                const active = tab === id;
-                const iconColor = active ? colors.tabIconActive : colors.tabIconInactive;
-                const label =
-                  id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
-                return (
-                  <TouchableOpacity
-                    key={id}
-                    onPress={() => handleTabPress(id)}
-                    activeOpacity={0.75}
-                    accessibilityLabel={label}
-                    style={[
-                      styles.tabItem,
-                      active && { backgroundColor: colors.tabActivePill },
-                    ]}>
-                    {id === 'home' && <TabHomeIcon size={23} color={iconColor} active={active} bgColor={colors.bg} />}
-                    {id === 'browse' && <TabExploreIcon size={22} color={iconColor} active={active} />}
-                    {id === 'library' && <TabLibraryIcon size={23} color={iconColor} active={active} bgColor={colors.bg} />}
-                    {id === 'search' && <TabSearchIcon size={23} color={iconColor} active={active} />}
-                  </TouchableOpacity>
-                );
-              })}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
+                ]}
+              />
+              {LinearGradient ? (
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={
+                    isDark
+                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
+                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
+                  }
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  {
+                    borderRadius: 30,
+                    borderCurve: 'continuous',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
+                  },
+                ]}
+              />
+              <View style={[styles.tabBarRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                {(['home', 'browse', 'library', 'search'] as const).map((id) => {
+                  const active = tab === id;
+                  const iconColor = active
+                    ? (isDark ? '#FFFFFF' : '#0B6B32')
+                    : (isDark ? 'rgba(255,255,255,0.82)' : '#1C1C1E');
+                  const activeBg = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(11,107,50,0.13)';
+                  const label =
+                    id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
+                  return (
+                    <TouchableOpacity
+                      key={id}
+                      onPress={() => handleTabPress(id)}
+                      activeOpacity={0.72}
+                      accessibilityLabel={label}
+                      style={[
+                        styles.tabItem,
+                        active && { backgroundColor: activeBg },
+                      ]}>
+                      {id === 'home' && <TabHomeIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
+                      {id === 'browse' && <TabExploreIcon size={23} color={iconColor} active={active} />}
+                      {id === 'library' && <TabLibraryIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
+                      {id === 'search' && <TabSearchIcon size={24} color={iconColor} active={active} />}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </View>
-          </SafeAreaView>
-        </View>
+          </View>
+        </SafeAreaView>
       </View>
 
       {/* Full Now Playing Modal */}
@@ -6253,43 +6335,72 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     borderWidth: 0.8,
     borderColor: colors.border,
   },
+  miniOuter: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    borderRadius: 28,
+    borderCurve: 'continuous',
+    borderWidth: 0.5,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 18,
+    elevation: 10,
+  },
+  miniClip: {
+    borderRadius: 28,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
   mini: {
-    marginHorizontal: 12,
-    marginTop: 4,
-    marginBottom: 6,
-    borderRadius: 22,
-    borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 8,
     alignItems: 'center',
     gap: 10,
+  },
+  miniTitle: { fontWeight: '700', fontSize: 14 },
+  miniSub: { fontSize: 12, marginTop: 1 },
+  miniIcon: { color: colors.text, fontSize: 20, paddingHorizontal: 4 },
+  miniProgressTrack: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    bottom: 2,
+    height: 2.5,
+    borderRadius: 2,
     overflow: 'hidden',
   },
-  miniTitle: { color: colors.text, fontWeight: '700', fontSize: 14 },
-  miniSub: { color: colors.textSecondary, fontSize: 12 },
-  miniIcon: { color: colors.text, fontSize: 20, paddingHorizontal: 4 },
-  miniProgressTrack: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2.5, backgroundColor: colors.borderAccent },
-  tabBar: {
-    flexDirection: 'row',
-    marginHorizontal: 20,
-    marginBottom: 0,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 32,
-    borderWidth: 1,
-    overflow: 'hidden',
+  tabBarOuter: {
+    marginHorizontal: 16,
+    marginBottom: 2,
+    height: 60,
+    borderRadius: 30,
+    borderCurve: 'continuous',
+    borderWidth: 0.5,
     shadowColor: '#000000',
-    shadowOpacity: isDark ? 0.50 : 0.14,
-    shadowRadius: 18,
     shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 18,
     elevation: 10,
+  },
+  tabBarClip: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 30,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+    justifyContent: 'center',
+  },
+  tabBarRow: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    gap: 4,
   },
   tabItem: {
     flex: 1,
+    height: 46,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 9,
-    borderRadius: 24,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 0.5 },
   playAllBtn: { paddingVertical: 12, paddingHorizontal: 28, borderRadius: 16, alignItems: 'center' },
