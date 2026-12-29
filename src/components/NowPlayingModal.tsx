@@ -180,6 +180,12 @@ export const NowPlayingModal: React.FC<Props> = ({
             ? `تم التعرّف على: ${resp.identified.title} — ${resp.identified.artist}`
             : `Identified: "${resp.identified.title}" by ${resp.identified.artist}`,
         );
+      } else if (resp.error === 'trim_failed') {
+        setListenStatusMsg(
+          isRTL
+            ? 'تعذّر قص مقطع صوتي للتعرّف على الأغنية، حاول مرة أخرى.'
+            : 'Could not trim an audio clip for recognition, please try again.',
+        );
       } else if (resp.error === 'm4a_too_large') {
         setListenStatusMsg(
           isRTL

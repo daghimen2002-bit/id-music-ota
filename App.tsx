@@ -51,7 +51,12 @@ import {
 } from './src/services/youtube';
 import { clearEnrichAttemptedId, enrichLocalTrack, fetchCanonicalTrackMeta, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
-import { runNativeDiagnosticsAndConfirmHealth } from './src/services/nativeV3';
+import {
+  IncomingMediaEvents,
+  NativeAudioTools,
+  NativeIncomingMedia,
+  runNativeDiagnosticsAndConfirmHealth,
+} from './src/services/nativeV3';
 import {
   enableArtworkCachingAfterBoot,
   exportArtworkCacheSnapshot,
@@ -1210,6 +1215,151 @@ function AppInner() {
     });
     return () => sub.remove();
   }, [reconcileAndSyncCloud]);
+
+  // Consume "Open With -> ID Music Beta" incoming audio/video files & idmusic:// deep links
+  const incomingBusyRef = useRef(false);
+  const consumeIncomingItems = useCallback(
+    async (explicitItems?: any[]) => {
+      if (incomingBusyRef.current) return;
+      incomingBusyRef.current = true;
+      try {
+        const items: any[] = Array.isArray(explicitItems)
+          ? explicitItems
+          : NativeIncomingMedia?.getPendingImports
+          ? (await NativeIncomingMedia.getPendingImports()) || []
+          : [];
+        if (!Array.isArray(items) || items.length === 0) return;
+
+        const existingKeys = new Set<string>();
+        for (const t of stateRef.current.offlineTracks || []) {
+          if (t.localFileName) existingKeys.add(String(t.localFileName).toLowerCase());
+          if (t.localPath) existingKeys.add(String(t.localPath).toLowerCase());
+        }
+
+        const added: Track[] = [];
+        for (const item of items) {
+          if (!item || (!item.path && !item.uri && !item.fileName)) continue;
+          let targetPath = String(item.path || String(item.uri || '').replace(/^file:\/\//i, ''));
+          let targetFileName = String(item.fileName || targetPath.split('/').pop() || 'imported.m4a');
+          let duration = Number(item.duration || 0);
+
+          // If user opened a video file (MP4/MOV), extract clean .m4a audio into Downloads
+          if (item.isVideo && targetPath && NativeAudioTools?.extractAudioFromVideo) {
+            try {
+              const extracted = await NativeAudioTools.extractAudioFromVideo(
+                targetPath,
+                targetFileName.replace(/\.[^.]+$/, ''),
+              );
+              if (extracted?.path) {
+                targetPath = String(extracted.path);
+                targetFileName = String(extracted.fileName || targetPath.split('/').pop() || targetFileName);
+                if (Number(extracted.duration || 0) > 0) duration = Number(extracted.duration);
+              }
+            } catch {
+              // Keep original imported video path if extraction fails
+            }
+          }
+
+          if (
+            existingKeys.has(targetFileName.toLowerCase()) ||
+            (targetPath && existingKeys.has(targetPath.toLowerCase()))
+          ) {
+            continue;
+          }
+          existingKeys.add(targetFileName.toLowerCase());
+          if (targetPath) existingKeys.add(targetPath.toLowerCase());
+
+          const rawTitle = String(item.title || targetFileName.replace(/\.[^.]+$/, '') || 'Audio');
+          const rawArtist = String(item.artist || '');
+          const cleaned = sanitizeDownloadedFilename(rawTitle, rawArtist);
+          added.push({
+            id: `incoming:${targetFileName}:${Date.now()}_${added.length}`,
+            title: cleaned.title || rawTitle,
+            artist: cleaned.artist || (isPlaceholderArtist(rawArtist) ? '' : rawArtist),
+            album: String(item.album || 'Imported'),
+            duration,
+            genre: 'Local',
+            isDownloadable: false,
+            source: 'local',
+            localFileName: targetFileName,
+            localPath: targetPath.startsWith('file://') ? targetPath : `file://${targetPath}`,
+            isOffline: true,
+            addedAt: Date.now(),
+          });
+        }
+
+        if (added.length > 0) {
+          persist((prev) => ({ ...prev, offlineTracks: [...added, ...prev.offlineTracks] }));
+          const usage = await NativeStorage.getStorageUsage();
+          setStorageBytes(usage);
+          const named = added.filter((t) => !isTaglessUUIDTrack(t));
+          if (named.length > 0) {
+            enrichLocalBatchRef.current?.(named).catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore transient native bridge errors on launch
+      } finally {
+        incomingBusyRef.current = false;
+      }
+    },
+    [persist],
+  );
+
+  const handleDeepLinkURL = useCallback(
+    async (rawUrl: string) => {
+      if (!rawUrl || typeof rawUrl !== 'string') return;
+      const codeMatch = rawUrl.match(/[?&]code=(\d{6})\b|\/pair\/(\d{6})\b/i);
+      const code = codeMatch?.[1] || codeMatch?.[2] || '';
+      if (code && code.length === 6 && !cloudSessionRef.current && lastTriedCodeRef.current !== code) {
+        lastTriedCodeRef.current = code;
+        setPairingCode(code);
+        await completeGoogleCodeLogin(code);
+      }
+    },
+    [completeGoogleCodeLogin],
+  );
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const drainAll = async () => {
+      await consumeIncomingItems();
+      try {
+        if (NativeIncomingMedia?.getPendingDeepLinks) {
+          const links: string[] = (await NativeIncomingMedia.getPendingDeepLinks()) || [];
+          for (const l of links) await handleDeepLinkURL(l);
+        }
+      } catch {}
+    };
+    drainAll();
+    Linking.getInitialURL()
+      .then((u) => {
+        if (u) handleDeepLinkURL(u);
+      })
+      .catch(() => {});
+
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        drainAll();
+      }
+    });
+    const urlSub = Linking.addEventListener('url', (ev) => {
+      if (ev?.url) handleDeepLinkURL(ev.url);
+    });
+    const incSub = IncomingMediaEvents?.addListener('onIncomingMedia', (payload: any) => {
+      if (payload) consumeIncomingItems([payload]);
+    });
+    const dlSub = IncomingMediaEvents?.addListener('onDeepLink', (ev: any) => {
+      if (ev?.url) handleDeepLinkURL(String(ev.url));
+    });
+
+    return () => {
+      appSub.remove();
+      urlSub.remove();
+      incSub?.remove?.();
+      dlSub?.remove?.();
+    };
+  }, [hydrated, consumeIncomingItems, handleDeepLinkURL]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -4431,7 +4581,10 @@ function AppInner() {
                       setCloudMsg(null);
                       lastTriedCodeRef.current = '';
                       setAwaitingGoogleAuth(true);
-                      NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`);
+                      const authUrl = `${SYNC_BASE_URL}/auth`;
+                      Linking.openURL(authUrl).catch(() => {
+                        NativeStorage.openExternalURL(authUrl);
+                      });
                     }}
                     style={[
                       styles.playAllBtn,

@@ -2,6 +2,7 @@ import { API_BASE_URL } from '../config/fetcherConfig';
 import { cleanTrackTitle, type Track } from '../types';
 import { cleanFilenameForLookup, extractArtistAndTitle, fetchCanonicalTrackMeta } from './metadata';
 import { NativeStorage } from './native';
+import { NativeAudioTools, NativeFileSystem, NativeShazam } from './nativeV3';
 
 export interface LyricWord {
   timeSec: number;
@@ -1132,23 +1133,93 @@ function getId3v2HeaderSize(head: Uint8Array): number {
 }
 
 /**
- * Sends a local audio sample (FormData, <=3.8MB direct or ~900KB frame-aligned MP3 clip at ~32% / ~55%)
- * or online track ID/URL to media-api POST /lyrics/listen for keyless Shazam recognition + LRCLIB/lyrics.ovh lookup.
+ * Recognizes a local or online track and fetches synced lyrics:
+ * 1. Local files: tries on-device ShazamKit (`IDShazamModule.recognizeFile`) at ~35% into the track first.
+ * 2. If ShazamKit fails (e.g. free-sideload entitlement) or finds no match:
+ *    - Uses native `IDAudioToolsModule.trimAudioClip` to export a clean decodable `.m4a` clip (25s / 15s, <1.5MB)
+ *      for ANY large M4A/MP3/WAV/FLAC file and uploads it to media-api POST /lyrics/listen (cleaning up temp files).
+ *    - Falls back to frame-aligned MP3 byte-slice or direct upload if native trimmer is unavailable.
  */
 export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Promise<ListenLyricsResponse> {
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 35000);
+  const timer = setTimeout(() => ctrl.abort(), 45000);
+  const tempClipsToClean: string[] = [];
+
   try {
     const localUriRaw = track.localPath || (track.streamURL?.startsWith('file://') ? track.streamURL : '');
     let res: Response | null = null;
 
     if (localUriRaw) {
       const uri = localUriRaw.startsWith('file://') ? localUriRaw : `file://${localUriRaw}`;
+      const rawPath = uri.replace(/^file:\/\//i, '');
       const extMatch = uri.match(/\.([a-z0-9]{2,5})(?:\?|$)/i);
       const ext = (extMatch?.[1] || 'm4a').toLowerCase();
       const mime =
         ext === 'mp3' ? 'audio/mpeg' : ext === 'aac' ? 'audio/aac' : ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : 'audio/mp4';
+
+      const dur = Number(track.duration || 0);
+      const primaryOffset =
+        dur > 20
+          ? Math.max(0, Math.min(Math.max(0, dur - 15), Math.floor(dur * 0.35)))
+          : currentTimeSec > 10
+          ? Math.max(0, Math.floor(currentTimeSec - 2))
+          : 0;
+      const hasMidPause = dur > 60 && currentTimeSec >= 25 && currentTimeSec <= dur - 30;
+      const secondaryOffset =
+        dur > 40
+          ? hasMidPause
+            ? Math.max(0, Math.min(dur - 25, Math.floor(currentTimeSec)))
+            : Math.max(0, Math.min(dur - 25, Math.floor(dur * 0.55)))
+          : primaryOffset;
+
+      // 1) Try on-device ShazamKit first (instant, zero upload size limit)
+      if (NativeShazam?.recognizeFile) {
+        try {
+          const shRes = await NativeShazam.recognizeFile(rawPath, primaryOffset, 12);
+          if (shRes?.matched && typeof shRes.title === 'string' && shRes.title.trim().length > 0) {
+            const idTitle = shRes.title.trim();
+            const idArtist = typeof shRes.artist === 'string' ? shRes.artist.trim() : '';
+            const identified = {
+              title: idTitle,
+              artist: idArtist,
+              coverUrl: typeof shRes.artworkUrl === 'string' && shRes.artworkUrl ? shRes.artworkUrl : null,
+            };
+            const lyr = await fetchSyncedLyrics({
+              ...track,
+              title: idTitle,
+              artist: idArtist,
+            });
+            const hasFoundLyrics = Boolean(lyr.synced.length > 0 || (lyr.plain && lyr.plain.trim().length > 0));
+            if (hasFoundLyrics) {
+              const rawSynced = lyr.synced
+                .map((l) => {
+                  const mm = String(Math.floor(l.timeSec / 60)).padStart(2, '0');
+                  const ss = (l.timeSec % 60).toFixed(2).padStart(5, '0');
+                  return `[${mm}:${ss}] ${l.text}`;
+                })
+                .join('\n');
+              const src: LyricsResult['source'] = lyr.synced.length > 0 ? 'shazam-lrclib' : 'shazam-plain';
+              await saveCacheEntry(track.id, { rawSynced, plain: lyr.plain, src, sig });
+              const idSig = `${normText(idTitle)}|${normText(idArtist)}`;
+              await saveCacheEntry(`meta:${normText(idArtist)}|${normText(idTitle)}`, {
+                rawSynced,
+                plain: lyr.plain,
+                src,
+                sig: idSig,
+              });
+              return {
+                ok: true,
+                result: { synced: lyr.synced, plain: lyr.plain, source: src },
+                identified,
+              };
+            }
+            return { ok: true, noLyrics: true, identified };
+          }
+        } catch {
+          // Entitlement/signing error or unavailable on free sideload -> fall through to native trimmer
+        }
+      }
 
       let fileSize = 0;
       let blobRef: Blob | null = null;
@@ -1160,17 +1231,59 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
         fileSize = 0;
       }
 
+      // 2) If file exceeds serverless upload limit (or ShazamKit didn't match), use native trimmer for ANY format
+      const hasNativeTrimmer = Boolean(NativeAudioTools?.trimAudioClip);
       if (fileSize > VERCEL_SAFE_UPLOAD_BYTES) {
-        if ((ext === 'mp3' || ext === 'aac') && blobRef && typeof blobRef.slice === 'function') {
+        if (hasNativeTrimmer) {
+          const offsets = secondaryOffset !== primaryOffset ? [primaryOffset, secondaryOffset] : [primaryOffset];
+          for (let attempt = 0; attempt < offsets.length; attempt += 1) {
+            if (ctrl.signal.aborted) break;
+            let trimmed: any = null;
+            try {
+              trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 25);
+              if (trimmed?.size && Number(trimmed.size) > 3_500_000) {
+                if (trimmed.path) tempClipsToClean.push(String(trimmed.path));
+                trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 15);
+              }
+            } catch {
+              try {
+                trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 15);
+              } catch {
+                trimmed = null;
+              }
+            }
+            const clipPath = trimmed?.path ? String(trimmed.path) : '';
+            const clipUri = trimmed?.uri ? String(trimmed.uri) : clipPath ? `file://${clipPath}` : '';
+            if (clipPath) tempClipsToClean.push(clipPath);
+            if (!clipUri) continue;
+
+            const form = new FormData();
+            form.append('file', { uri: clipUri, name: 'clip.m4a', type: 'audio/mp4' } as any);
+            form.append('track_id', track.id);
+            if (track.duration) form.append('duration', String(Math.round(track.duration)));
+
+            res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
+              method: 'POST',
+              body: form,
+              signal: ctrl.signal,
+            });
+            if (res.status === 413) continue;
+            const attemptData = await res.clone().json().catch(() => null);
+            if (attemptData?.ok) break;
+          }
+          if (!res) {
+            return {
+              ok: false,
+              error: 'trim_failed',
+              detail: 'Could not create trimmed audio clip for recognition.',
+            };
+          }
+        } else if ((ext === 'mp3' || ext === 'aac') && blobRef && typeof blobRef.slice === 'function') {
           const headBytes = await blobSliceToBytes(blobRef, 0, Math.min(fileSize, 64));
           const id3Skip = headBytes ? getId3v2HeaderSize(headBytes) : 0;
           const audioStart = Math.min(fileSize - 1, Math.max(0, id3Skip));
           const audioLen = Math.max(0, fileSize - audioStart);
 
-          // Primary window: ~32% into the track (vocals + music, skipping intro)
-          // Fallback window: near currentTime if paused mid-song (25s..dur-30s), otherwise ~55%
-          const dur = Number(track.duration || 0);
-          const hasMidPause = dur > 60 && currentTimeSec >= 25 && currentTimeSec <= dur - 30;
           const fallbackRatio = hasMidPause
             ? Math.max(0.20, Math.min(0.75, currentTimeSec / dur))
             : 0.55;
@@ -1205,7 +1318,6 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
             if (attempt === 0 && ratios[1] === ratios[0]) break;
           }
         } else if (track.youtubeVideoId || (track.externalURL && /^https?:\/\//i.test(track.externalURL))) {
-          // Safe fallback for large M4A/MP4 downloaded from online: sample stream server-side without breaking container
           res = await fetch(`${API_BASE_URL}/lyrics/listen`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1307,6 +1419,12 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
     };
   } finally {
     clearTimeout(timer);
+    if (tempClipsToClean.length > 0) {
+      for (const p of tempClipsToClean) {
+        NativeFileSystem?.deleteFile?.(p)?.catch?.(() => {});
+      }
+      NativeAudioTools?.cleanupTempClips?.()?.catch?.(() => {});
+    }
   }
 }
 
