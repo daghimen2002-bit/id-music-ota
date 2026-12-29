@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Dimensions,
   Image,
@@ -74,6 +75,7 @@ interface Props {
   onMoveQueueItem?: (fromIdx: number, toIdx: number) => void;
   onRemoveQueueItem?: (idx: number) => void;
   onSaveLyrics: (text: string) => void;
+  onSaveIdentifiedTrack?: (track: Track, info: { title: string; artist: string; coverUrl?: string | null }) => void;
   onSetSleep: (min: number) => void;
   sleepMinLeft: number;
 }
@@ -121,6 +123,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   onMoveQueueItem,
   onRemoveQueueItem,
   onSaveLyrics,
+  onSaveIdentifiedTrack,
   onSetSleep,
   sleepMinLeft,
 }) => {
@@ -267,12 +270,43 @@ export const NowPlayingModal: React.FC<Props> = ({
     setIdentifiedTrack(null);
     try {
       const resp = await listenAndGetLyrics(track, getPlaybackTime());
+      const promptSaveIdentified = (idInfo: { title: string; artist?: string; coverUrl?: string | null }) => {
+        if (!onSaveIdentifiedTrack || !idInfo?.title?.trim()) return;
+        const isLocal = track.source === 'local' || Boolean(track.localPath) || Boolean(track.localFileName);
+        if (!isLocal) return;
+        const idTitle = idInfo.title.trim();
+        const idArtist = (idInfo.artist || '').trim();
+        Alert.alert(
+          isRTL ? 'تم التعرف على الأغنية' : 'Song Identified',
+          isRTL
+            ? `هل تريد حفظ "${idTitle}"${idArtist ? ` للفنان ${idArtist}` : ''} وغلافها في هذا الملف؟`
+            : `Save "${idTitle}"${idArtist ? ` by ${idArtist}` : ''} and its cover art to this offline file?`,
+          [
+            { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
+            {
+              text: isRTL ? 'حفظ الاسم والغلاف' : 'Save Name & Cover',
+              onPress: () => {
+                hapticTap('selection');
+                onSaveIdentifiedTrack(track, {
+                  title: idTitle,
+                  artist: idArtist,
+                  coverUrl: idInfo.coverUrl || null,
+                });
+              },
+            },
+          ],
+        );
+      };
+
       if (resp.ok && resp.result) {
         setSyncedLines(resp.result.synced);
         setPlainLyrics(resp.result.plain);
         setLyricsSource(resp.result.source);
         setShowLrcSearch(false);
         setEditingLyrics(false);
+        if (resp.identified?.title) {
+          promptSaveIdentified(resp.identified);
+        }
       } else if (resp.ok && resp.noLyrics && resp.identified) {
         setIdentifiedTrack({ title: resp.identified.title, artist: resp.identified.artist });
         setListenStatusMsg(
@@ -280,6 +314,7 @@ export const NowPlayingModal: React.FC<Props> = ({
             ? `تم التعرّف على: ${resp.identified.title} — ${resp.identified.artist}`
             : `Identified: "${resp.identified.title}" by ${resp.identified.artist}`,
         );
+        promptSaveIdentified(resp.identified);
       } else if (resp.error === 'trim_failed') {
         setListenStatusMsg(
           isRTL

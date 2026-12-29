@@ -80,6 +80,7 @@ export interface BuildSpeedDialInput {
   offlineTracks: Track[];
   playlists: Playlist[];
   trendingTracks: Track[];
+  ytmHistory?: Track[];
   fetchRemote?: boolean;
 }
 
@@ -87,7 +88,8 @@ export interface BuildSpeedDialInput {
  * Builds the 3-page Speed Dial list (24 slots on iPad 4x2, 27 on iPhone 3x3):
  * 1) Pinned tracks first
  * 2) In-app most-played tracks (downloaded + YouTube streams, excluding 30s previews)
- * 3) Clean non-preview backfill (Recently Played -> Favorites -> Offline -> Trending)
+ * 3) YouTube Music signed-in history/home tracks (if connected via IDYouTubeAuthModule)
+ * 4) Clean non-preview backfill (Recently Played -> Favorites -> Offline -> Trending)
  */
 export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<Track[]> {
   const {
@@ -97,6 +99,7 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     offlineTracks,
     playlists,
     trendingTracks,
+    ytmHistory = [],
   } = input;
 
   // Build quick lookup maps (preferring downloaded offline copies)
@@ -237,9 +240,10 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     merged.push(t);
   };
 
-  // Priority: Pinned -> Most-Played (in-app local + YouTube) -> Backfill (Recently Played -> Favorites -> Offline -> Trending)
+  // Priority: Pinned -> Most-Played (in-app local + YouTube) -> Signed-in YouTube Music History -> Backfill
   for (const t of pinned) pushUnique(knownById.get(t.id) || t);
   for (const t of topStatTracks) pushUnique(t);
+  for (const t of ytmHistory) pushUnique(t);
   for (const t of recentlyPlayed) pushUnique(t);
   for (const t of favorites) pushUnique(t);
   for (const t of offlineTracks) pushUnique(t);

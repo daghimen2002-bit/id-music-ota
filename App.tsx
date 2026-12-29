@@ -103,6 +103,7 @@ import {
   loadPinnedTracks,
   savePinnedTracks,
 } from './src/services/ytmSpeedDial';
+import { fetchYouTubeMusicPersonalTracks, getYouTubeMusicAuthState } from './src/services/ytmHistory';
 import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, getColorName, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
@@ -295,6 +296,9 @@ function AppInner() {
   const [wifiRunning, setWifiRunning] = useState(false);
   const [wifiUrl, setWifiUrl] = useState('');
   const [ytmConnected, setYtmConnected] = useState(false);
+  const [ytmPersonalTracks, setYtmPersonalTracks] = useState<Track[]>([]);
+  const ytmPersonalRef = useRef<Track[]>([]);
+  ytmPersonalRef.current = ytmPersonalTracks;
   const [backingUp, setBackingUp] = useState(false);
   const nativeSleepActiveRef = useRef(false);
   const [supportsHaptics, setSupportsHaptics] = useState(false);
@@ -1319,6 +1323,17 @@ function AppInner() {
 
         if (added.length > 0) {
           persist((prev) => ({ ...prev, offlineTracks: [...added, ...prev.offlineTracks] }));
+          setTab('library');
+          const ar = stateRef.current.language === 'ar';
+          showToast(
+            ar
+              ? added.length === 1
+                ? `تمت الإضافة إلى ملفاتي: ${added[0].title}`
+                : `تمت إضافة ${added.length} ملفات إلى ملفاتي`
+              : added.length === 1
+              ? `Added to My Files: ${added[0].title}`
+              : `Added ${added.length} files to My Files`,
+          );
           const usage = await NativeStorage.getStorageUsage();
           setStorageBytes(usage);
           const named = added.filter((t) => !isTaglessUUIDTrack(t));
@@ -1332,13 +1347,34 @@ function AppInner() {
         incomingBusyRef.current = false;
       }
     },
-    [persist],
+    [persist, showToast],
   );
 
   const handleDeepLinkURL = useCallback(
     async (rawUrl: string) => {
       if (!rawUrl || typeof rawUrl !== 'string') return;
-      const codeMatch = rawUrl.match(/[?&]code=(\d{6})\b|\/pair\/(\d{6})\b/i);
+      // Handle file:// URLs delivered directly via React Native Linking ("Open With -> ID Music Beta")
+      if (/^file:\/\//i.test(rawUrl)) {
+        let decodedPath = rawUrl;
+        try {
+          decodedPath = decodeURIComponent(rawUrl);
+        } catch {}
+        const cleanPath = decodedPath.replace(/^file:\/\//i, '');
+        const fileName = cleanPath.split('/').pop() || 'imported.m4a';
+        const isVideo = /\.(mp4|mov|m4v|mkv|webm)$/i.test(fileName);
+        await consumeIncomingItems([
+          {
+            fileName,
+            path: cleanPath,
+            uri: rawUrl,
+            title: fileName.replace(/\.[^.]+$/, ''),
+            isVideo,
+          },
+        ]);
+        return;
+      }
+      // Handle idmusic://pair?code=XXXXXX, idmusic://auth?code=XXXXXX, idmusic://login?code=XXXXXX, /pair/XXXXXX
+      const codeMatch = rawUrl.match(/[?&](?:code|pair_code)=(\d{6})\b|\/(?:pair|auth|login)\/(\d{6})\b/i);
       const code = codeMatch?.[1] || codeMatch?.[2] || '';
       if (code && code.length === 6 && !cloudSessionRef.current && lastTriedCodeRef.current !== code) {
         lastTriedCodeRef.current = code;
@@ -1346,11 +1382,12 @@ function AppInner() {
         await completeGoogleCodeLogin(code);
       }
     },
-    [completeGoogleCodeLogin],
+    [completeGoogleCodeLogin, consumeIncomingItems],
   );
 
   useEffect(() => {
     if (!hydrated) return;
+    const retryTimers: Array<ReturnType<typeof setTimeout>> = [];
     const drainAll = async () => {
       await consumeIncomingItems();
       try {
@@ -1360,7 +1397,13 @@ function AppInner() {
         }
       } catch {}
     };
-    drainAll();
+    const drainWithRetry = () => {
+      drainAll();
+      // Native handleIncomingURL copies files on a background queue; re-check briefly after launch/foreground
+      retryTimers.push(setTimeout(() => { drainAll(); }, 450));
+      retryTimers.push(setTimeout(() => { drainAll(); }, 1400));
+    };
+    drainWithRetry();
     Linking.getInitialURL()
       .then((u) => {
         if (u) handleDeepLinkURL(u);
@@ -1369,7 +1412,7 @@ function AppInner() {
 
     const appSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
-        drainAll();
+        drainWithRetry();
       }
     });
     const urlSub = Linking.addEventListener('url', (ev) => {
@@ -1383,6 +1426,7 @@ function AppInner() {
     });
 
     return () => {
+      retryTimers.forEach((t) => clearTimeout(t));
       appSub.remove();
       urlSub.remove();
       incSub?.remove?.();
@@ -1893,14 +1937,28 @@ function AppInner() {
       );
     }
 
-    if (NativeYouTubeAuth?.getYouTubeMusicCookies) {
-      NativeYouTubeAuth.getYouTubeMusicCookies()
-        .then((res: any) => {
-          const count = Array.isArray(res?.cookies) ? res.cookies.length : res?.cookieString ? 1 : 0;
-          setYtmConnected(count > 0 || Boolean(res?.loggedIn));
-        })
-        .catch(() => {});
-    }
+    getYouTubeMusicAuthState()
+      .then((auth) => {
+        if (!auth) return;
+        setYtmConnected(auth.signedIn);
+        if (auth.signedIn) {
+          fetchYouTubeMusicPersonalTracks(27)
+            .then(({ history, home }) => {
+              const combined: Track[] = [];
+              const seen = new Set<string>();
+              for (const t of [...history, ...home]) {
+                if (!t?.id || seen.has(t.id)) continue;
+                seen.add(t.id);
+                combined.push(t);
+              }
+              if (combined.length > 0) {
+                setYtmPersonalTracks(combined);
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
 
     return () => {
       unsubNet?.();
@@ -2797,6 +2855,70 @@ function AppInner() {
 
   const pinnedIdSet = useMemo(() => new Set(pinnedTracks.map((t) => t.id)), [pinnedTracks]);
 
+  const handleSaveIdentifiedTrack = useCallback(
+    async (target: Track, info: { title: string; artist: string; coverUrl?: string | null }) => {
+      const ar = stateRef.current.language === 'ar';
+      const newTitle = info.title.trim();
+      const newArtist = info.artist.trim();
+      if (!newTitle) return;
+
+      let localCoverPath = '';
+      let finalArtwork = target.artworkURL || '';
+      if (info.coverUrl && /^https?:\/\//i.test(info.coverUrl)) {
+        finalArtwork = info.coverUrl;
+        if (NativeAudioTools?.cacheArtworkToDisk) {
+          try {
+            const cached = await NativeAudioTools.cacheArtworkToDisk(info.coverUrl, target.id);
+            if (cached?.path) {
+              localCoverPath = String(cached.path);
+              finalArtwork = localCoverPath.startsWith('file://') ? localCoverPath : `file://${localCoverPath}`;
+            }
+          } catch {}
+        }
+      }
+
+      // Write updated tags/cover directly into local audio file when supported
+      let rawLocalPath = target.localPath || '';
+      if (!rawLocalPath && target.localFileName && downloadsDirRef.current) {
+        rawLocalPath = `${downloadsDirRef.current}/${target.localFileName}`;
+      }
+      if (rawLocalPath && NativeAudioTools?.writeAudioMetadata) {
+        try {
+          const cleanPath = rawLocalPath.replace(/^file:\/\//i, '');
+          await NativeAudioTools.writeAudioMetadata(cleanPath, {
+            title: newTitle,
+            artist: newArtist,
+            album: target.album || '',
+            artworkPath: localCoverPath ? localCoverPath.replace(/^file:\/\//i, '') : undefined,
+          });
+        } catch {}
+      }
+
+      const patch = (t: Track): Track =>
+        t.id === target.id
+          ? {
+              ...t,
+              title: newTitle,
+              artist: newArtist || t.artist,
+              artworkURL: finalArtwork || t.artworkURL,
+            }
+          : t;
+
+      persist((prev) => ({
+        ...prev,
+        offlineTracks: prev.offlineTracks.map(patch),
+        favorites: prev.favorites.map(patch),
+        recentlyPlayed: prev.recentlyPlayed.map(patch),
+        playlists: prev.playlists.map((p) => ({ ...p, tracks: p.tracks.map(patch) })),
+      }));
+      setCurrentTrack((prev) => (prev ? patch(prev) : prev));
+      setQueue((prev) => prev.map(patch));
+      try { NativeHaptics?.notification?.('success'); } catch {}
+      showToast(ar ? `تم حفظ الاسم والغلاف: ${newTitle}` : `Saved name & cover: ${newTitle}`);
+    },
+    [persist, showToast],
+  );
+
   const refreshSpeedDial = useCallback(async (fetchRemote = true, pinnedOverride?: Track[]) => {
     setSpeedDialRefreshing(true);
     try {
@@ -2808,6 +2930,7 @@ function AppInner() {
         offlineTracks: st.offlineTracks,
         playlists: st.playlists,
         trendingTracks,
+        ytmHistory: ytmPersonalRef.current,
         fetchRemote,
       });
       if (list.length > 0) {
@@ -2817,6 +2940,13 @@ function AppInner() {
       setSpeedDialRefreshing(false);
     }
   }, [trendingTracks]);
+
+  // Refresh Speed Dial whenever signed-in YouTube Music history loads
+  useEffect(() => {
+    if (ytmPersonalTracks.length > 0) {
+      refreshSpeedDial(false);
+    }
+  }, [ytmPersonalTracks, refreshSpeedDial]);
 
   const onPlaySpeedDialTrack = useCallback((t: Track, list: Track[]) => {
     playTrack(t, list);
@@ -4600,6 +4730,7 @@ function AppInner() {
         onMoveQueueItem={handleMoveQueueItem}
         onRemoveQueueItem={handleRemoveQueueItem}
         onSaveLyrics={(txt) => currentTrack && persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }))}
+        onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
         onSetSleep={handleSetSleep}
         sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
       />
@@ -4824,7 +4955,7 @@ function AppInner() {
                       setCloudMsg(null);
                       lastTriedCodeRef.current = '';
                       setAwaitingGoogleAuth(true);
-                      const authUrl = `${SYNC_BASE_URL}/auth`;
+                      const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic`;
                       Linking.openURL(authUrl).catch(() => {
                         NativeStorage.openExternalURL(authUrl);
                       });
@@ -5110,12 +5241,45 @@ function AppInner() {
                         if (ytmConnected) {
                           await NativeYouTubeAuth.signOutYouTubeMusic();
                           setYtmConnected(false);
+                          setYtmPersonalTracks([]);
                           showToast(isRTL ? 'تم تسجيل الخروج من YouTube Music' : 'Signed out of YouTube Music');
                         } else {
                           const res = await NativeYouTubeAuth.presentYouTubeMusicLogin();
-                          const ok = Boolean(res?.loggedIn || (Array.isArray(res?.cookies) && res.cookies.length > 0));
+                          const ok = Boolean(
+                            res?.signedIn ||
+                              res?.loggedIn ||
+                              (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader),
+                          );
                           setYtmConnected(ok);
-                          if (ok) showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
+                          if (ok) {
+                            showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
+                            fetchYouTubeMusicPersonalTracks(27)
+                              .then(({ history, home }) => {
+                                const combined: Track[] = [];
+                                const seen = new Set<string>();
+                                for (const t of [...history, ...home]) {
+                                  if (!t?.id || seen.has(t.id)) continue;
+                                  seen.add(t.id);
+                                  combined.push(t);
+                                }
+                                if (combined.length > 0) {
+                                  setYtmPersonalTracks(combined);
+                                  persist((prev) => ({
+                                    ...prev,
+                                    recentlyPlayed: [
+                                      ...combined.slice(0, 12).filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
+                                      ...prev.recentlyPlayed,
+                                    ].slice(0, 40),
+                                  }));
+                                  showToast(
+                                    isRTL
+                                      ? `تم جلب ${combined.length} أغنية من سجل YouTube Music`
+                                      : `Synced ${combined.length} tracks from YouTube Music`,
+                                  );
+                                }
+                              })
+                              .catch(() => {});
+                          }
                         }
                       } catch {}
                     }}
