@@ -3932,147 +3932,394 @@ function AppInner() {
       );
     }
 
+    const dividerColor = isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.08)';
+    const quickBg = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.045)';
+    const quickBorder = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.06)';
+    const groupBg = isDark ? 'rgba(255,255,255,0.055)' : 'rgba(255,255,255,0.58)';
+    const origYTId =
+      resolved.youtubeVideoId ||
+      (resolved.externalURL && resolved.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+      '';
+    const showPlayOriginal = Boolean(downloaded && origYTId);
+    const showSelectTile = Boolean(downloaded);
+    const showSaveVideo = Boolean(
+      downloaded &&
+        /\.(mp4|mov|m4v)(\?|$)/i.test(resolved.localPath || resolved.localFileName || '') &&
+        NativeShare?.saveMediaToPhotos,
+    );
+
+    const renderQuickPill = (
+      key: string,
+      label: string,
+      iconBg: string,
+      icon: React.ReactNode,
+      onPress: () => void,
+      active?: boolean,
+      activeColor?: string,
+    ) => (
+      <TouchableOpacity
+        key={key}
+        activeOpacity={0.74}
+        onPress={() => {
+          try { NativeHaptics?.selection?.(); } catch {}
+          onPress();
+        }}
+        style={{
+          flex: 1,
+          borderRadius: 20,
+          borderCurve: 'continuous',
+          backgroundColor: active && activeColor ? activeColor + '1F' : quickBg,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: active && activeColor ? activeColor + '55' : quickBorder,
+          paddingVertical: 12,
+          paddingHorizontal: 6,
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 7,
+        }}>
+        <View
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: 18,
+            backgroundColor: iconBg,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}>
+          {icon}
+        </View>
+        <Text
+          numberOfLines={1}
+          style={{
+            color: active && activeColor ? activeColor : colors.text,
+            fontSize: 12,
+            fontWeight: '700',
+            textAlign: 'center',
+          }}>
+          {label}
+        </Text>
+      </TouchableOpacity>
+    );
+
+    const listActions: Array<{
+      key: string;
+      label: string;
+      badgeBg: string;
+      icon: React.ReactNode;
+      onPress: () => void;
+      labelColor?: string;
+    }> = [
+      {
+        key: 'play_next',
+        label: isRTL ? 'تشغيل التالي' : 'Play Next',
+        badgeBg: isDark ? 'rgba(10,132,255,0.22)' : 'rgba(10,132,255,0.12)',
+        icon: <NextIcon size={15} color={isDark ? '#60A5FA' : '#0A84FF'} />,
+        onPress: () => {
+          handlePlayNext(resolved);
+          setContextMenuTrack(null);
+        },
+      },
+      {
+        key: 'edit',
+        label: isRTL ? 'تعديل بيانات الأغنية' : 'Edit Track Info',
+        badgeBg: isDark ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.12)',
+        icon: <EditPencilIcon size={16} color={isDark ? '#C084FC' : '#9333EA'} />,
+        onPress: () => openTrackEdit(resolved),
+      },
+    ];
+
+    if (showSelectTile) {
+      listActions.push({
+        key: 'select',
+        label: isRTL ? 'تحديد عدة أغاني' : 'Select Multiple',
+        badgeBg: isDark ? 'rgba(52,199,89,0.22)' : 'rgba(22,163,74,0.12)',
+        icon: <SelectCheckIcon size={15} color={isDark ? '#4ADE80' : '#16A34A'} />,
+        onPress: () => {
+          const targetId = (offlineMatch || resolved).id;
+          setContextMenuTrack(null);
+          if (tab !== 'library') setTab('library');
+          if (librarySection !== 'fetcher') setLibrarySection('fetcher');
+          setFilesSelectMode(true);
+          setSelectedFileIds([targetId]);
+        },
+      });
+    } else {
+      listActions.push({
+        key: 'copy',
+        label: isRTL ? 'نسخ الرابط' : 'Copy Link',
+        badgeBg: isDark ? 'rgba(20,184,166,0.22)' : 'rgba(13,148,136,0.12)',
+        icon: <CopyLinkIcon size={15} color={isDark ? '#2DD4BF' : '#0D9488'} />,
+        onPress: handleCopyLinkTilePress,
+      });
+    }
+
+    if (showPlayOriginal) {
+      listActions.push({
+        key: 'play_original',
+        label: isRTL ? 'التشغيل من المصدر الأصلي' : 'Play Original',
+        badgeBg: isDark ? theme.accent + '2E' : theme.accent + '1A',
+        icon: <PlayIcon size={14} color={theme.accent} />,
+        onPress: () => {
+          setContextMenuTrack(null);
+          playTrack(resolved, undefined, { forceOriginal: true });
+        },
+      });
+    }
+
+    if (showSaveVideo) {
+      listActions.push({
+        key: 'save_photos',
+        label: isRTL ? 'حفظ الفيديو في الصور' : 'Save Video to Photos',
+        badgeBg: isDark ? 'rgba(56,189,248,0.22)' : 'rgba(2,132,199,0.12)',
+        icon: <Text style={{ fontSize: 14, fontWeight: '700', color: isDark ? '#38BDF8' : '#0284C7' }}>↓</Text>,
+        onPress: async () => {
+          setContextMenuTrack(null);
+          try {
+            const p = (resolved.localPath || '').replace(/^file:\/\//i, '');
+            await NativeShare.saveMediaToPhotos(p, true);
+            showToast(isRTL ? 'تم حفظ الفيديو في الصور ✓' : 'Saved video to Photos ✓');
+          } catch {
+            showToast(isRTL ? 'تعذّر حفظ الفيديو في الصور' : 'Could not save video to Photos');
+          }
+        },
+      });
+    }
+
     return (
       <TouchableOpacity
         activeOpacity={1}
         onPress={closeContextMenu}
         style={[insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay, { backgroundColor: 'transparent' }]}>
         <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
-        <TouchableOpacity activeOpacity={1} onPress={() => {}} style={[styles.sheetBox, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
-          <LiquidGlassLayer isDark={isDark} radius={26} variant="sheet" />
-          {/* Compact Track Header */}
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => {}}
+          style={[
+            styles.sheetBox,
+            {
+              backgroundColor: 'transparent',
+              overflow: 'hidden',
+              borderRadius: 28,
+              borderCurve: 'continuous',
+              paddingHorizontal: 16,
+              paddingTop: 14,
+              paddingBottom: 16,
+              gap: 12,
+            },
+          ]}>
+          <LiquidGlassLayer isDark={isDark} radius={28} variant="sheet" />
+
+          {/* Subtle drag handle */}
+          <View
+            style={{
+              alignSelf: 'center',
+              width: 36,
+              height: 4,
+              borderRadius: 2,
+              backgroundColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.16)',
+              marginBottom: -2,
+            }}
+          />
+
+          {/* Track Header */}
           <View
             style={{
               flexDirection: rowDir,
               alignItems: 'center',
-              gap: 10,
+              gap: 12,
               paddingBottom: 12,
-              marginBottom: 12,
-              borderBottomWidth: 0.8,
-              borderBottomColor: colors.border,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderBottomColor: dividerColor,
             }}>
-            <Artwork uri={resolved.artworkURL} size={44} radius={9} accent={theme.accent} iconSize={18} />
+            <View
+              style={{
+                borderRadius: 13,
+                borderCurve: 'continuous',
+                overflow: 'hidden',
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.08)',
+              }}>
+              <Artwork uri={resolved.artworkURL} size={50} radius={12} accent={theme.accent} iconSize={20} />
+            </View>
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-              <Text numberOfLines={1} style={[styles.sheetTrackTitle, { textAlign: txtAlign, fontSize: 15 }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.sheetTrackTitle, { textAlign: txtAlign, fontSize: 16.5, fontWeight: '700', letterSpacing: -0.2 }]}>
                 {cleanTrackTitle(resolved.title)}
               </Text>
-              <Text numberOfLines={1} style={[styles.sheetTrackSub, { textAlign: txtAlign, marginTop: 2 }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.sheetTrackSub, { textAlign: txtAlign, fontSize: 13.5, fontWeight: '500', marginTop: 2 }]}>
                 {resolved.artist}
               </Text>
             </View>
           </View>
 
-          {/* Row 1: Pin, Share, Favorite (3 tiles) */}
-          <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 8 }}>
-            {renderTile(
+          {/* 3 Sleek Quick-Action Pills */}
+          <View style={{ flexDirection: rowDir, gap: 9 }}>
+            {renderQuickPill(
+              'fav',
+              fav ? (isRTL ? 'مفضلة' : 'Liked') : (isRTL ? 'المفضلة' : 'Favorite'),
+              isDark ? 'rgba(255,45,85,0.22)' : 'rgba(255,45,85,0.13)',
+              <HeartVectorIcon size={17} color={fav ? '#FF2D55' : (isDark ? '#FB7185' : '#E11D48')} filled={fav} />,
+              () => {
+                toggleFavorite(resolved);
+                setContextMenuTrack(null);
+              },
+              fav,
+              '#FF2D55',
+            )}
+            {renderQuickPill(
               'pin',
-              pinned ? (isRTL ? 'إلغاء التثبيت' : 'Unpin') : isRTL ? 'تثبيت' : 'Pin',
-              <PinVectorIcon size={20} color={pinned ? theme.accent : ink} filled={pinned} />,
+              pinned ? (isRTL ? 'مثبّت' : 'Pinned') : (isRTL ? 'تثبيت' : 'Pin'),
+              isDark ? 'rgba(245,158,11,0.22)' : 'rgba(245,158,11,0.13)',
+              <PinVectorIcon size={17} color={pinned ? '#F59E0B' : (isDark ? '#FBBF24' : '#D97706')} filled={pinned} />,
               () => {
                 handleTogglePinTrack(resolved);
                 setContextMenuTrack(null);
               },
               pinned,
+              '#F59E0B',
             )}
-            {renderTile(
+            {renderQuickPill(
               'share',
               isRTL ? 'مشاركة' : 'Share',
-              <ShareTrayIcon size={20} color={ink} />,
+              isDark ? 'rgba(10,132,255,0.22)' : 'rgba(10,132,255,0.13)',
+              <ShareTrayIcon size={17} color={isDark ? '#60A5FA' : '#0A84FF'} />,
               () => {
                 setContextMenuTrack(null);
                 setTimeout(() => handleShareTrack(resolved), 220);
               },
             )}
-            {renderTile(
-              'fav',
-              isRTL ? 'المفضلة' : 'Favorite',
-              <HeartVectorIcon size={20} color={fav ? '#EF4444' : ink} filled={fav} bgColor={tileBg} />,
-              () => {
-                toggleFavorite(resolved);
-                setContextMenuTrack(null);
-              },
-            )}
           </View>
 
-          {/* Row 2: Copy Link (online) or Delete (downloaded) + Select (in My Files) + Play Original + Edit */}
-          {(() => {
-            const origYTId =
-              resolved.youtubeVideoId ||
-              (resolved.externalURL && resolved.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
-              '';
-            const showPlayOriginal = Boolean(downloaded && origYTId);
-            const showSelectTile = Boolean(downloaded);
-            return (
-              <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 12 }}>
-                {downloaded
-                  ? renderTile(
-                      'delete',
-                      isRTL ? 'حذف' : 'Delete',
-                      <TrashIcon size={20} color={delColor} />,
-                      handleDeleteTilePress,
-                      false,
-                      delColor,
-                    )
-                  : renderTile(
-                      'copy',
-                      isRTL ? 'نسخ الرابط' : 'Copy Link',
-                      <CopyLinkIcon size={20} color={ink} />,
-                      handleCopyLinkTilePress,
-                    )}
-                {showSelectTile &&
-                  renderTile(
-                    'select',
-                    isRTL ? 'تحديد' : 'Select',
-                    <SelectCheckIcon size={19} color="#22C55E" />,
-                    () => {
-                      const targetId = (offlineMatch || resolved).id;
-                      setContextMenuTrack(null);
-                      if (tab !== 'library') setTab('library');
-                      if (librarySection !== 'fetcher') setLibrarySection('fetcher');
-                      setFilesSelectMode(true);
-                      setSelectedFileIds([targetId]);
-                    },
-                  )}
-                {showPlayOriginal &&
-                  renderTile(
-                    'play_original',
-                    isRTL ? 'التشغيل من المصدر الأصلي' : 'Play Original',
-                    <PlayIcon size={17} color={theme.accent} />,
-                    () => {
-                      setContextMenuTrack(null);
-                      playTrack(resolved, undefined, { forceOriginal: true });
-                    },
-                  )}
-                {downloaded && /\.(mp4|mov|m4v)(\?|$)/i.test(resolved.localPath || resolved.localFileName || '') && NativeShare?.saveMediaToPhotos
-                  ? renderTile(
-                      'save_photos',
-                      isRTL ? 'حفظ بالصور' : 'Save Video',
-                      <Text style={{ fontSize: 17, color: ink }}>⊞</Text>,
-                      async () => {
-                        setContextMenuTrack(null);
-                        try {
-                          const p = (resolved.localPath || '').replace(/^file:\/\//i, '');
-                          await NativeShare.saveMediaToPhotos(p, true);
-                          showToast(isRTL ? 'تم حفظ الفيديو في الصور ✓' : 'Saved video to Photos ✓');
-                        } catch {
-                          showToast(isRTL ? 'تعذّر حفظ الفيديو في الصور' : 'Could not save video to Photos');
-                        }
-                      },
-                    )
-                  : null}
-                {renderTile(
-                  'edit',
-                  isRTL ? 'تعديل' : 'Edit',
-                  <EditPencilIcon size={20} color={ink} />,
-                  () => openTrackEdit(resolved),
+          {/* Grouped iOS 26 Action List Card */}
+          <View
+            style={{
+              borderRadius: 18,
+              borderCurve: 'continuous',
+              backgroundColor: groupBg,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: quickBorder,
+              overflow: 'hidden',
+            }}>
+            {listActions.map((act, idx) => (
+              <React.Fragment key={act.key}>
+                {idx > 0 && (
+                  <View
+                    style={{
+                      height: StyleSheet.hairlineWidth,
+                      backgroundColor: dividerColor,
+                      marginLeft: isRTL ? 14 : 56,
+                      marginRight: isRTL ? 56 : 14,
+                    }}
+                  />
                 )}
-              </View>
-            );
-          })()}
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    try { NativeHaptics?.selection?.(); } catch {}
+                    act.onPress();
+                  }}
+                  style={{
+                    flexDirection: rowDir,
+                    alignItems: 'center',
+                    gap: 12,
+                    paddingHorizontal: 14,
+                    paddingVertical: 11.5,
+                  }}>
+                  <View
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 9,
+                      borderCurve: 'continuous',
+                      backgroundColor: act.badgeBg,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}>
+                    {act.icon}
+                  </View>
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      flex: 1,
+                      color: act.labelColor || colors.text,
+                      fontSize: 15,
+                      fontWeight: '600',
+                      textAlign: txtAlign,
+                    }}>
+                    {act.label}
+                  </Text>
+                  <ChevronIcon size={13} color={colors.textMuted} isRTL={isRTL} />
+                </TouchableOpacity>
+              </React.Fragment>
+            ))}
+          </View>
 
-          {/* Bottom Cancel Button */}
-          <TouchableOpacity onPress={closeContextMenu} style={[styles.sheetCancelBtn, { marginTop: 0 }]}>
-            <Text style={styles.sheetCancelTxt}>{s.cancel}</Text>
+          {/* Separate Destructive Delete Row (when downloaded) */}
+          {downloaded && (
+            <TouchableOpacity
+              activeOpacity={0.72}
+              onPress={() => {
+                try { NativeHaptics?.selection?.(); } catch {}
+                handleDeleteTilePress();
+              }}
+              style={{
+                flexDirection: rowDir,
+                alignItems: 'center',
+                gap: 12,
+                paddingHorizontal: 14,
+                paddingVertical: 11.5,
+                borderRadius: 18,
+                borderCurve: 'continuous',
+                backgroundColor: isDark ? 'rgba(239,68,68,0.14)' : 'rgba(239,68,68,0.09)',
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: isDark ? 'rgba(239,68,68,0.28)' : 'rgba(239,68,68,0.18)',
+              }}>
+              <View
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 9,
+                  borderCurve: 'continuous',
+                  backgroundColor: isDark ? 'rgba(239,68,68,0.24)' : 'rgba(239,68,68,0.14)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}>
+                <TrashIcon size={16} color={delColor} />
+              </View>
+              <Text
+                style={{
+                  flex: 1,
+                  color: delColor,
+                  fontSize: 15,
+                  fontWeight: '700',
+                  textAlign: txtAlign,
+                }}>
+                {isRTL ? 'حذف من الجهاز' : 'Delete from Device'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {/* Sleek Cancel Capsule */}
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={closeContextMenu}
+            style={{
+              height: 46,
+              borderRadius: 18,
+              borderCurve: 'continuous',
+              backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.065)',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginTop: 2,
+            }}>
+            <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '700' }}>
+              {s.cancel}
+            </Text>
           </TouchableOpacity>
         </TouchableOpacity>
       </TouchableOpacity>
