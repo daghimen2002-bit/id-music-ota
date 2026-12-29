@@ -17,6 +17,7 @@ import {
   type ListeningStats,
 } from '../services/listeningStats';
 import { Artwork } from './Artwork';
+import { LiquidGlassLayer } from './LiquidGlass';
 import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
@@ -48,7 +49,7 @@ export const StatsModal: React.FC<Props> = ({
   isRTL,
   onClose,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const [stats, setStats] = useState<ListeningStats>({
     totalSeconds: 0,
     totalPlays: 0,
@@ -97,18 +98,21 @@ export const StatsModal: React.FC<Props> = ({
         <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
           {/* Summary Hero Cards */}
           <View style={[styles.heroRow, { flexDirection: rowDir }]}>
-            <View style={[styles.heroCard, { backgroundColor: cardBg, borderColor }]}>
+            <View style={[styles.heroCard, { backgroundColor: 'transparent', overflow: 'hidden', borderColor: 'transparent' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={18} variant="card" />
               <Text style={[styles.heroNum, { color: accent }]}>{fmtHoursMin(stats.totalSeconds, isRTL)}</Text>
               <Text style={[styles.heroLbl, { color: colors.textSecondary }]}>{isRTL ? 'إجمالي وقت الاستماع' : 'Total Listening Time'}</Text>
             </View>
-            <View style={[styles.heroCard, { backgroundColor: cardBg, borderColor }]}>
+            <View style={[styles.heroCard, { backgroundColor: 'transparent', overflow: 'hidden', borderColor: 'transparent' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={18} variant="card" />
               <Text style={[styles.heroNum, { color: accent }]}>{stats.totalPlays}</Text>
               <Text style={[styles.heroLbl, { color: colors.textSecondary }]}>{isRTL ? 'مرات التشغيل' : 'Total Plays'}</Text>
             </View>
           </View>
 
           {/* Top 5 Tracks */}
-          <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor }]}>
+          <View style={[styles.sectionCard, { backgroundColor: 'transparent', overflow: 'hidden', borderColor: 'transparent' }]}>
+            <LiquidGlassLayer isDark={isDark} radius={18} variant="card" />
             <Text style={[styles.sectionTitle, { color: colors.text, textAlign: txtAlign }]}>
               {isRTL ? '🏆 أكثر 5 أغاني استماعاً' : '🏆 Top 5 Tracks'}
             </Text>

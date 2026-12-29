@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { Artwork } from './Artwork';
+import { LiquidGlassLayer } from './LiquidGlass';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
@@ -344,16 +345,19 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       {/* Dynamic subtle gradient-like tinted backdrop for full player */}
       {expanded && (
         <>
-          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: bgTint }]} />
-          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(6,7,11,0.78)' }]} />
+          <LiquidGlassLayer isDark radius={0} variant="sheet" tintColor="rgba(6,7,11,0.74)" />
+          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: bgTint, opacity: 0.42 }]} />
         </>
       )}
 
       {!expanded && (
-        <View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]}
-        />
+        <>
+          <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 22 }]}
+          />
+        </>
       )}
 
       {/* Slot 0: Header Bar */}

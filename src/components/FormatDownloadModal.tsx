@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './Artwork';
+import { LiquidGlassLayer } from './LiquidGlass';
 import { cleanTrackTitle, type Track } from '../types';
 import {
   fetchDownloadFormats,
@@ -343,9 +344,11 @@ export const FormatDownloadModal: React.FC<Props> = ({
   }
 
   return (
-    <View style={styles.overlay} pointerEvents="box-none">
+    <View style={[styles.overlay, { backgroundColor: 'transparent' }]} pointerEvents="box-none">
+      <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
       <TouchableOpacity style={StyleSheet.absoluteFillObject} activeOpacity={1} onPress={handleCloseImmediate} />
-      <SafeAreaView style={[styles.sheet, { backgroundColor: bg }]}>
+      <SafeAreaView style={[styles.sheet, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
+        <LiquidGlassLayer isDark={isDark} radius={26} variant="sheet" topCornersOnly />
         <View style={styles.handle} />
 
         <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>

@@ -23,6 +23,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
+import { LiquidGlassLayer } from './src/components/LiquidGlass';
 import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
@@ -3574,9 +3575,11 @@ function AppInner() {
       return (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay}>
+          style={[insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay, { backgroundColor: 'transparent' }]}>
+          <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
           <TouchableOpacity activeOpacity={1} onPress={closeContextMenu} style={StyleSheet.absoluteFillObject} />
-          <View style={[styles.sheetBox, { maxHeight: '86%' }]}>
+          <View style={[styles.sheetBox, { maxHeight: '86%', backgroundColor: 'transparent', overflow: 'hidden' }]}>
+            <LiquidGlassLayer isDark={isDark} radius={26} variant="sheet" />
             <View style={{ flexDirection: rowDir, alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
               <TouchableOpacity onPress={closeContextMenu} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                 <Text style={{ color: colors.textSecondary, fontSize: 15, fontWeight: '600' }}>
@@ -3681,8 +3684,10 @@ function AppInner() {
       <TouchableOpacity
         activeOpacity={1}
         onPress={closeContextMenu}
-        style={insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay}>
-        <TouchableOpacity activeOpacity={1} onPress={() => {}} style={styles.sheetBox}>
+        style={[insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay, { backgroundColor: 'transparent' }]}>
+        <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
+        <TouchableOpacity activeOpacity={1} onPress={() => {}} style={[styles.sheetBox, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
+          <LiquidGlassLayer isDark={isDark} radius={26} variant="sheet" />
           {/* Compact Track Header */}
           <View
             style={{
@@ -4959,7 +4964,8 @@ function AppInner() {
         <View style={{ flex: 1, display: tab === 'settings' ? 'flex' : 'none' }}>
           <ScrollView ref={settingsScrollRef} contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: currentTrack || activeYTTrack ? 176 : 104, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
             {/* iD Music Account & Cloud Sync */}
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
               <Text style={[styles.setHead, { textTransform: 'none', textAlign: isRTL ? 'right' : 'left' }]}>
                 iD MUSIC ACCOUNT
               </Text>
@@ -5095,7 +5101,8 @@ function AppInner() {
             </View>
 
             {/* Theme: المظهر والألوان (Light Mode / Dark Mode + Custom Accent Colors) */}
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
                 {isRTL ? 'المظهر والألوان' : 'Appearance & Colors'}
               </Text>
@@ -5180,7 +5187,8 @@ function AppInner() {
             </View>
 
             {/* Language */}
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.language}</Text>
               {(['ar', 'en'] as AppLang[]).map((l) => (
                 <TouchableOpacity key={l} onPress={() => persist((prev) => ({ ...prev, language: l }))} style={styles.setRow}>
@@ -5191,7 +5199,8 @@ function AppInner() {
             </View>
 
             {/* Storage & Downloads */}
-            <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>{s.storage}</Text>
               <View style={styles.setRow}>
                 <Text style={{ color: colors.text, fontSize: 15 }}>{s.usedSpace}</Text>
@@ -5261,7 +5270,8 @@ function AppInner() {
 
             {/* v3 Power Tools: Wi-Fi Transfer, Spotlight, Optional YouTube Music Auth */}
             {(NativeWifiTransfer || NativeYouTubeAuth || NativeSystem) ? (
-              <View style={[styles.setCard, { backgroundColor: theme.card }]}>
+              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
                 <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
                   {isRTL ? 'أدوات متقدمة (v3)' : 'POWER TOOLS (V3)'}
                 </Text>
@@ -5582,7 +5592,8 @@ function AppInner() {
             ) : null}
 
             {/* Contact Us (WhatsApp) */}
-            <View style={[styles.setCard, { backgroundColor: theme.card, borderRadius: 18, borderWidth: 1, borderColor: colors.border }]}>
+            <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', borderRadius: 20 }]}>
+              <LiquidGlassLayer isDark={isDark} radius={20} variant="card" />
               <Text style={[styles.setHead, { textAlign: isRTL ? 'right' : 'left' }]}>
                 {isRTL ? 'تواصل معنا' : 'CONTACT US'}
               </Text>
@@ -6117,25 +6128,28 @@ function AppInner() {
             top: 58,
             alignSelf: 'center',
             zIndex: 99,
-            backgroundColor: isDark ? 'rgba(28,28,32,0.94)' : 'rgba(24,24,28,0.92)',
+            backgroundColor: 'transparent',
+            overflow: 'hidden',
             paddingHorizontal: 16,
             paddingVertical: 9,
             borderRadius: 20,
-            borderWidth: 1,
-            borderColor: 'rgba(255,255,255,0.14)',
+            borderCurve: 'continuous',
             shadowColor: '#000',
-            shadowOpacity: 0.25,
-            shadowRadius: 8,
-            shadowOffset: { width: 0, height: 3 },
+            shadowOpacity: isDark ? 0.35 : 0.14,
+            shadowRadius: 12,
+            shadowOffset: { width: 0, height: 4 },
           }}>
-          <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
+          <LiquidGlassLayer isDark={isDark} radius={20} variant="pill" />
+          <Text style={{ color: isDark ? '#FFFFFF' : '#111827', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
         </View>
       ) : null}
 
       {/* Add To Playlist Modal */}
       <Modal visible={Boolean(playlistPickerTrack)} animationType="fade" transparent onRequestClose={() => setPlaylistPickerTrack(null)}>
-        <View style={styles.overlayBg}>
-          <View style={[styles.dialog, { backgroundColor: theme.card }]}>
+        <View style={[styles.overlayBg, { backgroundColor: 'transparent' }]}>
+          <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
+          <View style={[styles.dialog, { backgroundColor: 'transparent', overflow: 'hidden', borderRadius: 22 }]}>
+            <LiquidGlassLayer isDark={isDark} radius={22} variant="sheet" />
             <Text style={styles.dialogTitle}>{s.playlists}</Text>
             {state.playlists.map((pl) => (
               <TouchableOpacity
@@ -6209,7 +6223,8 @@ function AppInner() {
       {/* Accent Color Picker Overlay (global above tab bar) */}
           {/* iOS-Style 12x10 Grid Color Picker Sheet */}
           {showAccentPicker && (
-            <View style={[styles.sheetOverlayAbs, { justifyContent: 'flex-end', paddingHorizontal: 0 }]}>
+            <View style={[styles.sheetOverlayAbs, { justifyContent: 'flex-end', paddingHorizontal: 0, backgroundColor: 'transparent' }]}>
+              <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
               <TouchableOpacity
                 activeOpacity={1}
                 onPress={() => setShowAccentPicker(false)}
@@ -6220,16 +6235,16 @@ function AppInner() {
                   width: '100%',
                   maxWidth: isTablet ? 480 : undefined,
                   alignSelf: 'center',
-                  backgroundColor: colors.sheetBg,
+                  backgroundColor: 'transparent',
+                  overflow: 'hidden',
                   borderTopLeftRadius: 26,
                   borderTopRightRadius: 26,
-                  borderWidth: 1,
-                  borderBottomWidth: 0,
-                  borderColor: colors.borderAccent,
+                  borderCurve: 'continuous',
                   paddingTop: 16,
                   paddingBottom: 28,
                   paddingHorizontal: 18,
                 }}>
+                <LiquidGlassLayer isDark={isDark} radius={26} variant="sheet" topCornersOnly />
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
                   <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
                     <View
@@ -6327,7 +6342,8 @@ function AppInner() {
         transparent
         animationType="fade"
         onRequestClose={() => setShowNotifications(false)}>
-        <View style={[styles.sheetOverlay, { justifyContent: 'flex-start', paddingTop: isTablet ? 74 : 96 }]}>
+        <View style={[styles.sheetOverlay, { justifyContent: 'flex-start', paddingTop: isTablet ? 74 : 96, backgroundColor: 'transparent' }]}>
+          <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
           <TouchableOpacity
             activeOpacity={1}
             onPress={() => setShowNotifications(false)}
@@ -6337,10 +6353,10 @@ function AppInner() {
             style={{
               width: '100%',
               maxWidth: 440,
-              backgroundColor: colors.sheetBg,
+              backgroundColor: 'transparent',
+              overflow: 'hidden',
               borderRadius: 24,
-              borderWidth: 1,
-              borderColor: colors.borderAccent,
+              borderCurve: 'continuous',
               padding: 18,
               gap: 12,
               shadowColor: '#000',
@@ -6349,6 +6365,7 @@ function AppInner() {
               shadowOffset: { width: 0, height: 8 },
               elevation: 12,
             }}>
+            <LiquidGlassLayer isDark={isDark} radius={24} variant="sheet" />
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
                 <NotificationBellIcon size={19} color={colors.text} />
