@@ -6353,7 +6353,7 @@ function AppInner() {
               {IDBlurView ? (
                 <IDBlurView
                   blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
-                  blurAlpha={isDark ? 0.62 : 0.58}
+                  blurAlpha={isDark ? 0.88 : 0.86}
                   style={StyleSheet.absoluteFillObject}
                 />
               ) : null}
@@ -6361,7 +6361,7 @@ function AppInner() {
                 pointerEvents="none"
                 style={[
                   StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(30,32,40,0.34)' : 'rgba(255,255,255,0.28)' },
+                  { backgroundColor: isDark ? 'rgba(20,22,28,0.68)' : 'rgba(248,250,252,0.78)' },
                 ]}
               />
               {LinearGradient ? (
@@ -6411,10 +6411,10 @@ function AppInner() {
                       <Artwork uri={currentTrack.artworkURL} size={42} radius={11} accent={theme.accent} iconSize={18} />
                     </View>
                     <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#111827' }]}>
+                      <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#000000', fontWeight: '700' }]}>
                         {cleanTrackTitle(currentTrack.title)}
                       </Text>
-                      <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.68)' : '#4B5563' }]}>
+                      <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.84)' : '#1F2937', fontWeight: '600' }]}>
                         {currentTrack.artist}
                       </Text>
                     </View>
