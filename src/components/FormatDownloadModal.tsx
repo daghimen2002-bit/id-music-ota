@@ -34,7 +34,7 @@ interface Props {
 
 /**
  * Pure non-Modal overlay sheet (NO React Native <Modal> wrapper).
- * Eliminates the iOS UIKit stacked/concurrent <Modal> presentation freeze completely.
+ * Displays real-time MB downloaded, total MB, percentage, and MB/s speed.
  */
 export const FormatDownloadModal: React.FC<Props> = ({
   visible,
@@ -56,6 +56,9 @@ export const FormatDownloadModal: React.FC<Props> = ({
   const [ytUrl, setYtUrl] = useState('');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
+  const [writtenMB, setWrittenMB] = useState(0);
+  const [totalMB, setTotalMB] = useState(0);
+  const [speedMBs, setSpeedMBs] = useState(0);
   const cancelRef = useRef<(() => void) | null>(null);
   const reqIdRef = useRef(0);
 
@@ -66,6 +69,9 @@ export const FormatDownloadModal: React.FC<Props> = ({
       cancelRef.current = null;
       setDownloadingId(null);
       setProgress(0);
+      setWrittenMB(0);
+      setTotalMB(0);
+      setSpeedMBs(0);
       setLoading(false);
       return;
     }
@@ -143,14 +149,22 @@ export const FormatDownloadModal: React.FC<Props> = ({
       if (downloadingId) return;
       setDownloadingId(fmt.id);
       setProgress(0);
+      setWrittenMB(0);
+      setTotalMB(fmt.filesize ? fmt.filesize / (1024 * 1024) : 0);
+      setSpeedMBs(0);
       setErrorMsg('');
       try {
         cancelRef.current = await startDirectFormatDownload(track, fmt, headers, {
-          onProgress: (pct) => setProgress(pct),
-          onComplete: (saved, lyricsFound) => {
+          onProgress: (pct, writtenBytes, totalBytes, spd) => {
+            setProgress(pct);
+            if (typeof writtenBytes === 'number') setWrittenMB(writtenBytes / (1024 * 1024));
+            if (typeof totalBytes === 'number' && totalBytes > 0) setTotalMB(totalBytes / (1024 * 1024));
+            if (typeof spd === 'number' && spd > 0) setSpeedMBs(spd);
+          },
+          onComplete: (saved) => {
             setDownloadingId(null);
             setProgress(1);
-            onDownloadComplete(saved, fmt.ext.toUpperCase(), lyricsFound);
+            onDownloadComplete(saved, fmt.ext.toUpperCase(), false);
             onClose();
           },
           onError: (msg) => {
@@ -180,6 +194,10 @@ export const FormatDownloadModal: React.FC<Props> = ({
       });
     };
 
+    const progressLabel = totalMB > 0
+      ? `${writtenMB.toFixed(1)} / ${totalMB.toFixed(1)} MB (${Math.round(progress * 100)}%)${speedMBs > 0 ? ` • ${speedMBs.toFixed(1)} MB/s` : ''}`
+      : `${writtenMB.toFixed(1)} MB${speedMBs > 0 ? ` • ${speedMBs.toFixed(1)} MB/s` : ''}`;
+
     bodyContent = (
       <>
         {alreadyDownloaded ? (
@@ -204,11 +222,11 @@ export const FormatDownloadModal: React.FC<Props> = ({
           </View>
         ) : downloadingId ? (
           <View style={styles.center}>
-            <Text style={{ color: textPrimary, fontSize: 15, fontWeight: '800', marginBottom: 10 }}>
-              {isRTL ? `جاري التنزيل... ${Math.round(progress * 100)}%` : `Downloading... ${Math.round(progress * 100)}%`}
+            <Text style={{ color: textPrimary, fontSize: 14.5, fontWeight: '800', marginBottom: 10, fontVariant: ['tabular-nums'] }}>
+              {isRTL ? `جاري التنزيل • ${progressLabel}` : `Downloading • ${progressLabel}`}
             </Text>
             <View style={[styles.progTrack, { backgroundColor: cardBg }]}>
-              <View style={[styles.progFill, { width: `${Math.round(progress * 100)}%`, backgroundColor: accent }]} />
+              <View style={[styles.progFill, { width: `${Math.max(4, Math.round(progress * 100))}%`, backgroundColor: accent }]} />
             </View>
             <TouchableOpacity
               onPress={() => {
@@ -236,7 +254,7 @@ export const FormatDownloadModal: React.FC<Props> = ({
                     <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                       <Text style={[styles.fmtTitle, { color: textPrimary }]}>{f.label}</Text>
                       <Text style={{ color: textSub, fontSize: 11.5 }}>
-                        {isRTL ? 'حفظ مباشر مع الغلاف والوسوم والكلمات' : 'Direct save + auto cover, tags & lyrics'}
+                        {isRTL ? 'تنزيل سريع مقسّم + غلاف ووسوم وكلمات تلقائياً' : 'Fast chunked download + auto cover, tags & lyrics'}
                       </Text>
                     </View>
                     <Text style={{ color: accent, fontSize: 18, fontWeight: '800' }}>↓</Text>
