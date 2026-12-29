@@ -281,10 +281,11 @@ export const TabExploreIcon: React.FC<TabIconProps> = ({ size = 22, color, activ
 };
 
 /** Crisp Play-Square / Video icon for the Videos tab in the Liquid Glass tab bar */
-export const TabVideosIcon: React.FC<TabIconProps> = ({ size = 23, color, active }) => {
+export const TabVideosIcon: React.FC<TabIconProps> = ({ size = 23, color, active, bgColor = '#000000' }) => {
   const outer = Math.round(size * 0.92);
   const radius = Math.round(size * 0.24);
   const triSize = Math.round(size * 0.26);
+  const cutoutColor = active ? (color.toLowerCase() === '#ffffff' ? bgColor : '#FFFFFF') : color;
   return (
     <View
       style={{
@@ -307,7 +308,7 @@ export const TabVideosIcon: React.FC<TabIconProps> = ({ size = 23, color, active
           borderLeftWidth: triSize * 1.25,
           borderTopColor: 'transparent',
           borderBottomColor: 'transparent',
-          borderLeftColor: active ? '#FFFFFF' : color,
+          borderLeftColor: cutoutColor,
         }}
       />
     </View>

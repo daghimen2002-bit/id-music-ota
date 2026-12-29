@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Modal,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -13,6 +13,7 @@ import {
 import { fmtTime, type Track } from '../types';
 import {
   FastKV,
+  IDVideoCoverNativeView,
   NativeAudioTools,
   NativeFileSystem,
   NativeMediaPicker,
@@ -35,10 +36,12 @@ export interface GalleryVideoItem {
 }
 
 const STORAGE_KEY = 'idmusic_gallery_videos_v1';
+const MAX_INLINE_PREVIEWS = 12;
 
 interface Props {
   isRTL: boolean;
   accent: string;
+  isActive: boolean;
   hasMiniPlayer: boolean;
   onToast: (msg: string) => void;
   onAudioExtracted: (track: Track) => void;
@@ -66,6 +69,7 @@ function formatShortDate(ts: number, isRTL: boolean): string {
 export const VideosTab: React.FC<Props> = ({
   isRTL,
   accent,
+  isActive,
   hasMiniPlayer,
   onToast,
   onAudioExtracted,
@@ -289,174 +293,195 @@ export const VideosTab: React.FC<Props> = ({
     [isRTL, persistVideos, videos],
   );
 
+  const renderToolbar = () => (
+    <View style={{ marginBottom: 12 }}>
+      <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        <Text style={[styles.sub, { color: colors.textSecondary, flex: 1, textAlign: isRTL ? 'right' : 'left' }]}>
+          {isRTL
+            ? `${videos.length} فيديو من معرض الصور`
+            : `${videos.length} ${videos.length === 1 ? 'video' : 'videos'} from Photos`}
+        </Text>
+        <TouchableOpacity
+          disabled={picking}
+          onPress={handlePickFromPhotos}
+          activeOpacity={0.82}
+          style={[styles.addBtn, { backgroundColor: accent }]}>
+          {picking ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={styles.addBtnTxt}>
+              {isRTL ? '+ من الصور' : '+ Photos'}
+            </Text>
+          )}
+        </TouchableOpacity>
+      </View>
+
+      {videos.length > 1 && (
+        <View style={[styles.sortRow, { flexDirection: isRTL ? 'row-reverse' : 'row', marginBottom: 0 }]}>
+          {([
+            { id: 'newest' as const, label: isRTL ? 'الأحدث' : 'Newest' },
+            { id: 'duration' as const, label: isRTL ? 'الأطول مدة' : 'Duration' },
+          ]).map((opt) => {
+            const active = sortBy === opt.id;
+            return (
+              <TouchableOpacity
+                key={opt.id}
+                onPress={() => setSortBy(opt.id)}
+                style={[
+                  styles.sortChip,
+                  {
+                    backgroundColor: active ? accent + '22' : colors.card,
+                    borderColor: active ? accent : colors.border,
+                  },
+                ]}>
+                <Text style={{ color: active ? accent : colors.textSecondary, fontSize: 12.5, fontWeight: '700' }}>
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+
+  const renderVideoCard = ({ item, index }: { item: GalleryVideoItem; index: number }) => {
+    const busy = extractingId === item.id;
+    const showInlinePreview = Boolean(isActive && IDVideoCoverNativeView && index < MAX_INLINE_PREVIEWS && (item.uri || item.path));
+    const videoUri = item.uri || `file://${item.path}`;
+    return (
+      <View style={styles.gridCol}>
+        <TouchableOpacity
+          activeOpacity={0.82}
+          onPress={() => handlePlayVideo(item)}
+          onLongPress={() => setMenuItem(item)}
+          style={[
+            styles.card,
+            {
+              backgroundColor: isDark ? 'rgba(28,28,32,0.92)' : '#F2F4F7',
+              borderColor: colors.border,
+            },
+          ]}>
+          <View style={[styles.thumbBox, { backgroundColor: isDark ? '#141720' : '#1E293B' }]}>
+            {showInlinePreview ? (
+              <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+                {(() => {
+                  const VideoPreview: any = IDVideoCoverNativeView;
+                  return (
+                    <VideoPreview
+                      source={{ uri: videoUri }}
+                      paused={true}
+                      muted={true}
+                      loop={false}
+                      resizeMode="cover"
+                      style={StyleSheet.absoluteFillObject}
+                    />
+                  );
+                })()}
+              </View>
+            ) : null}
+            <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(0,0,0,0.22)' }]} />
+            <View style={styles.playOverlayCircle}>
+              {busy ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <PlayIcon size={18} color="#FFFFFF" />
+              )}
+            </View>
+            {item.duration > 0 && (
+              <View style={styles.durBadge}>
+                <Text style={styles.durBadgeTxt}>{fmtTime(item.duration)}</Text>
+              </View>
+            )}
+          </View>
+
+          <View style={[styles.cardFoot, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+              <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.text }]}>
+                {item.title}
+              </Text>
+              <Text numberOfLines={1} style={[styles.cardDate, { color: colors.textSecondary }]}>
+                {formatShortDate(item.addedAt, isRTL)}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => setMenuItem(item)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              style={styles.moreBtn}>
+              <Text style={{ color: colors.textSecondary, fontSize: 16, fontWeight: '800' }}>⋯</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </View>
+    );
+  };
+
   return (
     <View style={{ flex: 1 }}>
-      <ScrollView
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              loadVideos();
-            }}
-            tintColor={accent}
-            colors={[accent]}
-          />
-        }
-        contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: 4,
-          paddingBottom: hasMiniPlayer ? 156 : 96,
-        }}>
-        {/* Header Row */}
-        <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-            <Text style={[styles.title, { color: colors.text }]}>
-              {isRTL ? 'الفيديوهات' : 'Videos'}
-            </Text>
-            <Text style={[styles.sub, { color: colors.textSecondary }]}>
-              {isRTL
-                ? `${videos.length} من معرض الصور`
-                : `${videos.length} from Photos`}
-            </Text>
-          </View>
-          <TouchableOpacity
-            disabled={picking}
-            onPress={handlePickFromPhotos}
-            activeOpacity={0.82}
-            style={[styles.addBtn, { backgroundColor: accent }]}>
-            {picking ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : (
-              <Text style={styles.addBtnTxt}>
-                {isRTL ? '+ من الصور' : '+ Photos'}
-              </Text>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        {/* Sort Chips (only when videos exist) */}
-        {videos.length > 1 && (
-          <View style={[styles.sortRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            {([
-              { id: 'newest' as const, label: isRTL ? 'الأحدث' : 'Newest' },
-              { id: 'duration' as const, label: isRTL ? 'الأطول مدة' : 'Duration' },
-            ]).map((opt) => {
-              const active = sortBy === opt.id;
-              return (
-                <TouchableOpacity
-                  key={opt.id}
-                  onPress={() => setSortBy(opt.id)}
-                  style={[
-                    styles.sortChip,
-                    {
-                      backgroundColor: active ? accent + '22' : colors.card,
-                      borderColor: active ? accent : colors.border,
-                    },
-                  ]}>
-                  <Text style={{ color: active ? accent : colors.textSecondary, fontSize: 12.5, fontWeight: '700' }}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        )}
-
-        {/* Loading / Empty / Grid */}
-        {loading ? (
+      {loading ? (
+        <View style={{ flex: 1, paddingHorizontal: 16, paddingTop: 4 }}>
+          {renderToolbar()}
           <ActivityIndicator color={accent} style={{ marginTop: 48 }} />
-        ) : sortedVideos.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={[styles.emptyIconCircle, { backgroundColor: accent + '1C' }]}>
-              <PlayIcon size={28} color={accent} />
-            </View>
-            <Text style={[styles.emptyTitle, { color: colors.text }]}>
-              {isRTL ? 'فيديوهات معرض الصور' : 'Your Photos Videos'}
-            </Text>
-            <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
-              {isRTL
-                ? 'اختر فيديوهات من تطبيق الصور في الآيفون لتشغيلها بملء الشاشة أو استخراج الصوت منها.'
-                : 'Pick videos from your iPhone Photos app to play them full-screen or extract audio to My Files.'}
-            </Text>
-            <TouchableOpacity
-              disabled={picking}
-              onPress={handlePickFromPhotos}
-              activeOpacity={0.85}
-              style={[styles.emptyCta, { backgroundColor: accent }]}>
-              <Text style={styles.emptyCtaTxt}>
-                {picking
-                  ? isRTL ? 'جاري الفتح...' : 'Opening...'
-                  : isRTL ? 'اختيار فيديوهات من الصور' : 'Add Videos from Photos'}
+        </View>
+      ) : (
+        <FlatList
+          data={sortedVideos}
+          keyExtractor={(item) => item.id}
+          numColumns={2}
+          windowSize={3}
+          maxToRenderPerBatch={6}
+          removeClippedSubviews
+          ListHeaderComponent={renderToolbar}
+          renderItem={renderVideoCard}
+          ListEmptyComponent={
+            <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={[styles.emptyIconCircle, { backgroundColor: accent + '1C' }]}>
+                <PlayIcon size={28} color={accent} />
+              </View>
+              <Text style={[styles.emptyTitle, { color: colors.text }]}>
+                {isRTL ? 'فيديوهات معرض الصور' : 'Your Photos Videos'}
               </Text>
-            </TouchableOpacity>
-            <Text style={[styles.honestNote, { color: colors.textSecondary }]}>
-              {isRTL
-                ? 'ملاحظة: يستخدم هذا التبويب منتقي الصور الرسمي (PHPicker). العرض التلقائي لكامل المعرض بدون اختيار يتطلب جسر PHAsset في نسخة .ipa مستقبلية.'
-                : 'Uses Apple PHPicker. Automatic full-gallery listing without picking requires a PHAsset read bridge in a future .ipa.'}
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.grid}>
-            {sortedVideos.map((item) => {
-              const busy = extractingId === item.id;
-              return (
-                <View key={item.id} style={styles.gridCol}>
-                  <TouchableOpacity
-                    activeOpacity={0.82}
-                    onPress={() => handlePlayVideo(item)}
-                    onLongPress={() => setMenuItem(item)}
-                    style={[
-                      styles.card,
-                      {
-                        backgroundColor: isDark ? 'rgba(28,28,32,0.92)' : '#F2F4F7',
-                        borderColor: colors.border,
-                      },
-                    ]}>
-                    {/* Clean Video Preview Tile */}
-                    <View
-                      style={[
-                        styles.thumbBox,
-                        { backgroundColor: isDark ? '#141720' : '#1E293B' },
-                      ]}>
-                      <View style={styles.playOverlayCircle}>
-                        {busy ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : (
-                          <PlayIcon size={20} color="#FFFFFF" />
-                        )}
-                      </View>
-                      {item.duration > 0 && (
-                        <View style={styles.durBadge}>
-                          <Text style={styles.durBadgeTxt}>{fmtTime(item.duration)}</Text>
-                        </View>
-                      )}
-                    </View>
-
-                    {/* Footer Meta + More button */}
-                    <View style={[styles.cardFoot, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.text }]}>
-                          {item.title}
-                        </Text>
-                        <Text numberOfLines={1} style={[styles.cardDate, { color: colors.textSecondary }]}>
-                          {formatShortDate(item.addedAt, isRTL)}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        onPress={() => setMenuItem(item)}
-                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                        style={styles.moreBtn}>
-                        <Text style={{ color: colors.textSecondary, fontSize: 16, fontWeight: '800' }}>⋯</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </TouchableOpacity>
-                </View>
-              );
-            })}
-          </View>
-        )}
-      </ScrollView>
+              <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
+                {isRTL
+                  ? 'اختر فيديوهات من تطبيق الصور في الآيفون لتشغيلها بملء الشاشة أو استخراج الصوت منها.'
+                  : 'Pick videos from your iPhone Photos app to play them full-screen or extract audio to My Files.'}
+              </Text>
+              <TouchableOpacity
+                disabled={picking}
+                onPress={handlePickFromPhotos}
+                activeOpacity={0.85}
+                style={[styles.emptyCta, { backgroundColor: accent }]}>
+                <Text style={styles.emptyCtaTxt}>
+                  {picking
+                    ? isRTL ? 'جاري الفتح...' : 'Opening...'
+                    : isRTL ? 'اختيار فيديوهات من الصور' : 'Add Videos from Photos'}
+                </Text>
+              </TouchableOpacity>
+              <Text style={[styles.honestNote, { color: colors.textSecondary }]}>
+                {isRTL
+                  ? 'ملاحظة: يستخدم هذا التبويب منتقي الصور الرسمي (PHPicker). العرض التلقائي لكامل المعرض بدون اختيار يتطلب جسر PHAsset في نسخة .ipa مستقبلية.'
+                  : 'Uses Apple PHPicker. Automatic full-gallery listing without picking requires a PHAsset read bridge in a future .ipa.'}
+              </Text>
+            </View>
+          }
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                setRefreshing(true);
+                loadVideos();
+              }}
+              tintColor={accent}
+              colors={[accent]}
+            />
+          }
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 4,
+            paddingBottom: hasMiniPlayer ? 156 : 96,
+          }}
+        />
+      )}
 
       {/* Compact Action Menu Modal */}
       <Modal

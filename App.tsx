@@ -3845,7 +3845,7 @@ function AppInner() {
             </View>
           ) : (
             <Text style={styles.headerTitle}>
-              {tab === 'browse' ? s.tabBrowse : s.tabLibrary}
+              {tab === 'browse' ? (isRTL ? 'الفيديوهات' : 'Videos') : s.tabLibrary}
             </Text>
           )}
 
@@ -4041,6 +4041,7 @@ function AppInner() {
           <VideosTab
             isRTL={isRTL}
             accent={theme.accent}
+            isActive={tab === 'browse'}
             hasMiniPlayer={Boolean(currentTrack || activeYTTrack)}
             onToast={showToast}
             onAudioExtracted={(track) => {
@@ -5038,7 +5039,7 @@ function AppInner() {
                         active && { backgroundColor: activeBg },
                       ]}>
                       {id === 'home' && <TabHomeIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'browse' && <TabVideosIcon size={23} color={iconColor} active={active} />}
+                      {id === 'browse' && <TabVideosIcon size={23} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
                       {id === 'library' && <TabLibraryIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
                       {id === 'search' && <TabSearchIcon size={24} color={iconColor} active={active} />}
                     </TouchableOpacity>
