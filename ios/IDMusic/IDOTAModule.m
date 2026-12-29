@@ -384,7 +384,8 @@ RCT_EXPORT_METHOD(downloadAndInstall:(NSDictionary *)manifest
   }
 
   NSString *bundleURLStr = [IDOTAModule extractBundleURLFromManifest:manifest];
-  NSString *expectedHash = [[manifest[@"sha256"] isKindOfClass:[NSString class]] ? manifest[@"sha256"] : @"" lowercaseString];
+  NSString *rawHash = [manifest[@"sha256"] isKindOfClass:[NSString class]] ? manifest[@"sha256"] : @"";
+  NSString *expectedHash = [rawHash lowercaseString];
   NSInteger remoteVer = [manifest[@"otaVersion"] integerValue];
   NSURL *url = [IDOTAModule cacheBustedURLFromString:bundleURLStr];
   if (!url) {
@@ -421,8 +422,9 @@ RCT_EXPORT_METHOD(downloadAndInstall:(NSDictionary *)manifest
 
     // Snapshot currently healthy bundle to last_good before overwriting
     NSDictionary *curMeta = [IDOTAModule readMeta];
+    NSString *curStatus = [curMeta[@"status"] isKindOfClass:[NSString class]] ? curMeta[@"status"] : @"healthy";
     if ([IDOTAModule isMetaValidForCurrentBinary:curMeta bundleURL:dest] &&
-        [[curMeta[@"status"] ?: @"healthy"] isEqualToString:@"healthy"]) {
+        [curStatus isEqualToString:@"healthy"]) {
       NSURL *goodBundle = [IDOTAModule lastGoodBundleURL];
       [fm removeItemAtURL:goodBundle error:nil];
       [fm copyItemAtURL:dest toURL:goodBundle error:nil];

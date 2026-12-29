@@ -418,7 +418,7 @@ RCT_EXPORT_METHOD(importAppleMusicTrack:(NSString *)persistentId
   AVAssetExportSession *exporter = [[AVAssetExportSession alloc] initWithAsset:asset presetName:AVAssetExportPresetAppleM4A];
   if (!exporter) { reject(@"EXPORT_ERR", @"Could not create M4A exporter", nil); return; }
 
-  NSString *safeTitle = [[item.title ?: @"song" componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\?%*|\"<>:"]] componentsJoinedByString:@"_"];
+  NSString *safeTitle = [[(item.title ?: @"song") componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\?%*|\"<>:"]] componentsJoinedByString:@"_"];
   NSURL *dest = [[IDMediaPickerModule downloadsDir] URLByAppendingPathComponent:[NSString stringWithFormat:@"%@_%llu.m4a", safeTitle, pid]];
   [[NSFileManager defaultManager] removeItemAtURL:dest error:nil];
   exporter.outputURL = dest;
