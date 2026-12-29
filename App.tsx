@@ -4024,37 +4024,32 @@ function AppInner() {
             <View style={styles.section}>
               <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
               {state.recentlyPlayed.length > 0 ? (
-                <>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 12 }}>
-                    {state.recentlyPlayed.slice(0, 12).map((t) => (
-                      <TouchableOpacity
-                        key={`rec-${t.id}`}
-                        onPress={() => playTrack(t, state.recentlyPlayed)}
-                        style={{ width: 142 }}>
-                        <View style={{ position: 'relative' }}>
-                          <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
-                          <TouchableOpacity
-                            onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
-                            style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
-                            <MoreDotsIcon size={14} color="#FFFFFF" />
-                          </TouchableOpacity>
-                          {isTrackDownloaded(t) && (
-                            <View style={styles.cardCheckBadge} pointerEvents="none">
-                              <DownloadedCheckBadge size={14} />
-                            </View>
-                          )}
-                        </View>
-                        <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
-                        <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                  <View style={{ marginTop: 12, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
-                    {renderTrackList(state.recentlyPlayed.slice(0, 6), true)}
-                  </View>
-                </>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 12 }}>
+                  {state.recentlyPlayed.slice(0, 12).map((t) => (
+                    <TouchableOpacity
+                      key={`rec-${t.id}`}
+                      onPress={() => playTrack(t, state.recentlyPlayed)}
+                      style={{ width: 142 }}>
+                      <View style={{ position: 'relative' }}>
+                        <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
+                        <TouchableOpacity
+                          onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
+                          style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                          <MoreDotsIcon size={14} color="#FFFFFF" />
+                        </TouchableOpacity>
+                        {isTrackDownloaded(t) && (
+                          <View style={styles.cardCheckBadge} pointerEvents="none">
+                            <DownloadedCheckBadge size={14} />
+                          </View>
+                        )}
+                      </View>
+                      <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
+                      <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
               ) : (
                 <Text style={{ color: '#888', fontSize: 13.5, paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }}>
                   {isRTL
