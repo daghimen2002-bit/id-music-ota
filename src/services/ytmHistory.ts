@@ -216,50 +216,51 @@ export async function clearPersistedYouTubeMusicCookies(): Promise<void> {
   } catch {}
 }
 
-export async function getYouTubeMusicAuthState(): Promise<YouTubeAuthState | null> {
-  // 1) Try live WKWebView cookie store first
+export async function getYouTubeMusicAuthCandidates(): Promise<YouTubeAuthState[]> {
+  const out: YouTubeAuthState[] = [];
+  const seenHeaders = new Set<string>();
+  const push = (state: YouTubeAuthState | null) => {
+    if (!state || !state.signedIn || !state.cookieHeader) return;
+    if (!(state.hasSAPISID || state.has1P || state.has3P)) return;
+    if (seenHeaders.has(state.cookieHeader)) return;
+    seenHeaders.add(state.cookieHeader);
+    out.push(state);
+  };
+
+  // 1) Known-good verified cookies saved in MMKV first (prevents stale WKWebView rotations from breaking sync)
+  try {
+    const raw = FastKV.getString(YTM_COOKIES_KEY);
+    if (raw) push(normalizeCookieBlob(JSON.parse(raw), 'mmkv'));
+  } catch {}
+
+  // 2) Live WKWebView cookie store
   if (NativeYouTubeAuth?.getYouTubeMusicCookies) {
     try {
       const res = await NativeYouTubeAuth.getYouTubeMusicCookies();
-      const live = normalizeCookieBlob(res, 'native');
-      if (live && live.signedIn && (live.hasSAPISID || live.has1P || live.has3P)) {
-        // Keep persistent stores refreshed
-        savePersistedYouTubeMusicCookies(res).catch(() => {});
-        return live;
-      }
+      push(normalizeCookieBlob(res, 'native'));
     } catch {}
   }
 
-  // 2) Fallback: MMKV (instant synchronous)
-  try {
-    const raw = FastKV.getString(YTM_COOKIES_KEY);
-    if (raw) {
-      const parsed = normalizeCookieBlob(JSON.parse(raw), 'mmkv');
-      if (parsed && parsed.signedIn) return parsed;
-    }
-  } catch {}
-
-  // 3) Fallback: iOS Keychain
+  // 3) iOS Keychain fallback
   if (NativeKeychain?.getSecret) {
     try {
       const raw = await NativeKeychain.getSecret(YTM_COOKIES_KEY);
-      if (raw && typeof raw === 'string') {
-        const parsed = normalizeCookieBlob(JSON.parse(raw), 'keychain');
-        if (parsed && parsed.signedIn) return parsed;
-      }
+      if (raw && typeof raw === 'string') push(normalizeCookieBlob(JSON.parse(raw), 'keychain'));
     } catch {}
   }
 
-  // 4) Fallback: NativeStorage (AsyncStorage equivalent)
+  // 4) NativeStorage fallback
   try {
     const raw = await NativeStorage.getItem(YTM_COOKIES_KEY);
-    if (raw) {
-      const parsed = normalizeCookieBlob(JSON.parse(raw), 'storage');
-      if (parsed && parsed.signedIn) return parsed;
-    }
+    if (raw) push(normalizeCookieBlob(JSON.parse(raw), 'storage'));
   } catch {}
 
-  return null;
+  return out;
+}
+
+export async function getYouTubeMusicAuthState(): Promise<YouTubeAuthState | null> {
+  const list = await getYouTubeMusicAuthCandidates();
+  return list[0] || null;
 }
 
 export function loadCachedYouTubeMusicPersonalTracks(): { history: Track[]; home: Track[] } {
@@ -503,8 +504,11 @@ async function fetchInnerTubeBrowse(
     const res = await fetch(`${host}/youtubei/v1/browse?prettyPrint=false`, {
       method: 'POST',
       credentials: 'omit', // CRITICAL on React Native iOS: prevent NSURLSession from overriding manual Cookie header
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
+        'Cache-Control': 'no-cache, no-store',
+        Pragma: 'no-cache',
         Origin: host,
         Referer: `${host}/`,
         'X-Origin': host,
@@ -554,8 +558,8 @@ async function fetchInnerTubeBrowse(
 }
 
 export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTubePersonalResult> {
-  const auth = await getYouTubeMusicAuthState();
-  if (!auth || !auth.signedIn || !auth.cookieHeader) {
+  const candidates = await getYouTubeMusicAuthCandidates();
+  if (candidates.length === 0) {
     return {
       history: [],
       home: [],
@@ -566,83 +570,108 @@ export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTu
       homeCount: 0,
     };
   }
-  const flagStr = `src=${auth.source}, c=${auth.cookieCount}`;
-  const ytmAuthHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://music.youtube.com');
-  if (!ytmAuthHeader) {
-    return {
-      history: [],
-      home: [],
-      signedIn: true,
-      status: 'expired',
-      reason: `missing SAPISID (${flagStr})`,
-      historyCount: 0,
-      homeCount: 0,
-    };
-  }
 
-  const [histRes, homeRes] = await Promise.all([
-    fetchInnerTubeBrowse('FEmusic_history', ytmAuthHeader, auth.cookieHeader, limit, false),
-    fetchInnerTubeBrowse('FEmusic_home', ytmAuthHeader, auth.cookieHeader, limit, false),
-  ]);
-
-  const anyLoggedOut = histRes.loggedOut === true || homeRes.loggedOut === true;
-  const anyAuthFail =
-    histRes.httpStatus === 401 ||
-    histRes.httpStatus === 403 ||
-    homeRes.httpStatus === 401 ||
-    homeRes.httpStatus === 403;
-
-  // Real auth rejection detected via WEB_REMIX serviceTrackingParams (logged_in=0 / yt_li=0) or HTTP 401/403
-  if (anyLoggedOut || anyAuthFail) {
-    const li = histRes.loggedInFlag ?? homeRes.loggedInFlag;
-    return {
-      history: [],
-      home: [],
-      signedIn: true,
-      status: 'expired',
-      httpStatus: histRes.httpStatus || homeRes.httpStatus,
-      loggedOut: true,
-      reason: `yt_li=${li === false ? '0' : li === true ? '1' : '?'}, HTTP ${histRes.httpStatus || homeRes.httpStatus || '?'} (${flagStr})`,
-      historyCount: 0,
-      homeCount: 0,
-    };
-  }
-
-  // Fallback chain when FEmusic_history is empty on a genuinely logged-in account (logged_in=1)
-  let fallbackTracks: Track[] = [];
-  let fallbackTag = '';
-  if (histRes.tracks.length === 0) {
-    const ytAuthHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://www.youtube.com');
-    const [likedRes, ytHistRes] = await Promise.all([
-      fetchInnerTubeBrowse('FEmusic_liked_videos', ytmAuthHeader, auth.cookieHeader, limit, false),
-      ytAuthHeader
-        ? fetchInnerTubeBrowse('FEhistory', ytAuthHeader, auth.cookieHeader, limit, true)
-        : Promise.resolve({ tracks: [] as Track[], httpStatus: 0, ok: false }),
-    ]);
-    if (ytHistRes.tracks.length > 0) {
-      fallbackTracks = ytHistRes.tracks;
-      fallbackTag = `${ytHistRes.tracks.length} yt-history`;
-    } else if (likedRes.tracks.length > 0) {
-      fallbackTracks = likedRes.tracks;
-      fallbackTag = `${likedRes.tracks.length} liked`;
+  let lastFail: YouTubePersonalResult | null = null;
+  for (const auth of candidates) {
+    const flagStr = `src=${auth.source}, c=${auth.cookieCount}`;
+    const ytmAuthHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://music.youtube.com');
+    if (!ytmAuthHeader) {
+      lastFail = {
+        history: [],
+        home: [],
+        signedIn: true,
+        status: 'expired',
+        reason: `missing SAPISID (${flagStr})`,
+        historyCount: 0,
+        homeCount: 0,
+      };
+      continue;
     }
+
+    const [histRes, homeRes] = await Promise.all([
+      fetchInnerTubeBrowse('FEmusic_history', ytmAuthHeader, auth.cookieHeader, limit, false),
+      fetchInnerTubeBrowse('FEmusic_home', ytmAuthHeader, auth.cookieHeader, limit, false),
+    ]);
+
+    const histAuthed = histRes.ok && histRes.loggedOut !== true;
+    const homeAuthed = homeRes.ok && homeRes.loggedOut !== true;
+
+    // If BOTH calls failed auth (yt_li=0 or 401/403), try the next saved cookie candidate before giving up!
+    if (!histAuthed && !homeAuthed) {
+      const li = histRes.loggedInFlag ?? homeRes.loggedInFlag;
+      lastFail = {
+        history: [],
+        home: [],
+        signedIn: true,
+        status: 'expired',
+        httpStatus: histRes.httpStatus || homeRes.httpStatus,
+        loggedOut: true,
+        reason: `yt_li=${li === false ? '0' : li === true ? '1' : '?'}, HTTP ${histRes.httpStatus || homeRes.httpStatus || '?'} (${flagStr})`,
+        historyCount: 0,
+        homeCount: 0,
+      };
+      continue;
+    }
+
+    const validHistory = histAuthed ? histRes.tracks : [];
+    const validHome = homeAuthed ? homeRes.tracks : [];
+
+    // Fallback chain when FEmusic_history is empty on a genuinely logged-in account (logged_in=1)
+    let fallbackTracks: Track[] = [];
+    let fallbackTag = '';
+    if (validHistory.length === 0) {
+      const ytAuthHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://www.youtube.com');
+      const [likedRes, ytHistRes] = await Promise.all([
+        fetchInnerTubeBrowse('FEmusic_liked_videos', ytmAuthHeader, auth.cookieHeader, limit, false),
+        ytAuthHeader
+          ? fetchInnerTubeBrowse('FEhistory', ytAuthHeader, auth.cookieHeader, limit, true)
+          : Promise.resolve({ tracks: [] as Track[], httpStatus: 0, ok: false, loggedOut: false }),
+      ]);
+      if (ytHistRes.ok && ytHistRes.loggedOut !== true && ytHistRes.tracks.length > 0) {
+        fallbackTracks = ytHistRes.tracks;
+        fallbackTag = `${ytHistRes.tracks.length} yt-history`;
+      } else if (likedRes.ok && likedRes.loggedOut !== true && likedRes.tracks.length > 0) {
+        fallbackTracks = likedRes.tracks;
+        fallbackTag = `${likedRes.tracks.length} liked`;
+      }
+    }
+
+    const effectiveHistory = validHistory.length > 0 ? validHistory : fallbackTracks;
+    if (effectiveHistory.length > 0 || validHome.length > 0) {
+      saveCachedYouTubeMusicPersonalTracks(effectiveHistory, validHome);
+      // Persist this VERIFIED working cookie candidate so future cold starts stay logged in reliably!
+      savePersistedYouTubeMusicCookies({
+        signedIn: true,
+        cookieCount: auth.cookieCount,
+        cookieHeader: auth.cookieHeader,
+        cookies: auth.cookies,
+      }).catch(() => {});
+    }
+    const histLabel = validHistory.length > 0 ? `${validHistory.length} history` : fallbackTag || '0 history';
+    const liVal = histRes.loggedInFlag === true || homeRes.loggedInFlag === true ? '1' : '?';
+    return {
+      history: effectiveHistory,
+      home: validHome,
+      signedIn: true,
+      status: 'ok',
+      httpStatus: histRes.httpStatus || homeRes.httpStatus,
+      loggedOut: false,
+      reason: `${histLabel}, ${validHome.length} home (li=${liVal}, ${flagStr})`,
+      historyCount: effectiveHistory.length,
+      homeCount: validHome.length,
+    };
   }
 
-  const effectiveHistory = histRes.tracks.length > 0 ? histRes.tracks : fallbackTracks;
-  if (effectiveHistory.length > 0 || homeRes.tracks.length > 0) {
-    saveCachedYouTubeMusicPersonalTracks(effectiveHistory, homeRes.tracks);
-  }
-  const histLabel = histRes.tracks.length > 0 ? `${histRes.tracks.length} history` : fallbackTag || '0 history';
-  const liVal = histRes.loggedInFlag === true || homeRes.loggedInFlag === true ? '1' : '?';
-  return {
-    history: effectiveHistory,
-    home: homeRes.tracks,
-    signedIn: true,
-    status: 'ok',
-    httpStatus: histRes.httpStatus || homeRes.httpStatus,
-    loggedOut: false,
-    reason: `${histLabel}, ${homeRes.tracks.length} home (li=${liVal}, ${flagStr})`,
-    historyCount: effectiveHistory.length,
-    homeCount: homeRes.tracks.length,
-  };
+  // If every candidate returned yt_li=0, keep any cached tracks visible so Home never flashes empty!
+  return (
+    lastFail || {
+      history: [],
+      home: [],
+      signedIn: true,
+      status: 'expired',
+      reason: 'all cookie candidates rejected',
+      historyCount: 0,
+      homeCount: 0,
+    }
+  );
 }
