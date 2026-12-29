@@ -19,6 +19,9 @@ export const NativeAudio = {
   },
   openAirPlayPicker: () => IDAudioModule?.openAirPlayPicker(),
   updateMeta: (meta: Record<string, any>) => IDAudioModule?.updateMeta?.(meta),
+  setVolume: (volume: number) => IDAudioModule?.setVolume?.(volume),
+  presentFullScreenVideo: (url: string, headers?: Record<string, string>, title?: string) =>
+    IDAudioModule?.presentFullScreenVideo?.(url, headers || {}, title || ''),
 };
 
 export const NativeStorage = {
@@ -66,6 +69,9 @@ export const NativeOTA = {
   },
   downloadAndInstall: async (manifest: OTAManifest) => {
     return await IDOTAModule?.downloadAndInstall(manifest);
+  },
+  confirmBundleHealthy: async () => {
+    try { return await IDOTAModule?.confirmBundleHealthy?.(); } catch { return { ok: false }; }
   },
   reloadApp: () => IDOTAModule?.reloadApp(),
   rollback: async () => IDOTAModule?.rollback(),

@@ -1,4 +1,5 @@
 #import "IDAudioModule.h"
+#import "IDDeviceModule.h"
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <AVKit/AVKit.h>
@@ -150,10 +151,18 @@ RCT_EXPORT_MODULE(IDAudioModule);
   NSError *err = nil;
   [session setCategory:AVAudioSessionCategoryPlayback
                   mode:AVAudioSessionModeDefault
+    routeSharingPolicy:AVAudioSessionRouteSharingPolicyLongFormAudio
                options:0
                  error:&err];
   if (err) {
-    [session setCategory:AVAudioSessionCategoryPlayback error:nil];
+    err = nil;
+    [session setCategory:AVAudioSessionCategoryPlayback
+                    mode:AVAudioSessionModeDefault
+                 options:0
+                   error:&err];
+    if (err) {
+      [session setCategory:AVAudioSessionCategoryPlayback error:nil];
+    }
   }
   [session setActive:YES error:nil];
   [self refreshOutputLatency];
@@ -275,6 +284,26 @@ RCT_EXPORT_MODULE(IDAudioModule);
   [nc addObserver:self selector:@selector(handleRouteChange:) name:AVAudioSessionRouteChangeNotification object:nil];
   [nc addObserver:self selector:@selector(handleAppBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
   [nc addObserver:self selector:@selector(handleAppForeground:) name:UIApplicationWillEnterForegroundNotification object:nil];
+  [nc addObserver:self selector:@selector(handleSleepTimerFade:) name:@"IDMusicSleepTimerFadeNotification" object:nil];
+  [nc addObserver:self selector:@selector(handleSleepTimerPause:) name:@"IDMusicSleepTimerPauseNotification" object:nil];
+}
+
+- (void)handleSleepTimerFade:(NSNotification *)note {
+  NSNumber *vol = note.userInfo[@"volume"];
+  if (!vol) return;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (self.invalidated) return;
+    self.player.volume = fminf(1.0f, fmaxf(0.0f, vol.floatValue));
+  });
+}
+
+- (void)handleSleepTimerPause:(NSNotification *)note {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (self.invalidated) return;
+    self.wasPlayingBeforeInterruption = NO;
+    [self pauseInternal];
+    self.player.volume = 1.0f;
+  });
 }
 
 - (void)handleAppBackground:(NSNotification *)note {
@@ -403,6 +432,57 @@ RCT_EXPORT_MODULE(IDAudioModule);
     if (!weakSelf || weakSelf.invalidated) return MPRemoteCommandHandlerStatusCommandFailed;
     MPChangePlaybackPositionCommandEvent *pe = (MPChangePlaybackPositionCommandEvent *)e;
     [weakSelf seekInternal:pe.positionTime];
+    return MPRemoteCommandHandlerStatusSuccess;
+  }];
+  cc.skipForwardCommand.preferredIntervals = @[@10];
+  [self addRemoteTarget:cc.skipForwardCommand handler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+    __strong typeof(weakSelf) s = weakSelf;
+    if (!s || s.invalidated) return MPRemoteCommandHandlerStatusCommandFailed;
+    MPSkipIntervalCommandEvent *se = (MPSkipIntervalCommandEvent *)e;
+    double step = (se.interval > 0) ? se.interval : 10.0;
+    double cur = CMTimeGetSeconds(s.player.currentTime);
+    if (!isfinite(cur)) cur = 0;
+    [s seekInternal:cur + step];
+    if (s.hasListeners) [s sendEventWithName:@"onRemoteCommand" body:@{ @"command": @"skipForward", @"interval": @(step) }];
+    return MPRemoteCommandHandlerStatusSuccess;
+  }];
+  cc.skipBackwardCommand.preferredIntervals = @[@10];
+  [self addRemoteTarget:cc.skipBackwardCommand handler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+    __strong typeof(weakSelf) s = weakSelf;
+    if (!s || s.invalidated) return MPRemoteCommandHandlerStatusCommandFailed;
+    MPSkipIntervalCommandEvent *se = (MPSkipIntervalCommandEvent *)e;
+    double step = (se.interval > 0) ? se.interval : 10.0;
+    double cur = CMTimeGetSeconds(s.player.currentTime);
+    if (!isfinite(cur)) cur = 0;
+    [s seekInternal:MAX(0.0, cur - step)];
+    if (s.hasListeners) [s sendEventWithName:@"onRemoteCommand" body:@{ @"command": @"skipBackward", @"interval": @(step) }];
+    return MPRemoteCommandHandlerStatusSuccess;
+  }];
+  [self addRemoteTarget:cc.likeCommand handler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+    if (!weakSelf || weakSelf.invalidated) return MPRemoteCommandHandlerStatusCommandFailed;
+    if (weakSelf.hasListeners) [weakSelf sendEventWithName:@"onRemoteCommand" body:@{ @"command": @"like" }];
+    return MPRemoteCommandHandlerStatusSuccess;
+  }];
+  [self addRemoteTarget:cc.changeRepeatModeCommand handler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+    if (!weakSelf || weakSelf.invalidated) return MPRemoteCommandHandlerStatusCommandFailed;
+    if (weakSelf.hasListeners) [weakSelf sendEventWithName:@"onRemoteCommand" body:@{ @"command": @"repeat" }];
+    return MPRemoteCommandHandlerStatusSuccess;
+  }];
+  [self addRemoteTarget:cc.changeShuffleModeCommand handler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+    if (!weakSelf || weakSelf.invalidated) return MPRemoteCommandHandlerStatusCommandFailed;
+    if (weakSelf.hasListeners) [weakSelf sendEventWithName:@"onRemoteCommand" body:@{ @"command": @"shuffle" }];
+    return MPRemoteCommandHandlerStatusSuccess;
+  }];
+  cc.changePlaybackRateCommand.supportedPlaybackRates = @[@0.75, @1.0, @1.25, @1.5, @1.75, @2.0];
+  [self addRemoteTarget:cc.changePlaybackRateCommand handler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+    __strong typeof(weakSelf) s = weakSelf;
+    if (!s || s.invalidated) return MPRemoteCommandHandlerStatusCommandFailed;
+    MPChangePlaybackRateCommandEvent *re = (MPChangePlaybackRateCommandEvent *)e;
+    float rate = re.playbackRate > 0 ? re.playbackRate : 1.0f;
+    s.playbackRate = rate;
+    if (s.isPlaying) s.player.rate = rate;
+    [s updateNowPlaying];
+    if (s.hasListeners) [s sendEventWithName:@"onRemoteCommand" body:@{ @"command": @"rate", @"rate": @(rate) }];
     return MPRemoteCommandHandlerStatusSuccess;
   }];
 }
@@ -1157,8 +1237,14 @@ RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
       return;
     }
 
-    NSDictionary *assetOpts = url.isFileURL ? @{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES } : nil;
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:assetOpts];
+    NSMutableDictionary *assetOpts = [NSMutableDictionary dictionary];
+    if (url.isFileURL) {
+      assetOpts[AVURLAssetPreferPreciseDurationAndTimingKey] = @YES;
+    } else if ([meta[@"headers"] isKindOfClass:[NSDictionary class]] && ((NSDictionary *)meta[@"headers"]).count > 0) {
+      assetOpts[@"AVURLAssetHTTPHeaderFieldsKey"] = meta[@"headers"];
+    }
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:assetOpts.count > 0 ? assetOpts : nil];
+    self->_player.volume = 1.0f;
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
     __weak typeof(self) weakSelf = self;
     self->_endObserver = [[NSNotificationCenter defaultCenter]
@@ -1331,6 +1417,68 @@ RCT_EXPORT_METHOD(openAirPlayPicker) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
       [picker removeFromSuperview];
     });
+  });
+}
+
+RCT_EXPORT_METHOD(setVolume:(double)volume) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (self.invalidated) return;
+    self->_player.volume = fminf(1.0f, fmaxf(0.0f, (float)volume));
+  });
+}
+
+RCT_EXPORT_METHOD(presentFullScreenVideo:(NSString *)urlStr
+                                 headers:(NSDictionary *)headers
+                                   title:(NSString *)title
+                                resolver:(RCTPromiseResolveBlock)resolve
+                                rejecter:(RCTPromiseRejectBlock)reject) {
+  if (![urlStr isKindOfClass:[NSString class]] || urlStr.length == 0) {
+    reject(@"BAD_URL", @"Video URL is empty", nil);
+    return;
+  }
+  NSURL *url = [urlStr hasPrefix:@"/"] ? [NSURL fileURLWithPath:urlStr] : [NSURL URLWithString:urlStr];
+  if (!url) { reject(@"BAD_URL", @"Invalid video URL", nil); return; }
+
+  dispatch_async(dispatch_get_main_queue(), ^{
+    UIWindow *win = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+      if ([scene isKindOfClass:[UIWindowScene class]]) {
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+          if (w.isKeyWindow) { win = w; break; }
+        }
+      }
+      if (win) break;
+    }
+    UIViewController *topVC = win.rootViewController;
+    while (topVC.presentedViewController) topVC = topVC.presentedViewController;
+    if (!topVC) { reject(@"NO_VC", @"No active view controller", nil); return; }
+
+    NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+    if (!url.isFileURL && [headers isKindOfClass:[NSDictionary class]] && headers.count > 0) {
+      opts[@"AVURLAssetHTTPHeaderFieldsKey"] = headers;
+    }
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:opts];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
+    if (title.length > 0) {
+      AVMutableMetadataItem *m = [AVMutableMetadataItem metadataItem];
+      m.keySpace = AVMetadataKeySpaceCommon;
+      m.key = AVMetadataCommonKeyTitle;
+      m.value = title;
+      item.externalMetadata = @[m];
+    }
+    AVPlayer *vidPlayer = [AVPlayer playerWithPlayerItem:item];
+    AVPlayerViewController *pvc = [[AVPlayerViewController alloc] init];
+    pvc.player = vidPlayer;
+    pvc.allowsPictureInPicturePlayback = YES;
+    if (@available(iOS 14.2, *)) {
+      pvc.canStartPictureInPictureAutomaticallyFromInline = YES;
+    }
+    pvc.modalPresentationStyle = UIModalPresentationFullScreen;
+    [IDDeviceModule setVideoFullScreenActive:YES];
+    [topVC presentViewController:pvc animated:YES completion:^{
+      [vidPlayer play];
+      resolve(@{ @"ok": @YES });
+    }];
   });
 }
 

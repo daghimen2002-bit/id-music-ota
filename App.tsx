@@ -51,6 +51,7 @@ import {
 } from './src/services/youtube';
 import { clearEnrichAttemptedId, enrichLocalTrack, fetchCanonicalTrackMeta, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
+import { runNativeDiagnosticsAndConfirmHealth } from './src/services/nativeV3';
 import {
   enableArtworkCachingAfterBoot,
   exportArtworkCacheSnapshot,
@@ -1107,12 +1108,12 @@ function AppInner() {
           if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
           setOtaInfo(info);
 
+          runNativeDiagnosticsAndConfirmHealth().catch(() => {});
+
           setTimeout(() => {
             if (cancelled) return;
-            // Silent background OTA check
-            NativeOTA.checkForUpdate(
-              `https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`,
-            )
+            // Silent background OTA check (uses native v3 channel manifest with cache-busting)
+            NativeOTA.checkForUpdate('')
               .then((upd) => {
                 if (!cancelled && upd?.available) setOtaUpdate(upd);
               })
@@ -1920,7 +1921,7 @@ function AppInner() {
   const handleCheckOTA = async () => {
     setOtaChecking(true);
     setOtaMsg(null);
-    const res = await NativeOTA.checkForUpdate(`https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/ota-manifest.json?cb=${Date.now()}`);
+    const res = await NativeOTA.checkForUpdate('');
     setOtaChecking(false);
     if (res?.available) {
       setOtaUpdate(res);

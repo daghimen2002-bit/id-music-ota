@@ -5,7 +5,38 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>iD Music</string>
+	<string>ID Music Beta</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio File</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+				<string>public.mp3</string>
+				<string>public.mpeg-4-audio</string>
+				<string>com.apple.m4a-audio</string>
+				<string>com.microsoft.waveform-audio</string>
+				<string>org.xiph.flac</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Video File</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.movie</string>
+				<string>public.video</string>
+				<string>public.mpeg-4</string>
+				<string>com.apple.quicktime-movie</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -18,15 +49,39 @@
 		<string>ar</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>iD Music</string>
+	<string>ID Music Beta</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.idaghamin.music.beta</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>idmusic</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>youtube</string>
+		<string>youtubemusic</string>
+		<string>shazam</string>
+		<string>spotify</string>
+		<string>whatsapp</string>
+		<string>tg</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -37,12 +92,31 @@
 		<false/>
 		<key>NSAllowsArbitraryLoadsForMedia</key>
 		<true/>
+		<key>NSAllowsArbitraryLoadsInMedia</key>
+		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>يحتاج ID Music للوصول إلى مكتبة الموسيقى لاستيراد أغانيك المحلية بدون حماية DRM. / ID Music uses Apple Music library access to import your DRM-free local songs.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>يحتاج ID Music للكاميرا لالتقاط صور الأغلفة المخصصة أو مسح رموز QR. / ID Music uses the camera to capture custom cover artwork or scan QR codes.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>يستخدم ID Music ميزة Face ID لقفل وحماية مكتبتك الخاصة والبيانات الحساسة. / ID Music uses Face ID to lock and protect your private library and sensitive data.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>يحتاج ID Music للشبكة المحلية لنقل الملفات الصوتية والفيديو عبر Wi-Fi من جهاز الكمبيوتر. / ID Music uses the local network for Wi-Fi audio and video transfer from your PC or Mac.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>يحتاج ID Music للميكروفون للتعرف على الأغاني القريبة والبحث الصوتي وتسجيل الصوت. / ID Music uses the microphone to recognize nearby songs, voice search, and audio capture.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>يحتاج ID Music لإذن الحفظ في الصور لحفظ الفيديوهات المنزّلة وبطاقات كلمات الأغاني في ألبوم الكاميرا. / ID Music saves downloaded videos and styled lyrics cards to your Photos library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يحتاج ID Music للوصول إلى الصور لاختيار صور أغلفة مخصصة أو استيراد مقاطع الفيديو. / ID Music uses your Photo Library to pick custom cover artwork or import videos.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>يستخدم ID Music التعرف على الكلام للبحث الصوتي داخل المكتبة ويوتيوب. / ID Music uses Speech Recognition for voice search across your library and YouTube.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>fetch</string>
 	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>

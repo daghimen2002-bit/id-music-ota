@@ -1,0 +1,433 @@
+name: Build ID Music v3.0.0-beta Native IPA (macOS Intel + Simulator Verified)
+
+on:
+  push:
+    branches: [ v3-native-ipa ]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS Intel runner label"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+
+permissions:
+  contents: write
+
+jobs:
+  build-v3-beta-ipa:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Print Runner Environment (macOS Intel)
+        run: |
+          echo "Runner: ${{ runner.os }} / ${{ runner.arch }}"
+          uname -a
+          sw_vers
+          ls -d /Applications/Xcode*.app || true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Select Xcode 16.x
+        run: |
+          for x in /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app /Applications/Xcode_16.2.app /Applications/Xcode_16.1.app /Applications/Xcode_16.0.app; do
+            if [ -d "$x" ]; then
+              sudo xcode-select -s "$x/Contents/Developer"
+              break
+            fi
+          done
+          xcodebuild -version
+
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: TypeScript typecheck (must exit 0)
+        run: npx tsc --noEmit
+
+      - name: Build Release JS bundle (minified, embedded)
+        run: |
+          npx react-native bundle \
+            --platform ios \
+            --dev false \
+            --minify true \
+            --entry-file index.js \
+            --bundle-output ios/main.jsbundle \
+            --assets-dest ios
+          ls -lh ios/main.jsbundle
+          ls -la ios/assets 2>/dev/null || true
+
+      - name: Register all v3 native modules, view managers, frameworks & beta metadata in Xcode
+        run: |
+          gem list -i xcodeproj >/dev/null 2>&1 || gem install xcodeproj --no-document
+          ruby -e '
+            require "xcodeproj"
+            proj = Xcodeproj::Project.open("ios/IDMusic.xcodeproj")
+            target = proj.targets.find { |t| t.name == "IDMusic" }
+            group = proj.main_group["IDMusic"]
+
+            native_files = [
+              # Original v2.5.6 native modules & views
+              "IDOTAModule.h", "IDOTAModule.m",
+              "IDAudioModule.h", "IDAudioModule.m",
+              "IDStorageModule.h", "IDStorageModule.m",
+              "IDYouTubeViewManager.h", "IDYouTubeViewManager.m",
+              "IDBrowserModule.h", "IDBrowserModule.m",
+              # New v3 Apple-framework native modules & view managers
+              "IDIncomingMediaModule.h", "IDIncomingMediaModule.m",
+              "IDFileSystemModule.h", "IDFileSystemModule.m",
+              "IDShareModule.h", "IDShareModule.m",
+              "IDShazamModule.h", "IDShazamModule.m",
+              "IDAudioToolsModule.h", "IDAudioToolsModule.m",
+              "IDAudioEngineModule.h", "IDAudioEngineModule.m",
+              "IDVolumeSliderViewManager.h", "IDVolumeSliderViewManager.m",
+              "IDRoutePickerViewManager.h", "IDRoutePickerViewManager.m",
+              "IDBlurViewManager.h", "IDBlurViewManager.m",
+              "IDVideoCoverViewManager.h", "IDVideoCoverViewManager.m",
+              "IDMediaPickerModule.h", "IDMediaPickerModule.m",
+              "IDBackgroundDownloadModule.h", "IDBackgroundDownloadModule.m",
+              "IDYouTubeAuthModule.h", "IDYouTubeAuthModule.m",
+              "IDWifiTransferModule.h", "IDWifiTransferModule.m",
+              "IDKeychainModule.h", "IDKeychainModule.m",
+              "IDHapticsModule.h", "IDHapticsModule.m",
+              "IDDeviceModule.h", "IDDeviceModule.m",
+              "IDSystemModule.h", "IDSystemModule.m",
+              "IDSpeechModule.h", "IDSpeechModule.m"
+            ]
+
+            native_files.each do |f|
+              rel = "IDMusic/#{f}"
+              raise "Missing #{rel}" unless File.exist?("ios/#{rel}")
+              ref = group.files.find { |gf| gf.path == rel || gf.name == f }
+              unless ref
+                ref = group.new_reference(rel)
+                ref.name = f
+              end
+              if f.end_with?(".m")
+                already = target.source_build_phase.files_references.any? { |fr| fr == ref || fr.path == rel }
+                target.add_file_references([ref]) unless already
+              end
+            end
+
+            # Ensure embedded main.jsbundle (and assets folder if present) are in Copy Bundle Resources
+            res_group = proj.main_group
+            unless res_group.files.any? { |gf| gf.path == "main.jsbundle" }
+              bref = res_group.new_reference("main.jsbundle")
+              target.resources_build_phase.add_file_reference(bref)
+            end
+            if Dir.exist?("ios/assets") && !res_group.files.any? { |gf| gf.path == "assets" }
+              aref = res_group.new_reference("assets")
+              target.resources_build_phase.add_file_reference(aref)
+            end
+
+            required_flags = [
+              "-lz",
+              "-framework", "CoreHaptics",
+              "-framework", "MediaPlayer",
+              "-framework", "AVKit",
+              "-framework", "AVFoundation",
+              "-framework", "UniformTypeIdentifiers",
+              "-framework", "SafariServices",
+              "-framework", "WebKit",
+              "-framework", "Photos",
+              "-framework", "PhotosUI",
+              "-framework", "CoreImage",
+              "-framework", "CoreGraphics",
+              "-framework", "Accelerate",
+              "-framework", "Security",
+              "-framework", "LocalAuthentication",
+              "-framework", "CoreSpotlight",
+              "-framework", "UserNotifications",
+              "-framework", "Speech",
+              "-framework", "Network",
+              "-weak_framework", "ShazamKit"
+            ]
+
+            target.build_configurations.each do |bc|
+              bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music.beta"
+              bc.build_settings["MARKETING_VERSION"] = "3.0.0"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "1"
+              bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
+              bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
+              bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
+              bc.build_settings["CODE_SIGN_IDENTITY"] = ""
+              bc.build_settings["IPHONEOS_DEPLOYMENT_TARGET"] = "15.1"
+
+              ldf = bc.build_settings["OTHER_LDFLAGS"] || ["$(inherited)"]
+              ldf = [ldf] if ldf.is_a?(String)
+              i = 0
+              while i < required_flags.length
+                if required_flags[i] == "-lz"
+                  ldf << "-lz" unless ldf.include?("-lz")
+                  i += 1
+                else
+                  pair = [required_flags[i], required_flags[i + 1]]
+                  unless ldf.each_cons(2).any? { |a, b| a == pair[0] && b == pair[1] }
+                    ldf.concat(pair)
+                  end
+                  i += 2
+                end
+              end
+              bc.build_settings["OTHER_LDFLAGS"] = ldf
+            end
+
+            proj.save
+            puts "Xcode project updated with #{native_files.length} native files and v3.0.0-beta settings."
+          '
+
+      - name: Install CocoaPods (RN 0.76.9 classic bridge + Hermes)
+        working-directory: ios
+        env:
+          RCT_NEW_ARCH_ENABLED: "0"
+        run: |
+          pod install --repo-update || pod install
+
+      - name: Build Release device binary (iphoneos arm64, unsigned)
+        working-directory: ios
+        env:
+          SKIP_BUNDLING: "1"
+          RCT_NEW_ARCH_ENABLED: "0"
+        run: |
+          xcodebuild build \
+            -workspace IDMusic.xcworkspace \
+            -scheme IDMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath "$RUNNER_TEMP/dd-device" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            DEVELOPMENT_TEAM="" \
+            RCT_NEW_ARCH_ENABLED=0
+
+      - name: Package & verify unsigned IDMusic-v3.0.0-beta.ipa
+        run: |
+          APP_PATH="$RUNNER_TEMP/dd-device/Build/Products/Release-iphoneos/IDMusic.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/main.jsbundle"
+
+          echo "=== Binary architecture check (lipo -info) ==="
+          lipo -info "$APP_PATH/IDMusic"
+          lipo -info "$APP_PATH/IDMusic" | grep -q "arm64"
+
+          echo "=== Info.plist full audit ==="
+          python3 -c "
+          import plistlib
+          with open('$APP_PATH/Info.plist', 'rb') as f:
+              p = plistlib.load(f)
+          print('DisplayName:', p.get('CFBundleDisplayName'))
+          print('BundleID:', p.get('CFBundleIdentifier'))
+          print('Version:', p.get('CFBundleShortVersionString'), 'Build:', p.get('CFBundleVersion'))
+          assert p.get('CFBundleDisplayName') == 'ID Music Beta', p.get('CFBundleDisplayName')
+          assert p.get('CFBundleIdentifier') == 'com.idaghamin.music.beta', p.get('CFBundleIdentifier')
+          assert p.get('CFBundleShortVersionString') == '3.0.0', p.get('CFBundleShortVersionString')
+          assert str(p.get('CFBundleVersion')) == '1', p.get('CFBundleVersion')
+          assert p.get('LSApplicationCategoryType') == 'public.app-category.music'
+          assert p.get('UIFileSharingEnabled') is True
+          assert p.get('LSSupportsOpeningDocumentsInPlace') is True
+
+          bg = set(p.get('UIBackgroundModes') or [])
+          assert {'audio', 'fetch'}.issubset(bg), bg
+
+          doc_utis = set()
+          for d in (p.get('CFBundleDocumentTypes') or []):
+              doc_utis.update(d.get('LSItemContentTypes') or [])
+          expected_utis = {
+              'public.audio', 'public.mp3', 'public.mpeg-4-audio', 'com.apple.m4a-audio',
+              'com.microsoft.waveform-audio', 'org.xiph.flac',
+              'public.movie', 'public.video', 'public.mpeg-4', 'com.apple.quicktime-movie'
+          }
+          assert expected_utis.issubset(doc_utis), f'Missing UTIs: {expected_utis - doc_utis}'
+
+          schemes = set()
+          for u in (p.get('CFBundleURLTypes') or []):
+              schemes.update(u.get('CFBundleURLSchemes') or [])
+          assert 'idmusic' in schemes, schemes
+
+          queries = set(p.get('LSApplicationQueriesSchemes') or [])
+          expected_q = {'youtube', 'youtubemusic', 'shazam', 'spotify', 'whatsapp', 'tg'}
+          assert expected_q.issubset(queries), f'Missing query schemes: {expected_q - queries}'
+
+          for k in [
+              'NSMicrophoneUsageDescription', 'NSPhotoLibraryUsageDescription',
+              'NSPhotoLibraryAddUsageDescription', 'NSCameraUsageDescription',
+              'NSSpeechRecognitionUsageDescription', 'NSFaceIDUsageDescription',
+              'NSAppleMusicUsageDescription', 'NSLocalNetworkUsageDescription'
+          ]:
+              assert p.get(k), f'Missing privacy key {k}'
+
+          ats = p.get('NSAppTransportSecurity') or {}
+          assert ats.get('NSAllowsLocalNetworking') is True
+          assert ats.get('NSAllowsArbitraryLoadsForMedia') is True or ats.get('NSAllowsArbitraryLoadsInMedia') is True
+          print('ALL Info.plist checks PASSED!')
+          "
+
+          ls -lh "$APP_PATH/main.jsbundle"
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/IDMusic-v3.0.0-beta.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/IDMusic-v3.0.0-beta.ipa" | tail -n 5
+          ls -lh "$GITHUB_WORKSPACE/IDMusic-v3.0.0-beta.ipa"
+
+      - name: Build Release Simulator binary (iphonesimulator x86_64)
+        working-directory: ios
+        env:
+          SKIP_BUNDLING: "1"
+          RCT_NEW_ARCH_ENABLED: "0"
+        run: |
+          xcodebuild build \
+            -workspace IDMusic.xcworkspace \
+            -scheme IDMusic \
+            -configuration Release \
+            -sdk iphonesimulator \
+            ARCHS=x86_64 \
+            ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath "$RUNNER_TEMP/dd-sim" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            RCT_NEW_ARCH_ENABLED=0
+
+      - name: Mandatory iOS Simulator Anti-Crash & Runtime Module Verification (15s)
+        run: |
+          set -euo pipefail
+          SIM_APP="$RUNNER_TEMP/dd-sim/Build/Products/Release-iphonesimulator/IDMusic.app"
+          test -d "$SIM_APP"
+          test -f "$SIM_APP/main.jsbundle"
+
+          echo "=== Available iPhone Simulators ==="
+          xcrun simctl list devices available
+
+          # Pick iPhone 11 if available, else newest available iPhone simulator
+          UDID=$(python3 -c "
+          import json, subprocess
+          out = subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j'])
+          data = json.loads(out)['devices']
+          candidates = []
+          for rt, devs in data.items():
+              if 'iOS' not in rt:
+                  continue
+              for d in devs:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                      candidates.append((rt, d['name'], d['udid']))
+          assert candidates, 'No available iPhone simulator found!'
+          pref = [c for c in candidates if c[1] == 'iPhone 11']
+          chosen = pref[-1] if pref else candidates[-1]
+          print(chosen[2])
+          ")
+          echo "Selected Simulator UDID: $UDID"
+
+          # Clear any pre-existing crash logs for IDMusic
+          mkdir -p "$HOME/Library/Logs/DiagnosticReports"
+          rm -f "$HOME/Library/Logs/DiagnosticReports/"*IDMusic* 2>/dev/null || true
+
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+          xcrun simctl install "$UDID" "$SIM_APP"
+          LAUNCH_OUT=$(xcrun simctl launch "$UDID" com.idaghamin.music.beta)
+          echo "Launch output: $LAUNCH_OUT"
+          APP_PID=$(echo "$LAUNCH_OUT" | awk -F': ' '{print $2}' | tr -d '[:space:]')
+          echo "Launched PID: $APP_PID"
+
+          echo "=== Keeping app alive for 15 seconds & polling boot diagnostics ==="
+          DATA_DIR=$(xcrun simctl get_app_container "$UDID" com.idaghamin.music.beta data)
+          DIAG_FILE="$DATA_DIR/Documents/v3_boot_diagnostics.json"
+          echo "App data dir: $DATA_DIR"
+
+          for i in $(seq 1 15); do
+            sleep 1
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "FATAL: App process $APP_PID exited prematurely at second $i!"
+              ls -la "$HOME/Library/Logs/DiagnosticReports/" || true
+              cat "$HOME/Library/Logs/DiagnosticReports/"*IDMusic* 2>/dev/null | head -n 120 || true
+              exit 1
+            fi
+          done
+
+          echo "Process $APP_PID is STILL ALIVE after 15 seconds!"
+
+          # Verify zero crash reports
+          CRASHES=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -name "*IDMusic*" 2>/dev/null || true)
+          if [ -n "$CRASHES" ]; then
+            echo "FATAL: Crash reports found:"
+            echo "$CRASHES"
+            head -n 120 $CRASHES || true
+            exit 1
+          fi
+          echo "Zero crash reports in ~/Library/Logs/DiagnosticReports."
+
+          # Verify runtime native module diagnostics written by live app
+          if [ ! -f "$DIAG_FILE" ]; then
+            echo "Waiting up to 10 extra seconds for boot diagnostics JSON..."
+            for j in $(seq 1 10); do
+              [ -f "$DIAG_FILE" ] && break
+              sleep 1
+            done
+          fi
+
+          if [ ! -f "$DIAG_FILE" ]; then
+            echo "FATAL: Boot diagnostics file was never written at $DIAG_FILE!"
+            xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process == "IDMusic"' --style compact | tail -n 120 || true
+            exit 1
+          fi
+
+          echo "=== Live Runtime Native Module & View Manager Diagnostics ==="
+          cat "$DIAG_FILE"
+
+          python3 -c "
+          import json, sys
+          with open('$DIAG_FILE') as f:
+              d = json.load(f)
+          assert d.get('otaHealthConfirmed') is True, f'OTA health not confirmed: {d}'
+          assert d.get('mmkvRoundTripOk') is True, f'MMKV round-trip failed: {d}'
+          missing = d.get('missing') or []
+          assert len(missing) == 0, f'Missing native modules/views: {missing}'
+          assert d.get('ok') is True, f'Boot diagnostics ok != true: {d}'
+          checks = d.get('checks') or {}
+          print(f'VERIFIED {len(checks)}/{len(checks)} native modules & view managers NON-NULL at runtime!')
+          "
+
+          xcrun simctl terminate "$UDID" com.idaghamin.music.beta || true
+          xcrun simctl shutdown "$UDID" || true
+
+      - name: Upload IDMusic-v3.0.0-beta.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IDMusic-v3.0.0-beta-ipa
+          path: IDMusic-v3.0.0-beta.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Pre-Release v3.0.0-beta.1 (PRIVATE repo)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v3.0.0-beta.1
+          target_commitish: v3-native-ipa
+          name: "ID Music v3.0.0-beta (Build 1) — Future-Proof Native Foundation"
+          body: |
+            **ID Music Beta `v3.0.0` (Build `1`)** — Bundle ID: `com.idaghamin.music.beta`
+            Built & Simulator anti-crash verified via GitHub Actions on `${{ inputs.runner || 'macos-15-intel' }}`.
+
+            ### Highlights
+            - **Zero Interference with Production `v2.5.6`:** Distinct Bundle ID (`com.idaghamin.music.beta`), Display Name (`ID Music Beta`), and isolated `v3` OTA channel guard.
+            - **Bulletproof `IDOTAModule` v3:** Cache-busted fetches, commit-pinned `bundleUrl` support, automatic pending-bundle crash rollback (`confirmBundleHealthy()`), and strict `v3` channel isolation.
+            - **Core Native Stack:** `react-native-mmkv`, `react-native-fast-image`, `@shopify/flash-list`, `@react-native-community/netinfo`, `react-native-gesture-handler`, `react-native-reanimated`, `react-native-svg`, `react-native-linear-gradient`, `@react-native-masked-view/masked-view`, `react-native-safe-area-context`, `react-native-screens`.
+            - **Complete Apple-Framework Native Suite:** `IDFileSystemModule`, `IDShareModule`, `IDShazamModule`, `IDAudioToolsModule`, `IDAudioEngineModule` (10-band EQ, Bass Boost, Pitch/Speed, Vocal Reduction, FFT meter, Background Sleep Timer), `IDVolumeSliderView`, `IDRoutePickerView`, `IDBlurView`, `IDVideoCoverView` (PiP + Full-Screen Video), `IDMediaPickerModule`, `IDBackgroundDownloadModule`, `IDIncomingMediaModule`, `IDYouTubeAuthModule`, `IDWifiTransferModule`, `IDKeychainModule`, `IDHapticsModule`, `IDDeviceModule`, `IDSystemModule`, `IDSpeechModule`, plus all original `v2.5.6` modules.
+          files: IDMusic-v3.0.0-beta.ipa
+          draft: false
+          prerelease: true
