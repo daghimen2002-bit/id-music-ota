@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   AppState,
   Clipboard,
   Image,
@@ -9,6 +10,7 @@ import {
   KeyboardAvoidingView,
   Linking,
   Modal,
+  PanResponder,
   Platform,
   RefreshControl,
   SafeAreaView,
@@ -716,6 +718,79 @@ function AppInner() {
   const enrichLocalBatchRef = useRef<((tracks: Track[]) => Promise<void>) | null>(null);
   const playNextRef = useRef<(() => void) | null>(null);
   const playPrevRef = useRef<(() => void) | null>(null);
+  const miniSwipeX = useRef(new Animated.Value(0)).current;
+  const miniSwipeBusyRef = useRef(false);
+  const miniSwipeOpacity = useMemo(
+    () =>
+      miniSwipeX.interpolate({
+        inputRange: [-130, -52, 0, 52, 130],
+        outputRange: [0.35, 0.78, 1, 0.78, 0.35],
+        extrapolate: 'clamp',
+      }),
+    [miniSwipeX],
+  );
+  const miniPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        !miniSwipeBusyRef.current &&
+        Math.abs(g.dx) > 10 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_evt, g) => {
+        const clamped = Math.max(-110, Math.min(110, g.dx * 0.85));
+        miniSwipeX.setValue(clamped);
+      },
+      onPanResponderRelease: (_evt, g) => {
+        const isNext = g.dx < -52 || (g.vx < -0.45 && g.dx < -22);
+        const isPrev = g.dx > 52 || (g.vx > 0.45 && g.dx > 22);
+        if ((isNext || isPrev) && queueRef.current.length > 0) {
+          miniSwipeBusyRef.current = true;
+          try { NativeHaptics?.selection?.(); } catch {}
+          const exitX = isNext ? -140 : 140;
+          const enterX = isNext ? 60 : -60;
+          Animated.timing(miniSwipeX, {
+            toValue: exitX,
+            duration: 120,
+            useNativeDriver: true,
+          }).start(() => {
+            if (isNext) {
+              playNextRef.current?.();
+            } else {
+              playPrevRef.current?.();
+            }
+            miniSwipeX.setValue(enterX);
+            Animated.spring(miniSwipeX, {
+              toValue: 0,
+              damping: 20,
+              stiffness: 260,
+              mass: 0.7,
+              useNativeDriver: true,
+            }).start(() => {
+              miniSwipeBusyRef.current = false;
+            });
+          });
+        } else {
+          Animated.spring(miniSwipeX, {
+            toValue: 0,
+            damping: 18,
+            stiffness: 240,
+            mass: 0.6,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(miniSwipeX, {
+          toValue: 0,
+          damping: 18,
+          stiffness: 240,
+          mass: 0.6,
+          useNativeDriver: true,
+        }).start();
+      },
+    }),
+  ).current;
   const persistRef = useRef<((u: (prev: PersistedState) => PersistedState) => void) | null>(null);
   const toggleGuardUntilRef = useRef(0);
   const seekGuardUntilRef = useRef(0);
@@ -6127,21 +6202,35 @@ function AppInner() {
                   },
                 ]}
               />
-              <TouchableOpacity
-                activeOpacity={0.9}
-                onPress={() => setShowNowPlaying(true)}
+              <View
+                {...miniPanResponder.panHandlers}
                 style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
-                  <Artwork uri={currentTrack.artworkURL} size={42} radius={11} accent={theme.accent} iconSize={18} />
-                </View>
-                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                  <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#111827' }]}>
-                    {cleanTrackTitle(currentTrack.title)}
-                  </Text>
-                  <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.68)' : '#4B5563' }]}>
-                    {currentTrack.artist}
-                  </Text>
-                </View>
+                <TouchableOpacity
+                  activeOpacity={0.9}
+                  onPress={() => setShowNowPlaying(true)}
+                  style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 11, overflow: 'hidden' }}>
+                  <Animated.View
+                    style={{
+                      flex: 1,
+                      flexDirection: isRTL ? 'row-reverse' : 'row',
+                      alignItems: 'center',
+                      gap: 11,
+                      opacity: miniSwipeOpacity,
+                      transform: [{ translateX: miniSwipeX }],
+                    }}>
+                    <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
+                      <Artwork uri={currentTrack.artworkURL} size={42} radius={11} accent={theme.accent} iconSize={18} />
+                    </View>
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#111827' }]}>
+                        {cleanTrackTitle(currentTrack.title)}
+                      </Text>
+                      <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.68)' : '#4B5563' }]}>
+                        {currentTrack.artist}
+                      </Text>
+                    </View>
+                  </Animated.View>
+                </TouchableOpacity>
                 <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
                   <TouchableOpacity
                     onPress={togglePlay}
@@ -6158,7 +6247,7 @@ function AppInner() {
                     <NextIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />
                   </TouchableOpacity>
                 </View>
-              </TouchableOpacity>
+              </View>
               <View
                 style={[
                   styles.miniProgressTrack,
