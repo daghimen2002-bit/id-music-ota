@@ -74,6 +74,7 @@ import {
   runNativeDiagnosticsAndConfirmHealth,
 } from './src/services/nativeV3';
 import LinearGradient from 'react-native-linear-gradient';
+import FastImage from 'react-native-fast-image';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
 import { VideosTab } from './src/components/VideosTab';
 import { markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
@@ -154,6 +155,53 @@ const INTENSITY_VAL: Record<HapticsIntensity, number> = {
   medium: 0.85,
   strong: 1.0,
 };
+
+const FAST_SPEED_DIAL_KEY = 'idmusic_sd_fast_v1';
+
+function readInitialStateSync(): { state: PersistedState; hasSyncState: boolean } {
+  try {
+    const raw = FastKV.getString(STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return { state: { ...DEFAULT_STATE, ...parsed }, hasSyncState: true };
+      }
+    }
+  } catch {}
+  return { state: DEFAULT_STATE, hasSyncState: false };
+}
+
+function readInitialSpeedDialSync(): Track[] {
+  try {
+    const raw = FastKV.getString(FAST_SPEED_DIAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+
+function preloadTopArtworks(tracks: Track[], maxCount = 12): void {
+  try {
+    const sources: Array<{ uri: string; priority?: any; cache?: any }> = [];
+    const seen = new Set<string>();
+    for (const t of tracks) {
+      const u = t?.artworkURL;
+      if (!u || !/^https?:\/\//i.test(u) || seen.has(u)) continue;
+      seen.add(u);
+      sources.push({
+        uri: u,
+        priority: FastImage.priority?.high,
+        cache: FastImage.cacheControl?.immutable,
+      });
+      if (sources.length >= maxCount) break;
+    }
+    if (sources.length > 0 && FastImage?.preload) {
+      FastImage.preload(sources);
+    }
+  } catch {}
+}
 
 function extractYTIdFromTrack(t: Track): string | null {
   if (t.youtubeVideoId) return t.youtubeVideoId;
@@ -289,8 +337,18 @@ export default function App() {
 }
 
 function AppInner() {
-  const [state, setState] = useState<PersistedState>(DEFAULT_STATE);
+  const syncBootRef = useRef<{ state: PersistedState; hasSyncState: boolean } | null>(null);
+  if (!syncBootRef.current) {
+    syncBootRef.current = readInitialStateSync();
+  }
+  const [state, setState] = useState<PersistedState>(syncBootRef.current.state);
   const [hydrated, setHydrated] = useState(false);
+  const [bootSplashReady, setBootSplashReady] = useState(syncBootRef.current.hasSyncState);
+  useEffect(() => {
+    if (bootSplashReady) return;
+    const t = setTimeout(() => setBootSplashReady(true), 1200);
+    return () => clearTimeout(t);
+  }, [bootSplashReady]);
   const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search'>('home');
 
   // Playback state
@@ -515,7 +573,7 @@ function AppInner() {
   }, []);
   const [showStats, setShowStats] = useState(false);
   const [pinnedTracks, setPinnedTracks] = useState<Track[]>([]);
-  const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>([]);
+  const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>(() => readInitialSpeedDialSync());
   const [speedDialRefreshing, setSpeedDialRefreshing] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showURLModal, setShowURLModal] = useState(false);
@@ -1139,6 +1197,7 @@ function AppInner() {
           ? snap.speedDial
           : [];
       if (initSD.length > 0) setSpeedDialTracks(initSD);
+      preloadTopArtworks([...initSD.slice(0, 9), ...(stateRef.current.recentlyPlayed || []).slice(0, 6)], 15);
 
       if (Array.isArray(snap?.trendingTracks) && snap.trendingTracks.length > 0) {
         setTrendingTracks(snap.trendingTracks);
@@ -1151,6 +1210,10 @@ function AppInner() {
       }
       if (ses) setCloudSession(ses);
       setHydrated(true);
+      setBootSplashReady(true);
+
+      // Fire OTA health confirmation immediately on mount so healthy bundles never roll back
+      runNativeDiagnosticsAndConfirmHealth().catch(() => {});
 
       // Move all network calls & non-critical scans strictly after cached UI renders
       InteractionManager.runAfterInteractions(() => {
@@ -1172,8 +1235,6 @@ function AppInner() {
           if (yk) { setYtApiKey(yk); setYtKeyDraft(yk); }
           if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
           setOtaInfo(info);
-
-          runNativeDiagnosticsAndConfirmHealth().catch(() => {});
 
           setTimeout(() => {
             if (cancelled) return;
@@ -3319,8 +3380,10 @@ function AppInner() {
         };
         NativeStorage.setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snap)).catch(() => {});
 
+        const compactSD = speedDialTracks.slice(0, 27).map(compactTrackForSnapshot);
+        try { FastKV.set(FAST_SPEED_DIAL_KEY, JSON.stringify(compactSD)); } catch {}
         const startupSnap = {
-          speedDial: speedDialTracks.slice(0, 27).map(compactTrackForSnapshot),
+          speedDial: compactSD,
           recentlyPlayed: state.recentlyPlayed.slice(0, 30).map(compactTrackForSnapshot),
           favorites: state.favorites.slice(0, 60).map(compactTrackForSnapshot),
           offlineTracks: state.offlineTracks.slice(0, 120).map(compactTrackForSnapshot),
@@ -4969,7 +5032,7 @@ function AppInner() {
         />
 
         {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (WhatsApp Style) */}
-        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent' }}>
+        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent', zIndex: 30, elevation: 10 }}>
           <View
             style={[
               styles.tabBarOuter,
@@ -6167,6 +6230,28 @@ function AppInner() {
           </View>
         </View>
       </Modal>
+
+      {/* Seamless Cold-Launch Dark Splash Overlay (exact match to LaunchScreen.storyboard #08080D) */}
+      {!bootSplashReady && (
+        <View
+          style={[
+            StyleSheet.absoluteFillObject,
+            {
+              backgroundColor: '#08080D',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 999,
+              elevation: 999,
+            },
+          ]}>
+          <Text style={{ color: '#FFFFFF', fontSize: 28, fontWeight: '900', letterSpacing: -0.6 }}>
+            iD Music
+          </Text>
+          <Text style={{ color: 'rgba(255,255,255,0.48)', fontSize: 12, fontWeight: '700', marginTop: 6, letterSpacing: 1.2 }}>
+            BETA · v3.0
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -6274,7 +6359,8 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 18,
-    elevation: 10,
+    elevation: 12,
+    zIndex: 35,
   },
   miniClip: {
     borderRadius: 28,
