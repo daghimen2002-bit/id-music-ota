@@ -759,38 +759,69 @@ export const NowPlayingModal: React.FC<Props> = ({
                   {syncedLines.length > 0 && !editingLyrics && (
                     <View style={styles.syncCtrlRow}>
                       <TouchableOpacity
-                        onPress={() =>
+                        onPress={() => {
+                          hapticTap('selection');
                           setLyricOffsetSec((v) => {
-                            const next = Math.max(-10, Number((v - 0.5).toFixed(1)));
+                            const next = Math.max(-10, Number((v - 0.5).toFixed(3)));
                             saveLyricOffset(track, next).catch(() => {});
                             return next;
-                          })
-                        }
-                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                          });
+                        }}
+                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
                         style={styles.syncStepBtn}>
-                        <Text style={styles.syncStepTxt}>−</Text>
+                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>-.5s</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => {
+                          hapticTap('selection');
+                          setLyricOffsetSec((v) => {
+                            const next = Math.max(-10, Number((v - 0.05).toFixed(3)));
+                            saveLyricOffset(track, next).catch(() => {});
+                            return next;
+                          });
+                        }}
+                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
+                        style={styles.syncStepBtn}>
+                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>-50</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => {
+                          hapticTap('selection');
                           setLyricOffsetSec(0);
                           saveLyricOffset(track, 0).catch(() => {});
                         }}
-                        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}>
                         <Text style={styles.syncValTxt}>
-                          {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
+                          {Math.round(lyricOffsetSec * 1000) > 0
+                            ? `+${Math.round(lyricOffsetSec * 1000)}ms`
+                            : `${Math.round(lyricOffsetSec * 1000)}ms`}
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() =>
+                        onPress={() => {
+                          hapticTap('selection');
                           setLyricOffsetSec((v) => {
-                            const next = Math.min(10, Number((v + 0.5).toFixed(1)));
+                            const next = Math.min(10, Number((v + 0.05).toFixed(3)));
                             saveLyricOffset(track, next).catch(() => {});
                             return next;
-                          })
-                        }
-                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                          });
+                        }}
+                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
                         style={styles.syncStepBtn}>
-                        <Text style={styles.syncStepTxt}>+</Text>
+                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>+50</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => {
+                          hapticTap('selection');
+                          setLyricOffsetSec((v) => {
+                            const next = Math.min(10, Number((v + 0.5).toFixed(3)));
+                            saveLyricOffset(track, next).catch(() => {});
+                            return next;
+                          });
+                        }}
+                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
+                        style={styles.syncStepBtn}>
+                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>+.5s</Text>
                       </TouchableOpacity>
                     </View>
                   )}

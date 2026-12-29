@@ -8,6 +8,7 @@ export interface YouTubeAuthState {
   cookieCount: number;
   cookieHeader: string;
   cookies: Record<string, string>;
+  hasSAPISID: boolean;
 }
 
 export interface YouTubePersonalResult {
@@ -16,12 +17,11 @@ export interface YouTubePersonalResult {
   signedIn: boolean;
   status: 'ok' | 'expired' | 'signed_out' | 'error';
   httpStatus?: number;
+  reason: string;
+  historyCount: number;
+  homeCount: number;
 }
 
-/**
- * Pure-JS SHA-1 for computing Google's SAPISIDHASH authorization header
- * (zero native or third-party crypto dependencies required).
- */
 function sha1Hex(input: string): string {
   const utf8 = unescape(encodeURIComponent(input));
   const msgLen = utf8.length;
@@ -123,6 +123,16 @@ function parseCookieHeaderMap(cookieHeader: string): Record<string, string> {
   return map;
 }
 
+/**
+ * Deduplicates cookies merged by IDYouTubeAuthModule.m from both youtube.com and google.com domains.
+ */
+function buildCleanCookieHeader(cookies: Record<string, string>): string {
+  return Object.entries(cookies)
+    .filter(([k, v]) => Boolean(k && v))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
 export function buildSAPISIDHash(
   cookies: Record<string, string>,
   cookieHeader = '',
@@ -148,17 +158,15 @@ export async function getYouTubeMusicAuthState(): Promise<YouTubeAuthState | nul
       res && res.cookies && typeof res.cookies === 'object' && !Array.isArray(res.cookies)
         ? res.cookies
         : {};
-    const cookieHeader = typeof res?.cookieHeader === 'string' ? res.cookieHeader : '';
-    const cookies = cookieHeader ? { ...parseCookieHeaderMap(cookieHeader), ...rawCookies } : rawCookies;
-    const cookieCount = typeof res?.cookieCount === 'number' ? res.cookieCount : Object.keys(cookies).length;
-    const signedIn = Boolean(
-      res?.signedIn ||
-        cookies['SAPISID'] ||
-        cookies['__Secure-3PAPISID'] ||
-        cookies['__Secure-1PAPISID'] ||
-        cookies['SID'],
+    const rawHeader = typeof res?.cookieHeader === 'string' ? res.cookieHeader : '';
+    const cookies = rawHeader ? { ...parseCookieHeaderMap(rawHeader), ...rawCookies } : rawCookies;
+    const cookieHeader = buildCleanCookieHeader(cookies) || rawHeader;
+    const cookieCount = Object.keys(cookies).length || (typeof res?.cookieCount === 'number' ? res.cookieCount : 0);
+    const hasSAPISID = Boolean(
+      cookies['SAPISID'] || cookies['__Secure-3PAPISID'] || cookies['__Secure-1PAPISID'],
     );
-    return { signedIn, cookieCount, cookieHeader, cookies };
+    const signedIn = Boolean(res?.signedIn || hasSAPISID || cookies['SID']);
+    return { signedIn, cookieCount, cookieHeader, cookies, hasSAPISID };
   } catch {
     return null;
   }
@@ -307,7 +315,7 @@ async function fetchInnerTubeBrowse(
   authHeader: string,
   cookieHeader: string,
   limit = 27,
-): Promise<{ tracks: Track[]; httpStatus: number; ok: boolean }> {
+): Promise<{ tracks: Track[]; httpStatus: number; ok: boolean; errMsg?: string }> {
   try {
     const res = await fetch('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false', {
       method: 'POST',
@@ -336,32 +344,59 @@ async function fetchInnerTubeBrowse(
         browseId,
       }),
     });
-    if (!res.ok) return { tracks: [], httpStatus: res.status, ok: false };
+    if (!res.ok) {
+      return { tracks: [], httpStatus: res.status, ok: false, errMsg: `HTTP ${res.status}` };
+    }
     const data = await res.json();
     const out: Track[] = [];
     const seen = new Set<string>();
     walkCollectTracks(data, out, seen, limit);
-    return { tracks: out, httpStatus: res.status, ok: true };
-  } catch {
-    return { tracks: [], httpStatus: 0, ok: false };
+    return {
+      tracks: out,
+      httpStatus: res.status,
+      ok: true,
+      errMsg: out.length === 0 ? 'parsed 0 tracks from 200 OK' : undefined,
+    };
+  } catch (e: any) {
+    return { tracks: [], httpStatus: 0, ok: false, errMsg: String(e?.message || 'network error').slice(0, 60) };
   }
 }
 
 export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTubePersonalResult> {
   const auth = await getYouTubeMusicAuthState();
   if (!auth || !auth.signedIn || !auth.cookieHeader) {
-    return { history: [], home: [], signedIn: false, status: 'signed_out' };
+    return {
+      history: [],
+      home: [],
+      signedIn: false,
+      status: 'signed_out',
+      reason: 'not signed in',
+      historyCount: 0,
+      homeCount: 0,
+    };
   }
   const authHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://music.youtube.com');
   if (!authHeader) {
-    return { history: [], home: [], signedIn: true, status: 'expired' };
+    return {
+      history: [],
+      home: [],
+      signedIn: true,
+      status: 'expired',
+      reason: 'missing SAPISID cookie',
+      historyCount: 0,
+      homeCount: 0,
+    };
   }
   const [histRes, homeRes] = await Promise.all([
     fetchInnerTubeBrowse('FEmusic_history', authHeader, auth.cookieHeader, limit),
     fetchInnerTubeBrowse('FEmusic_home', authHeader, auth.cookieHeader, limit),
   ]);
 
-  const anyAuthFail = histRes.httpStatus === 401 || histRes.httpStatus === 403 || homeRes.httpStatus === 401 || homeRes.httpStatus === 403;
+  const anyAuthFail =
+    histRes.httpStatus === 401 ||
+    histRes.httpStatus === 403 ||
+    homeRes.httpStatus === 401 ||
+    homeRes.httpStatus === 403;
   const totalTracks = histRes.tracks.length + homeRes.tracks.length;
 
   if (totalTracks > 0) {
@@ -372,22 +407,21 @@ export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTu
       signedIn: true,
       status: 'ok',
       httpStatus: histRes.httpStatus || homeRes.httpStatus,
+      reason: `${histRes.tracks.length} history, ${homeRes.tracks.length} home`,
+      historyCount: histRes.tracks.length,
+      homeCount: homeRes.tracks.length,
     };
   }
-  if (anyAuthFail || (histRes.ok && homeRes.ok)) {
-    return {
-      history: [],
-      home: [],
-      signedIn: true,
-      status: 'expired',
-      httpStatus: histRes.httpStatus || homeRes.httpStatus,
-    };
-  }
+
+  const reason = histRes.errMsg || homeRes.errMsg || `HTTP ${histRes.httpStatus || homeRes.httpStatus || '?'}`;
   return {
     history: [],
     home: [],
     signedIn: true,
-    status: 'error',
+    status: anyAuthFail ? 'expired' : histRes.ok && homeRes.ok ? 'expired' : 'error',
     httpStatus: histRes.httpStatus || homeRes.httpStatus,
+    reason,
+    historyCount: 0,
+    homeCount: 0,
   };
 }

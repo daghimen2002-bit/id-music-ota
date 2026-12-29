@@ -240,10 +240,10 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     merged.push(t);
   };
 
-  // Priority: Pinned -> Most-Played (in-app local + YouTube) -> Signed-in YouTube Music History -> Backfill
+  // Priority: Pinned -> Signed-in YouTube Music History/Home -> Most-Played (in-app) -> Backfill
   for (const t of pinned) pushUnique(knownById.get(t.id) || t);
-  for (const t of topStatTracks) pushUnique(t);
   for (const t of ytmHistory) pushUnique(t);
+  for (const t of topStatTracks) pushUnique(t);
   for (const t of recentlyPlayed) pushUnique(t);
   for (const t of favorites) pushUnique(t);
   for (const t of offlineTracks) pushUnique(t);
