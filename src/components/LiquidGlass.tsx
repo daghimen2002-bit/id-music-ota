@@ -17,8 +17,7 @@ interface LiquidGlassLayerProps {
 
 /**
  * Pure non-interactive (pointerEvents="none") Apple-style Liquid Glass layer.
- * Calibrated for BOTH Light Mode (crisp cool frosted contrast + beveled rim)
- * and Dark Mode (deep translucent glass + crisp specular top highlight).
+ * More translucent so artwork & gradients refract clearly through cards, pills, and sheets.
  */
 export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
   ({
@@ -61,45 +60,49 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
     const blurAlpha =
       variant === 'backdrop'
         ? isDark
-          ? 0.58
-          : 0.52
+          ? 0.48
+          : 0.42
         : variant === 'pill'
           ? isDark
-            ? 0.90
-            : 0.88
-          : isDark
-            ? 0.86
-            : 0.84;
+            ? 0.62
+            : 0.58
+          : variant === 'card'
+            ? isDark
+              ? 0.64
+              : 0.60
+            : isDark
+              ? 0.72
+              : 0.68;
 
     const resolvedTint =
       tintColor ||
       (variant === 'backdrop'
         ? isDark
-          ? 'rgba(0,0,0,0.44)'
-          : 'rgba(15,23,42,0.22)'
+          ? 'rgba(0,0,0,0.34)'
+          : 'rgba(15,23,42,0.16)'
         : variant === 'card'
           ? isDark
-            ? 'rgba(28,30,38,0.44)'
-            : 'rgba(255,255,255,0.48)'
+            ? 'rgba(28,30,38,0.32)'
+            : 'rgba(255,255,255,0.30)'
           : variant === 'pill'
             ? isDark
-              ? 'rgba(30,32,40,0.54)'
-              : 'rgba(255,255,255,0.56)'
+              ? 'rgba(30,32,40,0.34)'
+              : 'rgba(255,255,255,0.28)'
             : isDark
-              ? 'rgba(22,24,30,0.68)'
-              : 'rgba(248,250,253,0.68)');
+              ? 'rgba(22,24,30,0.48)'
+              : 'rgba(248,250,253,0.46)');
 
     const outerBorder =
       borderColor ||
-      (isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.12)');
-    const topHighlight = isDark ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.95)';
+      (isDark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.11)');
+    const topHighlight = isDark ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.88)';
 
     const sheenColors =
       variant === 'backdrop'
         ? null
         : isDark
-          ? ['rgba(255,255,255,0.20)', 'rgba(255,255,255,0.03)', 'rgba(0,0,0,0.12)']
-          : ['rgba(255,255,255,0.82)', 'rgba(255,255,255,0.16)', 'rgba(15,23,42,0.05)'];
+          ? ['rgba(255,255,255,0.18)', 'rgba(255,255,255,0.02)', 'rgba(0,0,0,0.08)']
+          : ['rgba(255,255,255,0.56)', 'rgba(255,255,255,0.10)', 'rgba(15,23,42,0.04)'];
 
     return (
       <View
