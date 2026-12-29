@@ -614,7 +614,7 @@ RCT_EXPORT_METHOD(startAudioRecording:(NSDictionary *)options
       self.recordingStartTime = [[NSDate date] timeIntervalSince1970];
       resolve(@{ @"ok": @YES, @"path": outURL.path, @"uri": outURL.absoluteString });
     });
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(stopAudioRecording:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
