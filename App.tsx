@@ -74,6 +74,7 @@ import {
   runNativeDiagnosticsAndConfirmHealth,
 } from './src/services/nativeV3';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
+import { markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
 import {
   enableArtworkCachingAfterBoot,
   exportArtworkCacheSnapshot,
@@ -1285,104 +1286,66 @@ function AppInner() {
     return p.replace(/^\/private(?=\/)/, '').replace(/\/+$/, '').toLowerCase();
   };
 
-  const runAutoEnrichQueue = useCallback(async () => {
+  const applyAuditPatch = useCallback(
+    (trackId: string, metaPatch: { title?: string; artist?: string; artworkURL?: string; duration?: number }) => {
+      const patch = (t: Track): Track => (t.id === trackId ? { ...t, ...metaPatch } : t);
+      persist((prev) => ({
+        ...prev,
+        offlineTracks: prev.offlineTracks.map(patch),
+        favorites: prev.favorites.map(patch),
+        recentlyPlayed: prev.recentlyPlayed.map(patch),
+      }));
+      setCurrentTrack((prev) => (prev ? patch(prev) : prev));
+      setQueue((prev) => prev.map(patch));
+    },
+    [persist],
+  );
+
+  const runAutoEnrichQueue = useCallback(async (isSilent = false, force = false) => {
     if (enrichAutoBusyRef.current) return;
     enrichAutoBusyRef.current = true;
     try {
-      while (enrichAutoQueueRef.current.length > 0) {
-        const track = enrichAutoQueueRef.current.shift();
-        if (!track) continue;
-        const looksUnnamed =
-          isTaglessUUIDTrack(track) ||
-          /^(web|local|audio|import|imported|track|voice|recording)[-_ ]?\d+/i.test(track.title || '') ||
-          /^[0-9a-f-]{12,}$/i.test((track.title || '').trim());
-
-        let activeTrack = track;
-        if (looksUnnamed) {
-          const ar = stateRef.current.language === 'ar';
-          showToast(ar ? `جاري التعرّف تلقائياً...` : `Identifying...`);
-          try {
-            const { listenAndGetLyrics } = require('./src/services/lyrics');
-            const resp = await listenAndGetLyrics(track, 0);
-            if (resp?.identified?.title) {
-              const idTitle = String(resp.identified.title).trim();
-              const idArtist = String(resp.identified.artist || '').trim();
-              const coverUrl = typeof resp.identified.coverUrl === 'string' ? resp.identified.coverUrl : '';
-
-              const applyAutoSave = async () => {
-                let localCoverPath = '';
-                let finalArtwork = track.artworkURL || coverUrl || undefined;
-                if (coverUrl && /^https?:\/\//i.test(coverUrl) && NativeAudioTools?.cacheArtworkToDisk) {
-                  try {
-                    const cached = await NativeAudioTools.cacheArtworkToDisk(coverUrl, track.id);
-                    if (cached?.path) {
-                      localCoverPath = String(cached.path);
-                      finalArtwork = localCoverPath.startsWith('file://') ? localCoverPath : `file://${localCoverPath}`;
-                    }
-                  } catch {}
-                }
-                const rawPath = (track.localPath || '').replace(/^file:\/\//i, '');
-                if (rawPath && NativeAudioTools?.writeAudioMetadata) {
-                  try {
-                    await NativeAudioTools.writeAudioMetadata(rawPath, {
-                      title: idTitle,
-                      artist: idArtist,
-                      album: track.album || '',
-                      artworkPath: localCoverPath ? localCoverPath.replace(/^file:\/\//i, '') : undefined,
-                    });
-                  } catch {}
-                }
-                const patch = (t: Track): Track =>
-                  t.id === track.id ? { ...t, title: idTitle, artist: idArtist || t.artist, artworkURL: finalArtwork } : t;
-                persist((prev) => ({
-                  ...prev,
-                  offlineTracks: prev.offlineTracks.map(patch),
-                  favorites: prev.favorites.map(patch),
-                  recentlyPlayed: prev.recentlyPlayed.map(patch),
-                }));
-                setCurrentTrack((prev) => (prev ? patch(prev) : prev));
-                setQueue((prev) => prev.map(patch));
-                showToast(
-                  ar
-                    ? `تم التحديث: ${idTitle}${idArtist ? ` - ${idArtist}` : ''}`
-                    : `Updated: ${idTitle}${idArtist ? ` - ${idArtist}` : ''}`,
-                );
-                try {
-                  const { fetchSyncedLyrics } = require('./src/services/lyrics');
-                  await fetchSyncedLyrics({ ...track, title: idTitle, artist: idArtist || track.artist, artworkURL: finalArtwork });
-                } catch {}
-              };
-
-              if (resp.lowConfidence) {
-                Alert.alert(
-                  ar ? 'مطابقة بثقة منخفضة' : 'Low Confidence Match',
-                  ar
-                    ? `هل هذه الأغنية "${idTitle}"${idArtist ? ` - ${idArtist}` : ''}؟ اضغط حفظ فقط إذا كانت صحيحة.`
-                    : `Low confidence match: "${idTitle}"${idArtist ? ` by ${idArtist}` : ''} — Save?`,
-                  [
-                    { text: ar ? 'تجاهل' : 'Skip', style: 'cancel' },
-                    { text: ar ? 'حفظ' : 'Save', onPress: () => { applyAutoSave().catch(() => {}); } },
-                  ],
-                );
-                continue;
-              }
-
-              await applyAutoSave();
-              continue;
-            }
-          } catch {}
-        }
-
-        // Background fetch & cache synced lyrics automatically (zero manual taps)
-        try {
-          const { fetchSyncedLyrics } = require('./src/services/lyrics');
-          await fetchSyncedLyrics(activeTrack);
-        } catch {}
+      const batch = enrichAutoQueueRef.current.splice(0, enrichAutoQueueRef.current.length);
+      if (batch.length === 0) return;
+      const ar = stateRef.current.language === 'ar';
+      if (!isSilent && batch.length > 0) {
+        showToast(ar ? `جاري التعرّف على ${batch.length} مقاطع...` : `Identifying ${batch.length} track(s)...`);
+      }
+      const updated = await runLibraryAuditPool({
+        tracks: batch,
+        concurrency: 3,
+        force,
+        onMetaConfirmed: applyAuditPatch,
+        onLowConfidence: (track, identified) => {
+          if (isSilent) return;
+          Alert.alert(
+            ar ? 'مطابقة بثقة منخفضة' : 'Low Confidence Match',
+            ar
+              ? `هل هذه الأغنية "${identified.title}"${identified.artist ? ` - ${identified.artist}` : ''}؟ اضغط حفظ فقط إذا كانت صحيحة.`
+              : `Low confidence match: "${identified.title}"${identified.artist ? ` by ${identified.artist}` : ''} — Save?`,
+            [
+              { text: ar ? 'تجاهل' : 'Skip', style: 'cancel' },
+              {
+                text: ar ? 'حفظ' : 'Save',
+                onPress: () => {
+                  applyAuditPatch(track.id, {
+                    title: identified.title,
+                    artist: identified.artist || track.artist,
+                    artworkURL: identified.coverUrl || track.artworkURL,
+                  });
+                },
+              },
+            ],
+          );
+        },
+      });
+      if (!isSilent && updated > 0) {
+        showToast(ar ? `تم تحديث ${updated}/${batch.length} مقاطع ✓` : `Updated ${updated}/${batch.length} track(s) ✓`);
       }
     } finally {
       enrichAutoBusyRef.current = false;
     }
-  }, [persist]);
+  }, [applyAuditPatch, showToast]);
 
   const enqueueAutoEnrich = useCallback((tracks: Track[]) => {
     if (!Array.isArray(tracks) || tracks.length === 0) return;
@@ -1393,8 +1356,40 @@ function AppInner() {
         enrichAutoQueueRef.current.push(t);
       }
     }
-    setTimeout(() => { runAutoEnrichQueue().catch(() => {}); }, 800);
+    setTimeout(() => { runAutoEnrichQueue(false, true).catch(() => {}); }, 250);
   }, [runAutoEnrichQueue]);
+
+  const auditOfflineLibrarySilently = useCallback(async (forceCooldownReset = false) => {
+    if (enrichAutoBusyRef.current) return;
+    const tracks = stateRef.current.offlineTracks || [];
+    if (tracks.length === 0) return;
+    if (forceCooldownReset) {
+      await resetAuditCooldowns().catch(() => {});
+    }
+    const seen = new Set(enrichAutoQueueRef.current.map((t) => t.id));
+    for (const t of tracks) {
+      if (t?.id && !seen.has(t.id)) {
+        seen.add(t.id);
+        enrichAutoQueueRef.current.push(t);
+      }
+    }
+    runAutoEnrichQueue(true, false).catch(() => {});
+  }, [runAutoEnrichQueue]);
+
+  useEffect(() => {
+    const bootTimer = setTimeout(() => {
+      auditOfflineLibrarySilently(false).catch(() => {});
+    }, 2500);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        auditOfflineLibrarySilently(false).catch(() => {});
+      }
+    });
+    return () => {
+      clearTimeout(bootTimer);
+      sub.remove();
+    };
+  }, [auditOfflineLibrarySilently]);
 
   const consumeIncomingItems = useCallback(
     async (explicitItems?: any[], fromLinkingFallback = false) => {
@@ -2164,10 +2159,16 @@ function AppInner() {
   }, []);
 
   // v3: NetInfo offline detection, Native Sleep Timer events, Wi-Fi Transfer auto-import, YouTube Auth status
+  const prevOfflineRef = useRef<boolean | null>(null);
   useEffect(() => {
     const unsubNet = NetInfo.addEventListener((netState) => {
       const offline = netState.isConnected === false || netState.isInternetReachable === false;
+      const wasOffline = prevOfflineRef.current === true;
+      prevOfflineRef.current = offline;
       setIsOffline(offline);
+      if (wasOffline && !offline) {
+        auditOfflineLibrarySilently(true).catch(() => {});
+      }
     });
 
     const engineSubs: any[] = [];
@@ -3145,6 +3146,7 @@ function AppInner() {
   }, []);
 
   const handleSaveEditedTrack = useCallback((trackId: string, patch: { title: string; artist: string; artworkURL?: string }) => {
+    markTrackManuallyEdited(trackId).catch(() => {});
     const applyPatch = (x: Track) => (x.id === trackId ? { ...x, ...patch } : x);
     persist((prev) => ({
       ...prev,
@@ -3919,7 +3921,7 @@ function AppInner() {
                 colors={[theme.accent]}
               />
             }
-            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 170 : 105 }}>
+            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 146 : 86 }}>
             <SpeedDialGrid
               tracks={speedDialTracks}
               pinnedIds={pinnedIdSet}
@@ -4044,7 +4046,7 @@ function AppInner() {
                 colors={[theme.accent]}
               />
             }
-            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 170 : 105 }}>
+            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 146 : 86 }}>
             <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left', marginBottom: 8 }]}>{s.genres}</Text>
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', paddingHorizontal: isTablet ? 24 : 16, gap: 8, marginBottom: 14 }}>
               {GENRES.map((g) => {
@@ -4129,7 +4131,7 @@ function AppInner() {
           <ScrollView
             ref={libraryScrollRef}
             contentContainerStyle={{
-              paddingBottom: currentTrack || activeYTTrack ? 170 : 105,
+              paddingBottom: currentTrack || activeYTTrack ? 146 : 86,
               width: '100%',
               maxWidth: contentMaxW,
               alignSelf: 'center',
@@ -4639,7 +4641,7 @@ function AppInner() {
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
                 contentContainerStyle={{
-                  paddingBottom: currentTrack || activeYTTrack ? 170 : 105,
+                  paddingBottom: currentTrack || activeYTTrack ? 146 : 86,
                   width: '100%',
                   maxWidth: contentMaxW,
                   alignSelf: 'center',
@@ -4958,57 +4960,87 @@ function AppInner() {
           isRTL={isRTL}
           isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
           customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
+          upNextTracks={(() => {
+            const seen = new Set<string>();
+            const list: Track[] = [];
+            for (const cand of [...(speedDialTracks || []), ...(state.recentlyPlayed || []), ...(state.favorites || [])]) {
+              if (!cand?.youtubeVideoId || seen.has(cand.youtubeVideoId)) continue;
+              seen.add(cand.youtubeVideoId);
+              list.push(cand);
+            }
+            return list;
+          })()}
+          onSelectUpNext={(t) => {
+            if (!t) return;
+            setActiveYTTrack(t);
+            setYtExpanded(true);
+            persist((prev) => ({
+              ...prev,
+              recentlyPlayed: [t, ...prev.recentlyPlayed.filter((x) => x.id !== t.id)].slice(0, 40),
+            }));
+          }}
+          onMorePress={(t) => {
+            setContextMenuTrack(t);
+          }}
           onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
           onExpand={() => setYtExpanded(true)}
           onCollapse={() => setYtExpanded(false)}
           onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
         />
 
-        {/* Instagram-Style Floating Acrylic Bottom Tab Bar (Icons Only) */}
-        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent' }}>
-          <View
-            style={[
-              styles.tabBar,
-              isTablet && { maxWidth: 460, width: '100%', alignSelf: 'center' },
-              {
-                backgroundColor: colors.tabBar,
-                borderColor: colors.tabBarBorder,
-                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
-                flexDirection: isRTL ? 'row-reverse' : 'row',
-                overflow: 'hidden',
-              },
-            ]}>
-            {IDBlurView ? (
-              <IDBlurView
-                blurStyle={isDark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
-                style={[StyleSheet.absoluteFillObject, { borderRadius: 32 }]}
-              />
-            ) : null}
-            <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 32 }]} />
-            {(['home', 'browse', 'library', 'search'] as const).map((id) => {
-              const active = tab === id;
-              const iconColor = active ? colors.tabIconActive : colors.tabIconInactive;
-              const label =
-                id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
-              return (
-                <TouchableOpacity
-                  key={id}
-                  onPress={() => handleTabPress(id)}
-                  activeOpacity={0.75}
-                  accessibilityLabel={label}
-                  style={[
-                    styles.tabItem,
-                    active && { backgroundColor: colors.tabActivePill },
-                  ]}>
-                  {id === 'home' && <TabHomeIcon size={25} color={iconColor} active={active} bgColor={colors.bg} />}
-                  {id === 'browse' && <TabExploreIcon size={24} color={iconColor} active={active} />}
-                  {id === 'library' && <TabLibraryIcon size={25} color={iconColor} active={active} bgColor={colors.bg} />}
-                  {id === 'search' && <TabSearchIcon size={25} color={iconColor} active={active} />}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </SafeAreaView>
+        {/* Lowered Compact Bottom Tab Bar with Solid/Frosted Skirt (Zero Content Peeking Beneath) */}
+        <View style={{ width: '100%', backgroundColor: isDark ? 'rgba(10,11,16,0.94)' : 'rgba(245,246,250,0.96)', borderTopWidth: 0.6, borderTopColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)', paddingTop: 4 }}>
+          {IDBlurView ? (
+            <IDBlurView
+              blurStyle={isDark ? 'systemChromeMaterialDark' : 'systemChromeMaterialLight'}
+              style={StyleSheet.absoluteFillObject}
+            />
+          ) : null}
+          <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent' }}>
+            <View
+              style={[
+                styles.tabBar,
+                isTablet && { maxWidth: 460, width: '100%', alignSelf: 'center' },
+                {
+                  backgroundColor: colors.tabBar,
+                  borderColor: colors.tabBarBorder,
+                  borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
+                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  overflow: 'hidden',
+                },
+              ]}>
+              {IDBlurView ? (
+                <IDBlurView
+                  blurStyle={isDark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
+                  style={[StyleSheet.absoluteFillObject, { borderRadius: 28 }]}
+                />
+              ) : null}
+              <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 28 }]} />
+              {(['home', 'browse', 'library', 'search'] as const).map((id) => {
+                const active = tab === id;
+                const iconColor = active ? colors.tabIconActive : colors.tabIconInactive;
+                const label =
+                  id === 'home' ? s.tabHome : id === 'browse' ? s.tabBrowse : id === 'library' ? s.tabLibrary : s.tabSearch;
+                return (
+                  <TouchableOpacity
+                    key={id}
+                    onPress={() => handleTabPress(id)}
+                    activeOpacity={0.75}
+                    accessibilityLabel={label}
+                    style={[
+                      styles.tabItem,
+                      active && { backgroundColor: colors.tabActivePill },
+                    ]}>
+                    {id === 'home' && <TabHomeIcon size={23} color={iconColor} active={active} bgColor={colors.bg} />}
+                    {id === 'browse' && <TabExploreIcon size={22} color={iconColor} active={active} />}
+                    {id === 'library' && <TabLibraryIcon size={23} color={iconColor} active={active} bgColor={colors.bg} />}
+                    {id === 'search' && <TabSearchIcon size={23} color={iconColor} active={active} />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </SafeAreaView>
+        </View>
       </View>
 
       {/* Full Now Playing Modal */}

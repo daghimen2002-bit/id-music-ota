@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  PanResponder,
   Platform,
   requireNativeComponent,
   ScrollView,
@@ -16,9 +17,10 @@ import {
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { GlowingLyricLine } from './GlowingLyricLine';
-import { PauseIcon, PlayIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
+import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
 import { NativeStorage } from '../services/native';
+import { NativeAudioTools } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
 
 interface IDYTProps extends ViewProps {
@@ -37,6 +39,9 @@ interface Props {
   isRTL: boolean;
   isFavorite: boolean;
   customLyrics?: string;
+  upNextTracks?: Track[];
+  onSelectUpNext?: (t: Track) => void;
+  onMorePress?: (t: Track) => void;
   onToggleFavorite: () => void;
   onExpand: () => void;
   onCollapse: () => void;
@@ -52,6 +57,9 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   isRTL,
   isFavorite,
   customLyrics,
+  upNextTracks = [],
+  onSelectUpNext,
+  onMorePress,
   onToggleFavorite,
   onExpand,
   onCollapse,
@@ -65,14 +73,14 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     Platform.OS !== 'ios'
       ? 14
       : isIPad
-      ? 34
+      ? 32
       : !isPortrait
-      ? 16
+      ? 14
       : winH >= 852
-      ? 62
+      ? 56
       : winH >= 812
-      ? 52
-      : 28;
+      ? 46
+      : 24;
 
   const [currentTime, setCurrentTime] = useState(0);
   const [smoothTime, setSmoothTime] = useState(0);
@@ -81,9 +89,11 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [isYTAdvancing, setIsYTAdvancing] = useState(false);
   const [ytError, setYtError] = useState<number | null>(null);
   const [command, setCommand] = useState('');
+  const [bgTint, setBgTint] = useState('#11131A');
+  const [bottomTab, setBottomTab] = useState<'lyrics' | 'upnext'>('lyrics');
+  const [showOffsetBar, setShowOffsetBar] = useState(false);
   const posterOpacity = useRef(new Animated.Value(1)).current;
 
-  // Synced LRCLIB / Kugou lyrics underneath the official YouTube IFrame Player!
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
@@ -99,6 +109,8 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const anchorRef = useRef({ base: 0, at: Date.now() });
   const userScrolling = useRef(false);
   const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const barWidthRef = useRef(Math.max(200, winW - 36));
+  const [scrubFrac, setScrubFrac] = useState<number | null>(null);
 
   const handleUserScrollStart = () => {
     userScrolling.current = true;
@@ -132,6 +144,23 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     }).start();
   };
 
+  const loadLyricsForTrack = (target: Track, customTxt?: string) => {
+    setLoadingLyrics(true);
+    setSyncedLines([]);
+    setPlainLyrics('');
+    fetchSyncedLyrics(target, customTxt || '')
+      .then((res) => {
+        setSyncedLines(res.synced);
+        setPlainLyrics(res.plain);
+        if (typeof res.offsetSec === 'number' && res.offsetSec !== 0) {
+          setLyricOffsetSec(res.offsetSec);
+        }
+      })
+      .finally(() => {
+        setLoadingLyrics(false);
+      });
+  };
+
   useEffect(() => {
     if (!track?.youtubeVideoId) return;
     if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
@@ -144,8 +173,23 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     setIsYTAdvancing(false);
     setYtError(null);
     setLyricOffsetSec(0);
+    setShowOffsetBar(false);
+    setBottomTab('lyrics');
     lineLayouts.current = {};
     lastScrolledIdx.current = -1;
+
+    // Extract subtle dark background tint from thumbnail
+    setBgTint('#11131A');
+    if (track.artworkURL && NativeAudioTools?.extractDominantColors) {
+      NativeAudioTools.extractDominantColors(track.artworkURL)
+        .then((res: any) => {
+          const hex = res?.primary || res?.colors?.[0];
+          if (typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex)) {
+            setBgTint(hex);
+          }
+        })
+        .catch(() => {});
+    }
 
     let alive = true;
     setLoadingLyrics(true);
@@ -173,7 +217,6 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     };
   }, [track?.id, track?.youtubeVideoId, customLyrics]);
 
-  // Smooth 50ms (20 Hz) interpolation ONLY when YouTube is actively playing (never while buffering/paused/stalled!).
   useEffect(() => {
     if (!expanded || !isYTAdvancing || syncedLines.length === 0) return;
     const iv = setInterval(() => {
@@ -190,15 +233,71 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   );
 
   useEffect(() => {
-    if (!expanded || userScrolling.current || activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
+    if (!expanded || bottomTab !== 'lyrics' || userScrolling.current || activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
     const layout = lineLayouts.current[activeIdx];
     if (!layout || !scrollRef.current) return;
     lastScrolledIdx.current = activeIdx;
     const targetY = Math.max(0, layout.y - scrollViewH.current * 0.35 + layout.h * 0.5);
     scrollRef.current.scrollTo({ y: targetY, animated: true });
-  }, [activeIdx, expanded]);
+  }, [activeIdx, expanded, bottomTab]);
+
+  const seekTo = (targetSecRaw: number) => {
+    if (!track) return;
+    const maxDur = duration || track.duration || 0;
+    const targetSec = maxDur > 0 ? Math.max(0, Math.min(maxDur, targetSecRaw)) : Math.max(0, targetSecRaw);
+    if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+    const wasPlaying = isYTPlaying;
+    lastScrolledIdx.current = -1;
+    seekGuardRef.current = { target: targetSec, until: Date.now() + 900 };
+    anchorRef.current = { base: targetSec, at: Date.now() };
+    setCurrentTime(targetSec);
+    setSmoothTime(targetSec);
+    sendCmd(`seek:${targetSec.toFixed(1)}`);
+    if (wasPlaying) {
+      seekResumeTimerRef.current = setTimeout(() => {
+        sendCmd('play');
+      }, 300);
+    }
+  };
+
+  const totalDur = Math.max(1, duration || track?.duration || 0);
+  const scrubberResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: (e) => {
+          const x = Math.max(0, Math.min(barWidthRef.current, e.nativeEvent.locationX));
+          setScrubFrac(x / barWidthRef.current);
+        },
+        onPanResponderMove: (e) => {
+          const x = Math.max(0, Math.min(barWidthRef.current, e.nativeEvent.locationX));
+          setScrubFrac(x / barWidthRef.current);
+        },
+        onPanResponderRelease: (e) => {
+          const x = Math.max(0, Math.min(barWidthRef.current, e.nativeEvent.locationX));
+          const frac = x / barWidthRef.current;
+          setScrubFrac(null);
+          seekTo(frac * totalDur);
+        },
+        onPanResponderTerminate: () => setScrubFrac(null),
+      }),
+    [totalDur, isYTPlaying, duration, track?.id],
+  );
 
   if (!track?.youtubeVideoId) return null;
+
+  const filteredUpNext = upNextTracks.filter(
+    (t) => t.id !== track.id && t.youtubeVideoId !== track.youtubeVideoId,
+  );
+  const currentUpIdx = upNextTracks.findIndex(
+    (t) => t.id === track.id || (track.youtubeVideoId && t.youtubeVideoId === track.youtubeVideoId),
+  );
+  const prevTrack = currentUpIdx > 0 ? upNextTracks[currentUpIdx - 1] : null;
+  const nextTrack =
+    currentUpIdx >= 0 && currentUpIdx < upNextTracks.length - 1
+      ? upNextTracks[currentUpIdx + 1]
+      : filteredUpNext[0] || null;
 
   const handleCloseStop = () => {
     if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
@@ -219,24 +318,10 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     }
   };
 
-  const seekBy = (deltaSeconds: number) => {
-    const maxDur = duration || track.duration || 0;
-    const rawTarget = Math.max(0, currentTime + deltaSeconds);
-    const targetSec = maxDur > 0 ? Math.min(maxDur, rawTarget) : rawTarget;
-    if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
-    const wasPlaying = isYTPlaying;
-    lastScrolledIdx.current = -1;
-    seekGuardRef.current = { target: targetSec, until: Date.now() + 900 };
-    anchorRef.current = { base: targetSec, at: Date.now() };
-    setCurrentTime(targetSec);
-    setSmoothTime(targetSec);
-    sendCmd(`seek:${targetSec.toFixed(1)}`);
-    if (wasPlaying) {
-      seekResumeTimerRef.current = setTimeout(() => {
-        sendCmd('play');
-      }, 300);
-    }
-  };
+  const seekBy = (deltaSeconds: number) => seekTo(currentTime + deltaSeconds);
+  const displayFrac = scrubFrac !== null ? scrubFrac : Math.max(0, Math.min(1, currentTime / totalDur));
+  const videoW = Math.max(240, winW - 16);
+  const videoH = Math.round((videoW * 9) / 16);
 
   return (
     <View
@@ -256,24 +341,33 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             ],
         !expanded && { flexDirection: isRTL ? 'row-reverse' : 'row' },
       ]}>
+      {/* Dynamic subtle gradient-like tinted backdrop for full player */}
+      {expanded && (
+        <>
+          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: bgTint }]} />
+          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(6,7,11,0.78)' }]} />
+        </>
+      )}
+
       {!expanded && (
         <View
           pointerEvents="none"
           style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]}
         />
       )}
-      {/* Slot 0: Top Bar (only rendered when expanded; index 1 stays mounted!) */}
+
+      {/* Slot 0: Header Bar */}
       {expanded ? (
-        <View style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 12, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        <View style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 10, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity onPress={onCollapse} style={styles.circleBtn} accessibilityLabel="Minimize player">
             <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -4 }}>⌄</Text>
           </TouchableOpacity>
           <View style={styles.ytBadge}>
-            <Text style={styles.ytBadgeTxt}>▶ YouTube Player</Text>
+            <Text style={styles.ytBadgeTxt}>▶ YouTube</Text>
           </View>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity onPress={onToggleFavorite} style={styles.circleBtn}>
-              <Text style={{ fontSize: 19, color: isFavorite ? accent : '#FFF' }}>{isFavorite ? '♥' : '♡'}</Text>
+            <TouchableOpacity onPress={onToggleFavorite} style={styles.circleBtn} accessibilityLabel="Favorite">
+              <Text style={{ fontSize: 18, color: isFavorite ? accent : '#FFF' }}>{isFavorite ? '♥' : '♡'}</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={handleCloseStop} style={styles.circleBtn} accessibilityLabel="Close player">
               <Text style={{ fontSize: 18, color: '#FFF', fontWeight: '700', marginTop: -1 }}>×</Text>
@@ -282,7 +376,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
         </View>
       ) : null}
 
-      {/* Slot 1: Persistent Visible Official YouTube IFrame Player API (WKWebView) — NEVER unmounts on collapse/expand! */}
+      {/* Slot 1: Persistent Official YouTube IFrame Player (Full-width 16:9 when expanded) */}
       <View style={expanded ? styles.playerWrapFull : styles.playerWrapMini}>
         {IDYouTubeNative ? (
           <IDYouTubeNative
@@ -333,8 +427,8 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             <Text numberOfLines={expanded ? 3 : 2} style={[styles.fallbackTxt, !expanded && { fontSize: 9.5 }]}>
               {expanded
                 ? isRTL
-                  ? 'يتطلب المشغّل المدمج تحديث نسخة التطبيق إلى v2.2.0.'
-                  : 'Built-in YouTube player requires binary v2.2.0.'
+                  ? 'يتطلب المشغّل المدمج تحديث نسخة التطبيق.'
+                  : 'Built-in YouTube player requires an updated binary.'
                 : 'YT'}
             </Text>
             {expanded && (
@@ -354,9 +448,9 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             style={[StyleSheet.absoluteFillObject, { opacity: posterOpacity, backgroundColor: '#0A0A0E', alignItems: 'center', justifyContent: 'center' }]}>
             <Artwork
               uri={track.artworkURL}
-              width={expanded ? winW : 104}
-              height={expanded ? Math.round((winW * 9) / 16) : 58}
-              radius={expanded ? 0 : 12}
+              width={expanded ? videoW : 104}
+              height={expanded ? videoH : 58}
+              radius={expanded ? 12 : 12}
               accent={accent}
               iconSize={expanded ? 42 : 20}
             />
@@ -364,40 +458,88 @@ export const YouTubePlayerModal: React.FC<Props> = ({
         )}
       </View>
 
-      {/* Slot 2: Expanded Metadata + Synced Lyrics OR Compact Mini-Dock Controls */}
+      {/* Slot 2: Redesigned Expanded Controls & Tabbed Lyrics / Up Next */}
       {expanded ? (
         <View style={styles.expandedBody}>
-          {/* Title & Time */}
-          <View style={[styles.metaRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          {/* Separate Full-Width Title + Artist Row */}
+          <View style={[styles.titleBlock, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-              <Text numberOfLines={1} style={styles.title}>{cleanTrackTitle(track.title)}</Text>
-              <Text numberOfLines={1} style={styles.sub}>
-                {track.artist} · {fmtTime(currentTime)} / {fmtTime(duration || track.duration || 0)}
+              <Text
+                numberOfLines={2}
+                style={[styles.title, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {cleanTrackTitle(track.title)}
+              </Text>
+              <Text
+                numberOfLines={1}
+                style={[styles.sub, { textAlign: isRTL ? 'right' : 'left' }]}>
+                {track.artist || 'YouTube'}
               </Text>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, direction: 'ltr' }}>
+            {onMorePress && (
               <TouchableOpacity
-                onPress={() => seekBy(-10)}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                accessibilityLabel="Seek backward 10 seconds"
-                style={styles.miniBtn}>
-                <SeekBack10Icon size={20} color="#FFFFFF" />
+                onPress={() => onMorePress(track)}
+                style={styles.moreBtn}
+                accessibilityLabel="More options">
+                <Text style={{ color: '#FFFFFFEE', fontSize: 18, fontWeight: '800', marginTop: -2 }}>⋯</Text>
               </TouchableOpacity>
-              <TouchableOpacity
-                onPress={togglePlayPause}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                accessibilityLabel={isYTPlaying ? 'Pause' : 'Play'}
-                style={[styles.miniBtn, { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.20)' }]}>
-                {isYTPlaying ? <PauseIcon size={18} color="#FFFFFF" /> : <PlayIcon size={18} color="#FFFFFF" />}
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => seekBy(10)}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                accessibilityLabel="Seek forward 10 seconds"
-                style={styles.miniBtn}>
-                <SeekForward10Icon size={20} color="#FFFFFF" />
-              </TouchableOpacity>
+            )}
+          </View>
+
+          {/* Full-Width Progress / Scrubber Bar */}
+          <View style={styles.scrubberWrap}>
+            <View
+              onLayout={(e) => { if (e.nativeEvent.layout.width > 40) barWidthRef.current = e.nativeEvent.layout.width; }}
+              {...scrubberResponder.panHandlers}
+              style={styles.scrubberTouch}>
+              <View style={styles.scrubberTrack}>
+                <View style={[styles.scrubberFill, { width: `${displayFrac * 100}%`, backgroundColor: accent }]} />
+              </View>
+              <View
+                pointerEvents="none"
+                style={[styles.scrubberThumb, { left: `${displayFrac * 100}%`, backgroundColor: '#FFFFFF' }]}
+              />
             </View>
+            <View style={styles.timeRow}>
+              <Text style={styles.timeTxt}>{fmtTime(scrubFrac !== null ? scrubFrac * totalDur : currentTime)}</Text>
+              <Text style={styles.timeTxt}>{fmtTime(duration || track.duration || 0)}</Text>
+            </View>
+          </View>
+
+          {/* Centered Transport Row: Prev, -10s, Play/Pause, +10s, Next */}
+          <View style={styles.transportRow}>
+            <TouchableOpacity
+              onPress={() => prevTrack && onSelectUpNext?.(prevTrack)}
+              disabled={!prevTrack}
+              style={[styles.transportSideBtn, !prevTrack && { opacity: 0.35 }]}
+              accessibilityLabel="Previous">
+              <PrevIcon size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => seekBy(-10)}
+              style={styles.transportSkipBtn}
+              accessibilityLabel="Seek backward 10 seconds">
+              <SeekBack10Icon size={21} color="#FFFFFFDD" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={togglePlayPause}
+              activeOpacity={0.82}
+              style={[styles.playCircleBtn, { backgroundColor: '#FFFFFF' }]}
+              accessibilityLabel={isYTPlaying ? 'Pause' : 'Play'}>
+              {isYTPlaying ? <PauseIcon size={24} color="#0A0A0E" /> : <PlayIcon size={24} color="#0A0A0E" />}
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => seekBy(10)}
+              style={styles.transportSkipBtn}
+              accessibilityLabel="Seek forward 10 seconds">
+              <SeekForward10Icon size={21} color="#FFFFFFDD" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => nextTrack && onSelectUpNext?.(nextTrack)}
+              disabled={!nextTrack}
+              style={[styles.transportSideBtn, !nextTrack && { opacity: 0.35 }]}
+              accessibilityLabel="Next">
+              <NextIcon size={20} color="#FFFFFF" />
+            </TouchableOpacity>
           </View>
 
           {ytError !== null && (
@@ -417,132 +559,187 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Synced Glowing White Lyrics Underneath! */}
-          <View style={styles.lyricsWrap}>
-            <View style={[styles.lyricsHeadRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Text style={[styles.lyricsHead, { textAlign: isRTL ? 'right' : 'left' }]}>
-                {syncedLines.length > 0
-                  ? isRTL ? '● كلمات متزامنة' : '● Synced Lyrics'
-                  : loadingLyrics
-                  ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
-                  : isRTL ? 'الكلمات' : 'Lyrics'}
-              </Text>
-              {syncedLines.length > 0 && (
-                <View style={styles.syncCtrlRow}>
-                  <TouchableOpacity
-                    onPress={() =>
-                      setLyricOffsetSec((v) => {
-                        const next = Math.max(-10, Number((v - 0.5).toFixed(1)));
-                        saveLyricOffset(track, next).catch(() => {});
-                        return next;
-                      })
-                    }
-                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                    style={styles.syncStepBtn}>
-                    <Text style={styles.syncStepTxt}>−</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => {
+          {/* Segmented Pill Toggle: Lyrics | Up Next */}
+          <View style={styles.segWrap}>
+            <View style={styles.segBar}>
+              <TouchableOpacity
+                onPress={() => setBottomTab('lyrics')}
+                style={[styles.segBtn, bottomTab === 'lyrics' && { backgroundColor: 'rgba(255,255,255,0.18)' }]}>
+                <Text style={[styles.segTxt, bottomTab === 'lyrics' && { color: '#FFFFFF' }]}>
+                  {isRTL ? 'الكلمات' : 'Lyrics'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setBottomTab('upnext')}
+                style={[styles.segBtn, bottomTab === 'upnext' && { backgroundColor: 'rgba(255,255,255,0.18)' }]}>
+                <Text style={[styles.segTxt, bottomTab === 'upnext' && { color: '#FFFFFF' }]}>
+                  {isRTL ? `التالي (${filteredUpNext.length})` : `Up Next (${filteredUpNext.length})`}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            {bottomTab === 'lyrics' && syncedLines.length > 0 && (
+              <TouchableOpacity
+                onPress={() => setShowOffsetBar((v) => !v)}
+                style={[
+                  styles.offsetChip,
+                  (showOffsetBar || Math.round(lyricOffsetSec * 1000) !== 0) && {
+                    borderColor: accent,
+                    backgroundColor: 'rgba(255,255,255,0.16)',
+                  },
+                ]}>
+                <Text style={styles.offsetChipTxt}>
+                  {Math.round(lyricOffsetSec * 1000) > 0
+                    ? `+${Math.round(lyricOffsetSec * 1000)}ms`
+                    : `${Math.round(lyricOffsetSec * 1000)}ms`}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {/* Expandable Offset Bar */}
+          {bottomTab === 'lyrics' && syncedLines.length > 0 && showOffsetBar && (
+            <View style={styles.offsetExpandBar}>
+              {[
+                { label: '−0.5s', delta: -0.5 },
+                { label: '−50ms', delta: -0.05 },
+                { label: '0ms', reset: true },
+                { label: '+50ms', delta: 0.05 },
+                { label: '+0.5s', delta: 0.5 },
+              ].map((b) => (
+                <TouchableOpacity
+                  key={b.label}
+                  onPress={() => {
+                    if (b.reset) {
                       setLyricOffsetSec(0);
                       saveLyricOffset(track, 0).catch(() => {});
-                    }}
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
-                    <Text style={styles.syncValTxt}>
-                      {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() =>
+                    } else {
                       setLyricOffsetSec((v) => {
-                        const next = Math.min(10, Number((v + 0.5).toFixed(1)));
+                        const next = Math.max(-10, Math.min(10, Number((v + (b.delta || 0)).toFixed(3))));
                         saveLyricOffset(track, next).catch(() => {});
                         return next;
-                      })
+                      });
                     }
-                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                    style={styles.syncStepBtn}>
-                    <Text style={styles.syncStepTxt}>+</Text>
-                  </TouchableOpacity>
+                  }}
+                  style={styles.offsetStepBtn}>
+                  <Text style={styles.offsetStepTxt}>{b.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
+          {/* Tab Body */}
+          {bottomTab === 'lyrics' ? (
+            <View style={styles.lyricsWrap}>
+              {loadingLyrics && syncedLines.length === 0 && !plainLyrics ? (
+                <ActivityIndicator color="#FFF" style={{ marginTop: 22 }} />
+              ) : syncedLines.length > 0 ? (
+                <ScrollView
+                  ref={scrollRef}
+                  keyboardShouldPersistTaps="handled"
+                  onLayout={(e) => { scrollViewH.current = e.nativeEvent.layout.height; }}
+                  onScrollBeginDrag={handleUserScrollStart}
+                  onScrollEndDrag={handleUserScrollEnd}
+                  onMomentumScrollEnd={handleUserScrollEnd}
+                  showsVerticalScrollIndicator={false}
+                  contentContainerStyle={{ paddingVertical: 10, paddingBottom: 60, gap: 13 }}>
+                  {syncedLines.map((line, i) => {
+                    const isActive = i === activeIdx;
+                    const isNear = Math.abs(i - activeIdx) === 1;
+                    const rtlLine = isArabicLine(line.text);
+                    return (
+                      <TouchableOpacity
+                        key={`${i}-${line.timeSec}`}
+                        hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+                        onLayout={(e) => {
+                          lineLayouts.current[i] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height };
+                        }}
+                        onPress={() => {
+                          userScrolling.current = false;
+                          seekTo(Math.max(0, line.timeSec - lyricOffsetSec));
+                        }}>
+                        {isActive ? (
+                          <GlowingLyricLine
+                            text={line.text}
+                            startSec={line.timeSec}
+                            endSec={syncedLines[i + 1]?.timeSec ?? (duration || track.duration || line.timeSec + 4)}
+                            currentTime={effectiveLyricTime}
+                            isRTL={rtlLine}
+                            fontSize={22}
+                            lineHeight={33}
+                            words={line.words}
+                          />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.lyricLine,
+                              { textAlign: rtlLine ? 'right' : 'left' },
+                              isNear ? styles.lyricNear : styles.lyricDim,
+                            ]}>
+                            {line.text}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              ) : plainLyrics ? (
+                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 48 }}>
+                  <Text style={[styles.plainLyrics, { textAlign: isArabicLine(plainLyrics) ? 'right' : 'left' }]}>
+                    {plainLyrics}
+                  </Text>
+                </ScrollView>
+              ) : (
+                <View style={styles.emptyLyricsCard}>
+                  <Text style={styles.noLyrics}>
+                    {isRTL ? 'لا تتوفر كلمات مطابقة لهذا المقطع حالياً.' : 'No matching lyrics found for this track yet.'}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <TouchableOpacity
+                      onPress={() => loadLyricsForTrack(track, customLyrics)}
+                      style={[styles.emptyPillBtn, { borderColor: accent }]}>
+                      <Text style={styles.emptyPillTxt}>{isRTL ? 'بحث عن كلمات' : 'Search Lyrics'}</Text>
+                    </TouchableOpacity>
+                    {filteredUpNext.length > 0 && (
+                      <TouchableOpacity
+                        onPress={() => setBottomTab('upnext')}
+                        style={styles.emptyPillBtn}>
+                        <Text style={styles.emptyPillTxt}>{isRTL ? 'عرض التالي' : 'View Up Next'}</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
               )}
             </View>
-            {loadingLyrics && syncedLines.length === 0 && !plainLyrics ? (
-              <ActivityIndicator color="#FFF" style={{ marginTop: 24 }} />
-            ) : syncedLines.length > 0 ? (
-              <ScrollView
-                ref={scrollRef}
-                keyboardShouldPersistTaps="handled"
-                onLayout={(e) => { scrollViewH.current = e.nativeEvent.layout.height; }}
-                onScrollBeginDrag={handleUserScrollStart}
-                onScrollEndDrag={handleUserScrollEnd}
-                onMomentumScrollEnd={handleUserScrollEnd}
-                showsVerticalScrollIndicator={false}
-                contentContainerStyle={{ paddingVertical: 14, paddingBottom: 100, gap: 14 }}>
-                {syncedLines.map((line, i) => {
-                  const isActive = i === activeIdx;
-                  const isNear = Math.abs(i - activeIdx) === 1;
-                  const rtlLine = isArabicLine(line.text);
-                  return (
-                    <TouchableOpacity
-                      key={`${i}-${line.timeSec}`}
-                      hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
-                      onLayout={(e) => {
-                        lineLayouts.current[i] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height };
-                      }}
-                      onPress={() => {
-                        const targetSec = Math.max(0, line.timeSec - lyricOffsetSec);
-                        userScrolling.current = false;
-                        if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
-                        const wasPlaying = isYTPlaying;
-                        lastScrolledIdx.current = -1;
-                        seekGuardRef.current = { target: targetSec, until: Date.now() + 900 };
-                        anchorRef.current = { base: targetSec, at: Date.now() };
-                        setCurrentTime(targetSec);
-                        setSmoothTime(targetSec);
-                        sendCmd(`seek:${targetSec.toFixed(1)}`);
-                        if (wasPlaying) {
-                          seekResumeTimerRef.current = setTimeout(() => {
-                            sendCmd('play');
-                          }, 350);
-                        }
-                      }}>
-                      {isActive ? (
-                        <GlowingLyricLine
-                          text={line.text}
-                          startSec={line.timeSec}
-                          endSec={syncedLines[i + 1]?.timeSec ?? (duration || track.duration || line.timeSec + 4)}
-                          currentTime={effectiveLyricTime}
-                          isRTL={rtlLine}
-                          fontSize={23}
-                          lineHeight={35}
-                          words={line.words}
-                        />
-                      ) : (
-                        <Text
-                          style={[
-                            styles.lyricLine,
-                            { textAlign: rtlLine ? 'right' : 'left' },
-                            isNear ? styles.lyricNear : styles.lyricDim,
-                          ]}>
-                          {line.text}
-                        </Text>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            ) : plainLyrics ? (
-              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 60 }}>
-                <Text style={[styles.plainLyrics, { textAlign: isArabicLine(plainLyrics) ? 'right' : 'left' }]}>
-                  {plainLyrics}
+          ) : (
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 6, paddingBottom: 48, gap: 8 }}>
+              {filteredUpNext.length === 0 ? (
+                <Text style={styles.noLyrics}>
+                  {isRTL ? 'لا توجد مقاطع أخرى في القائمة حالياً.' : 'No other tracks in Up Next right now.'}
                 </Text>
-              </ScrollView>
-            ) : (
-              <Text style={styles.noLyrics}>
-                {isRTL ? 'لا تتوفر كلمات مطابقة لهذه الأغنية.' : 'No matching lyrics found for this track.'}
-              </Text>
-            )}
-          </View>
+              ) : (
+                filteredUpNext.slice(0, 20).map((item) => (
+                  <TouchableOpacity
+                    key={item.id}
+                    activeOpacity={0.75}
+                    onPress={() => onSelectUpNext?.(item)}
+                    style={[styles.upNextRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <Artwork uri={item.artworkURL} size={46} radius={8} accent={accent} iconSize={18} />
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text numberOfLines={1} style={[styles.upNextTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                        {cleanTrackTitle(item.title)}
+                      </Text>
+                      <Text numberOfLines={1} style={[styles.upNextSub, { textAlign: isRTL ? 'right' : 'left' }]}>
+                        {item.artist || 'YouTube'}
+                      </Text>
+                    </View>
+                    <PlayIcon size={16} color="rgba(255,255,255,0.65)" />
+                  </TouchableOpacity>
+                ))
+              )}
+            </ScrollView>
+          )}
         </View>
       ) : (
         <View style={[styles.miniControls, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -575,7 +772,7 @@ const styles = StyleSheet.create({
   },
   miniDock: {
     marginHorizontal: 12,
-    marginBottom: 8,
+    marginBottom: 6,
     padding: 6,
     paddingHorizontal: 9,
     borderRadius: 20,
@@ -587,29 +784,94 @@ const styles = StyleSheet.create({
     gap: 10,
     zIndex: 40,
   },
-  topBar: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 8 },
+  topBar: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },
   circleBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(255,255,255,0.13)',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.12)',
     borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.26)',
+    borderColor: 'rgba(255,255,255,0.22)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   ytBadge: {
     backgroundColor: 'rgba(255,0,51,0.16)',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 18,
+    paddingHorizontal: 13,
+    paddingVertical: 5,
+    borderRadius: 16,
     borderWidth: 0.9,
-    borderColor: 'rgba(255,69,58,0.42)',
+    borderColor: 'rgba(255,69,58,0.38)',
   },
-  ytBadgeTxt: { color: '#FF5C67', fontSize: 12.5, fontWeight: '800' },
-  playerWrapFull: { width: '100%', aspectRatio: 16 / 9, backgroundColor: '#000' },
+  ytBadgeTxt: { color: '#FF6B74', fontSize: 12, fontWeight: '800' },
+  playerWrapFull: {
+    marginHorizontal: 8,
+    aspectRatio: 16 / 9,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#000',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.14)',
+  },
   playerWrapMini: { width: 104, height: 58, borderRadius: 12, overflow: 'hidden', backgroundColor: '#000', borderWidth: 0.7, borderColor: 'rgba(255,255,255,0.22)' },
   expandedBody: { flex: 1 },
+  titleBlock: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 6, alignItems: 'center', gap: 10 },
+  title: { color: '#FFFFFF', fontSize: 19, fontWeight: '800', lineHeight: 25 },
+  sub: { color: 'rgba(255,255,255,0.68)', fontSize: 13.5, fontWeight: '600', marginTop: 2 },
+  moreBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.20)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scrubberWrap: { paddingHorizontal: 18, paddingTop: 6 },
+  scrubberTouch: { height: 24, justifyContent: 'center' },
+  scrubberTrack: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.22)', overflow: 'hidden' },
+  scrubberFill: { height: '100%', borderRadius: 2 },
+  scrubberThumb: { position: 'absolute', width: 12, height: 12, borderRadius: 6, marginLeft: -6, top: 6 },
+  timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 },
+  timeTxt: { color: 'rgba(255,255,255,0.62)', fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  transportRow: {
+    flexDirection: 'row',
+    direction: 'ltr',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 18,
+    paddingVertical: 10,
+  },
+  transportSideBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  transportSkipBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.09)', alignItems: 'center', justifyContent: 'center' },
+  playCircleBtn: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
+  segWrap: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8, gap: 8 },
+  segBar: { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.09)', borderRadius: 18, padding: 3, gap: 2, flex: 1 },
+  segBtn: { flex: 1, paddingVertical: 7, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  segTxt: { color: 'rgba(255,255,255,0.62)', fontSize: 12.5, fontWeight: '700' },
+  offsetChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.09)',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.18)',
+  },
+  offsetChipTxt: { color: '#FFFFFFEE', fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  offsetExpandBar: {
+    flexDirection: 'row',
+    marginHorizontal: 16,
+    marginBottom: 8,
+    padding: 4,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.16)',
+    gap: 6,
+  },
+  offsetStepBtn: { flex: 1, minHeight: 34, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.12)' },
+  offsetStepTxt: { color: '#FFF', fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
   miniControls: { flex: 1, alignItems: 'center', gap: 6 },
   miniTitle: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '700' },
   miniSub: { color: 'rgba(255,255,255,0.68)', fontSize: 11.5, marginTop: 1, fontVariant: ['tabular-nums'] },
@@ -627,36 +889,42 @@ const styles = StyleSheet.create({
   fallbackTxt: { color: '#DDD', fontSize: 14, textAlign: 'center' },
   openBtn: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12 },
   openBtnTxt: { color: '#FFF', fontWeight: '700', fontSize: 13.5 },
-  metaRow: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 8, alignItems: 'center' },
-  title: { color: '#FFF', fontSize: 19, fontWeight: '800' },
-  sub: { color: '#AAA', fontSize: 12.5, marginTop: 2, fontVariant: ['tabular-nums'] },
   errCard: { marginHorizontal: 18, marginBottom: 8, padding: 12, backgroundColor: '#261416', borderRadius: 12, alignItems: 'center', gap: 8 },
   errTxt: { color: '#FF99A2', fontSize: 12.5, textAlign: 'center' },
-  lyricsWrap: { flex: 1, paddingHorizontal: 18, paddingTop: 6 },
-  lyricsHeadRow: { alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 8 },
-  lyricsHead: { color: 'rgba(255,255,255,0.72)', fontSize: 12.5, fontWeight: '700' },
-  syncCtrlRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.12)',
+  lyricsWrap: { flex: 1, paddingHorizontal: 18 },
+  lyricLine: { fontWeight: '800', lineHeight: 31 },
+  lyricNear: { color: 'rgba(255,255,255,0.45)', fontSize: 18 },
+  lyricDim: { color: 'rgba(255,255,255,0.24)', fontSize: 17 },
+  plainLyrics: { color: '#FFFFFFEE', fontSize: 17.5, lineHeight: 30, fontWeight: '600' },
+  emptyLyricsCard: {
+    marginTop: 12,
+    padding: 18,
     borderRadius: 16,
-    paddingHorizontal: 4,
-    paddingVertical: 2,
-    gap: 2,
-  },
-  syncStepBtn: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.14)',
+    gap: 14,
   },
-  syncStepTxt: { color: '#FFF', fontSize: 15, fontWeight: '800', lineHeight: 17 },
-  syncValTxt: { color: '#FFFFFFEE', fontSize: 11, fontWeight: '700', minWidth: 34, textAlign: 'center', fontVariant: ['tabular-nums'] },
-  lyricLine: { fontWeight: '800', lineHeight: 33 },
-  lyricNear: { color: 'rgba(255,255,255,0.45)', fontSize: 19 },
-  lyricDim: { color: 'rgba(255,255,255,0.24)', fontSize: 18 },
-  plainLyrics: { color: '#FFFFFFEE', fontSize: 18, lineHeight: 31, fontWeight: '600' },
-  noLyrics: { color: '#777', fontSize: 14, textAlign: 'center', marginTop: 28 },
+  noLyrics: { color: 'rgba(255,255,255,0.62)', fontSize: 13.5, textAlign: 'center' },
+  emptyPillBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 0.9,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  emptyPillTxt: { color: '#FFF', fontSize: 12.5, fontWeight: '700' },
+  upNextRow: {
+    alignItems: 'center',
+    gap: 12,
+    padding: 8,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 0.7,
+    borderColor: 'rgba(255,255,255,0.10)',
+  },
+  upNextTitle: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  upNextSub: { color: 'rgba(255,255,255,0.60)', fontSize: 12, marginTop: 2 },
 });

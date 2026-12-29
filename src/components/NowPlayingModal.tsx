@@ -151,7 +151,12 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [eqPreset, setEqPreset] = useState<'flat' | 'bass' | 'vocal' | 'treble' | 'night'>('flat');
   const [bassBoostDb, setBassBoostDb] = useState(0);
   const [showToolsBar, setShowToolsBar] = useState(false);
+  const [showSyncBar, setShowSyncBar] = useState(false);
   const toolsAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    setShowSyncBar(false);
+  }, [track?.id, panel]);
 
   const toggleToolsBar = (force?: boolean) => {
     const next = typeof force === 'boolean' ? force : !showToolsBar;
@@ -707,144 +712,128 @@ export const NowPlayingModal: React.FC<Props> = ({
           {/* MAIN CONTENT: Synced Glowing Lyrics */}
           {panel === 'lyrics' && (
             <View style={styles.midPanel}>
-              <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
-                  <Text numberOfLines={1} style={styles.syncBadge}>
+              <View style={{ marginBottom: 8 }}>
+                <View style={[styles.panelHeader, { marginBottom: 0, flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: 2 }]}>
+                  <Text numberOfLines={1} style={[styles.syncBadge, { flexShrink: 1, marginRight: isRTL ? 0 : 8, marginLeft: isRTL ? 8 : 0 }]}>
                     {syncedLines.length > 0
-                      ? isRTL
-                        ? `كلمات متزامنة ● ${
-                            lyricsSource === 'kugou'
-                              ? '(Kugou)'
-                              : lyricsSource === 'shazam-lrclib'
-                              ? '(Shazam · LRCLIB)'
-                              : lyricsSource === 'recognized-lrclib'
-                              ? '(تم التعرف)'
-                              : lyricsSource === 'lrclib'
-                              ? '(LRCLIB)'
-                              : ''
-                          }`.trim()
-                        : `● Synced ${
-                            lyricsSource === 'kugou'
-                              ? '(Kugou)'
-                              : lyricsSource === 'shazam-lrclib'
-                              ? '(Shazam · LRCLIB)'
-                              : lyricsSource === 'recognized-lrclib'
-                              ? '(Recognized)'
-                              : lyricsSource === 'lrclib'
-                              ? '(LRCLIB)'
-                              : ''
-                          }`.trim()
+                      ? isRTL ? '● متزامنة' : '● Synced'
                       : lyricsSource === 'custom'
-                      ? isRTL ? 'كلمات محفوظة' : 'Saved Lyrics'
-                      : lyricsSource === 'shazam-lrclib' && plainLyrics
-                      ? 'Shazam · LRCLIB'
-                      : lyricsSource === 'shazam-plain' && plainLyrics
-                      ? 'Shazam · Plain'
-                      : lyricsSource === 'ai-transcribed' && plainLyrics
-                      ? isRTL ? 'كلمات · AI Transcribed' : 'Lyrics · AI Transcribed'
-                      : lyricsSource === 'recognized-lrclib' && plainLyrics
-                      ? isRTL ? 'كلمات · تم التعرف عليها' : 'Lyrics · Recognized'
-                      : lyricsSource === 'lyricsovh' && plainLyrics
-                      ? isRTL ? 'كلمات · lyrics.ovh' : 'Lyrics · lyrics.ovh'
-                      : lyricsSource === 'kugou' && plainLyrics
-                      ? isRTL ? 'كلمات · Kugou' : 'Lyrics · Kugou'
+                      ? isRTL ? '● محفوظة' : '● Saved'
+                      : plainLyrics.trim().length > 0
+                      ? isRTL ? '● نصية' : '● Plain'
                       : listeningAudio
-                      ? isRTL ? 'جاري التعرّف عبر Shazam...' : 'Recognizing with Shazam...'
+                      ? isRTL ? 'جاري التعرّف...' : 'Recognizing...'
                       : loadingLyrics
-                      ? isRTL ? 'جاري جلب الكلمات...' : 'Fetching lyrics...'
+                      ? isRTL ? 'جاري الجلب...' : 'Fetching...'
                       : s.lyrics}
                   </Text>
-                </View>
-                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
-                  {syncedLines.length > 0 && !editingLyrics && (
-                    <View style={styles.syncCtrlRow}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                    {syncedLines.length > 0 && !editingLyrics && (
                       <TouchableOpacity
                         onPress={() => {
                           hapticTap('selection');
-                          setLyricOffsetSec((v) => {
-                            const next = Math.max(-10, Number((v - 0.5).toFixed(3)));
-                            saveLyricOffset(track, next).catch(() => {});
-                            return next;
-                          });
+                          setShowSyncBar((v) => !v);
                         }}
-                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-                        style={styles.syncStepBtn}>
-                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>-.5s</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => {
-                          hapticTap('selection');
-                          setLyricOffsetSec((v) => {
-                            const next = Math.max(-10, Number((v - 0.05).toFixed(3)));
-                            saveLyricOffset(track, next).catch(() => {});
-                            return next;
-                          });
-                        }}
-                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-                        style={styles.syncStepBtn}>
-                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>-50</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => {
-                          hapticTap('selection');
-                          setLyricOffsetSec(0);
-                          saveLyricOffset(track, 0).catch(() => {});
-                        }}
-                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}>
-                        <Text style={styles.syncValTxt}>
-                          {Math.round(lyricOffsetSec * 1000) > 0
-                            ? `+${Math.round(lyricOffsetSec * 1000)}ms`
-                            : `${Math.round(lyricOffsetSec * 1000)}ms`}
+                        style={[
+                          styles.pillBtn,
+                          {
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            borderWidth: 0.8,
+                            borderColor:
+                              showSyncBar || Math.round(lyricOffsetSec * 1000) !== 0
+                                ? accent
+                                : 'rgba(255,255,255,0.22)',
+                            backgroundColor:
+                              showSyncBar || Math.round(lyricOffsetSec * 1000) !== 0
+                                ? 'rgba(255,255,255,0.20)'
+                                : 'rgba(255,255,255,0.12)',
+                          },
+                        ]}>
+                        <Text style={[styles.pillTxt, { fontSize: 11.5, fontVariant: ['tabular-nums'] }]}>
+                          {`⏱ ${
+                            Math.round(lyricOffsetSec * 1000) > 0
+                              ? `+${Math.round(lyricOffsetSec * 1000)}ms`
+                              : `${Math.round(lyricOffsetSec * 1000)}ms`
+                          }`}
                         </Text>
                       </TouchableOpacity>
+                    )}
+                    {!editingLyrics && (syncedLines.length > 0 || plainLyrics.trim().length > 0) && (
                       <TouchableOpacity
-                        onPress={() => {
-                          hapticTap('selection');
-                          setLyricOffsetSec((v) => {
-                            const next = Math.min(10, Number((v + 0.05).toFixed(3)));
-                            saveLyricOffset(track, next).catch(() => {});
-                            return next;
-                          });
-                        }}
-                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-                        style={styles.syncStepBtn}>
-                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>+50</Text>
+                        onPress={() => setShowShareLyrics(true)}
+                        style={[styles.pillBtn, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                        <Text style={styles.pillTxt}>{isRTL ? 'مشاركة' : 'Share'}</Text>
                       </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => {
-                          hapticTap('selection');
-                          setLyricOffsetSec((v) => {
-                            const next = Math.min(10, Number((v + 0.5).toFixed(3)));
-                            saveLyricOffset(track, next).catch(() => {});
-                            return next;
-                          });
-                        }}
-                        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-                        style={styles.syncStepBtn}>
-                        <Text style={[styles.syncStepTxt, { fontSize: 10 }]}>+.5s</Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
-                  {!editingLyrics && (syncedLines.length > 0 || plainLyrics.trim().length > 0) && (
+                    )}
                     <TouchableOpacity
-                      onPress={() => setShowShareLyrics(true)}
-                      style={styles.pillBtn}>
-                      <Text style={styles.pillTxt}>{isRTL ? 'مشاركة ↗' : 'Share ↗'}</Text>
+                      onPress={() => {
+                        if (editingLyrics) {
+                          setEditingLyrics(false);
+                          setShowLrcSearch(false);
+                        } else {
+                          openLyricsEditor(lyrics || plainLyrics || '');
+                        }
+                      }}
+                      style={[styles.pillBtn, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                      <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : isRTL ? 'تعديل' : 'Edit'}</Text>
                     </TouchableOpacity>
-                  )}
-                  <TouchableOpacity
-                    onPress={() => {
-                      if (editingLyrics) {
-                        setEditingLyrics(false);
-                        setShowLrcSearch(false);
-                      } else {
-                        openLyricsEditor(lyrics || plainLyrics || '');
-                      }
-                    }}
-                    style={styles.pillBtn}>
-                    <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : s.editLyrics}</Text>
-                  </TouchableOpacity>
+                  </View>
                 </View>
+
+                {syncedLines.length > 0 && !editingLyrics && showSyncBar && (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      marginTop: 8,
+                      padding: 4,
+                      borderRadius: 18,
+                      backgroundColor: 'rgba(255,255,255,0.10)',
+                      borderWidth: 0.8,
+                      borderColor: 'rgba(255,255,255,0.18)',
+                      gap: 6,
+                    }}>
+                    {[
+                      { label: '−0.5s', delta: -0.5 },
+                      { label: '−50ms', delta: -0.05 },
+                      { label: '0ms', reset: true },
+                      { label: '+50ms', delta: 0.05 },
+                      { label: '+0.5s', delta: 0.5 },
+                    ].map((b) => {
+                      const activeZero = b.reset && Math.round(lyricOffsetSec * 1000) === 0;
+                      return (
+                        <TouchableOpacity
+                          key={b.label}
+                          onPress={() => {
+                            hapticTap('selection');
+                            if (b.reset) {
+                              setLyricOffsetSec(0);
+                              saveLyricOffset(track, 0).catch(() => {});
+                            } else {
+                              setLyricOffsetSec((v) => {
+                                const next = Math.max(-10, Math.min(10, Number((v + (b.delta || 0)).toFixed(3))));
+                                saveLyricOffset(track, next).catch(() => {});
+                                return next;
+                              });
+                            }
+                          }}
+                          style={{
+                            flex: 1,
+                            minHeight: 36,
+                            borderRadius: 14,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundColor: activeZero ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.10)',
+                          }}>
+                          <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] }}>
+                            {b.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
               </View>
 
               {editingLyrics ? (

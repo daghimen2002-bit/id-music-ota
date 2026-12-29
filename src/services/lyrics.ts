@@ -1295,10 +1295,37 @@ function getId3v2HeaderSize(head: Uint8Array): number {
  *      for ANY large M4A/MP3/WAV/FLAC file and uploads it to media-api POST /lyrics/listen (cleaning up temp files).
  *    - Falls back to frame-aligned MP3 byte-slice or direct upload if native trimmer is unavailable.
  */
-export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Promise<ListenLyricsResponse> {
+// Serialized Shazam mutex: IDShazamModule.m holds a single self.activeHelper,
+// so concurrent recognizeFile() calls would overwrite and drop the first callback.
+let shazamChain: Promise<any> = Promise.resolve();
+function recognizeFileSerialized(rawPath: string, offsetSec: number, durationSec: number, timeoutMs = 12000): Promise<any> {
+  const run = async () => {
+    if (!NativeShazam?.recognizeFile) return null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        NativeShazam.recognizeFile(rawPath, offsetSec, durationSec),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ matched: false, errorCode: 'TIMEOUT' }), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const next = shazamChain.then(run, run);
+  shazamChain = next.catch(() => null);
+  return next;
+}
+
+export async function listenAndGetLyrics(
+  track: Track,
+  currentTimeSec = 0,
+  options?: { skipLyricsFetch?: boolean; fastMode?: boolean },
+): Promise<ListenLyricsResponse> {
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 45000);
+  const timer = setTimeout(() => ctrl.abort(), 24000);
   const tempClipsToClean: string[] = [];
 
   try {
@@ -1316,7 +1343,7 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
       const dur = Number(track.duration || 0);
       const primaryOffset =
         dur > 20
-          ? Math.max(0, Math.min(Math.max(0, dur - 15), Math.floor(dur * 0.35)))
+          ? Math.max(0, Math.min(Math.max(0, dur - 12), Math.floor(dur * 0.30)))
           : currentTimeSec > 10
           ? Math.max(0, Math.floor(currentTimeSec - 2))
           : 0;
@@ -1324,34 +1351,34 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
       const secondaryOffset =
         dur > 40
           ? hasMidPause
-            ? Math.max(0, Math.min(dur - 25, Math.floor(currentTimeSec)))
-            : Math.max(0, Math.min(dur - 25, Math.floor(dur * 0.55)))
+            ? Math.max(0, Math.min(dur - 15, Math.floor(currentTimeSec)))
+            : Math.max(0, Math.min(dur - 15, Math.floor(dur * 0.55)))
           : primaryOffset;
 
-      // 1) Try on-device ShazamKit with dual-offset verification (~30% and ~55%)
+      // 1) On-device ShazamKit (serialized mutex, 10s clip, 12s timeout per offset)
       if (NativeShazam?.recognizeFile) {
         try {
-          const offsetA = dur > 20 ? Math.max(0, Math.min(Math.max(0, dur - 15), Math.floor(dur * 0.30))) : primaryOffset;
-          const offsetB = dur > 45 ? Math.max(0, Math.min(Math.max(0, dur - 15), Math.floor(dur * 0.55))) : -1;
-          const shA = await NativeShazam.recognizeFile(rawPath, offsetA, 12);
+          const offsetA = dur > 20 ? Math.max(0, Math.min(Math.max(0, dur - 12), Math.floor(dur * 0.30))) : primaryOffset;
+          const offsetB = dur > 45 ? Math.max(0, Math.min(Math.max(0, dur - 12), Math.floor(dur * 0.55))) : -1;
+          const shA = await recognizeFileSerialized(rawPath, offsetA, 10, 12000);
           let shBest: any = shA?.matched && typeof shA.title === 'string' && shA.title.trim() ? shA : null;
           let confirmedDual = false;
 
-          if (offsetB > offsetA + 10) {
+          // Only run second offset (55%) if first returned no match, OR when not in fastMode for dual-check
+          const needSecondOffset = offsetB > offsetA + 10 && (!shBest || !options?.fastMode);
+          if (needSecondOffset) {
             try {
-              const shB = await NativeShazam.recognizeFile(rawPath, offsetB, 12);
+              const shB = await recognizeFileSerialized(rawPath, offsetB, 10, 12000);
               const bMatched = Boolean(shB?.matched && typeof shB.title === 'string' && shB.title.trim());
               if (shBest && bMatched) {
-                if (normText(shBest.title) === normText(shB.title)) {
-                  confirmedDual = true;
-                } else {
-                  // Disagreement between two offsets -> mark low confidence rather than trusting blindly
-                  confirmedDual = false;
-                }
+                confirmedDual = normText(shBest.title) === normText(shB.title);
               } else if (!shBest && bMatched) {
                 shBest = shB;
               }
             } catch {}
+          } else if (shBest && options?.fastMode) {
+            // Fast mode trusts clean first match with valid title & artist
+            confirmedDual = Boolean(typeof shBest.artist === 'string' && shBest.artist.trim().length > 0);
           }
 
           if (shBest) {
@@ -1362,7 +1389,13 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
               artist: idArtist,
               coverUrl: typeof shBest.artworkUrl === 'string' && shBest.artworkUrl ? shBest.artworkUrl : null,
             };
-            const isLowConf = offsetB > offsetA + 10 ? !confirmedDual : false;
+            const isLowConf = !confirmedDual && offsetB > offsetA + 10 && !options?.fastMode;
+
+            // Progressive mode: return title/artist/cover immediately without blocking on lyrics fetch!
+            if (options?.skipLyricsFetch) {
+              return { ok: true, noLyrics: true, lowConfidence: isLowConf, identified };
+            }
+
             const lyr = await fetchSyncedLyrics({
               ...track,
               title: idTitle,
@@ -1412,7 +1445,7 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
         fileSize = 0;
       }
 
-      // 2) If file exceeds serverless upload limit (or ShazamKit didn't match), use native trimmer for ANY format
+      // 2) If file exceeds serverless upload limit (or ShazamKit didn't match), use fast 10s trimmed clip
       const hasNativeTrimmer = Boolean(NativeAudioTools?.trimAudioClip);
       if (fileSize > VERCEL_SAFE_UPLOAD_BYTES) {
         if (hasNativeTrimmer) {
@@ -1421,14 +1454,14 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
             if (ctrl.signal.aborted) break;
             let trimmed: any = null;
             try {
-              trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 25);
+              trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 10);
               if (trimmed?.size && Number(trimmed.size) > 3_500_000) {
                 if (trimmed.path) tempClipsToClean.push(String(trimmed.path));
-                trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 15);
+                trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 8);
               }
             } catch {
               try {
-                trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 15);
+                trimmed = await NativeAudioTools.trimAudioClip(rawPath, offsets[attempt], 12);
               } catch {
                 trimmed = null;
               }
