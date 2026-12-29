@@ -23,7 +23,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, SettingsGearIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -50,7 +50,7 @@ import {
   searchYouTubeAPI,
 } from './src/services/youtube';
 import { clearEnrichAttemptedId, enrichLocalTrack, fetchCanonicalTrackMeta, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
-import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeOTA, NativeStorage } from './src/services/native';
+import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeBrowser, NativeOTA, NativeStorage } from './src/services/native';
 import NetInfo from '@react-native-community/netinfo';
 import {
   AudioEngineEvents,
@@ -349,7 +349,7 @@ function AppInner() {
     const t = setTimeout(() => setBootSplashReady(true), 1200);
     return () => clearTimeout(t);
   }, [bootSplashReady]);
-  const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search'>('home');
+  const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
 
   // Playback state
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
@@ -392,6 +392,8 @@ function AppInner() {
   const browseScrollRef = useRef<ScrollView>(null);
   const libraryScrollRef = useRef<ScrollView>(null);
   const searchScrollRef = useRef<ScrollView>(null);
+  const settingsScrollRef = useRef<ScrollView>(null);
+  const ytmBrowserAuthPendingRef = useRef(false);
   const genreResultsYRef = useRef(0);
   const [loadingHome, setLoadingHome] = useState(false);
 
@@ -424,12 +426,11 @@ function AppInner() {
 
   // Modals
   const [showNowPlaying, setShowNowPlaying] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
   const [activePlaylist, setActivePlaylist] = useState<Playlist | null>(null);
   const [activePlaylistTracks, setActivePlaylistTracks] = useState<Track[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
   const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>('menu');
-  const prevTabRef = useRef<'home' | 'browse' | 'library' | 'search'>('home');
+  const prevTabRef = useRef<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
   const searchInputRef = useRef<TextInput>(null);
   const shouldFocusSearchRef = useRef(false);
 
@@ -444,7 +445,7 @@ function AppInner() {
   }, [tab]);
 
   const handleTabPress = useCallback(
-    (targetTab: 'home' | 'browse' | 'library' | 'search') => {
+    (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
       const sameTab = tab === targetTab;
       if (!sameTab && targetTab === 'search' && tab !== 'search') {
         prevTabRef.current = tab;
@@ -471,10 +472,11 @@ function AppInner() {
         setLoadingArch(false);
         setYtSearchErr(null);
         searchScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+      } else if (targetTab === 'settings') {
+        settingsScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       }
       setActivePlaylist(null);
       setShowStats(false);
-      setShowSettings(false);
       if (!sameTab) {
         setTab(targetTab);
       }
@@ -3908,7 +3910,11 @@ function AppInner() {
             </View>
           ) : (
             <Text style={styles.headerTitle}>
-              {tab === 'browse' ? (isRTL ? 'الفيديوهات' : 'Videos') : s.tabLibrary}
+              {tab === 'browse'
+                ? (isRTL ? 'الفيديوهات' : 'Videos')
+                : tab === 'settings'
+                  ? s.settings
+                  : s.tabLibrary}
             </Text>
           )}
 
@@ -3958,15 +3964,6 @@ function AppInner() {
                   </Text>
                 </View>
               )}
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => setShowSettings(true)}
-              activeOpacity={0.7}
-              accessibilityLabel={s.settings}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-              style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
-              <SettingsGearIcon size={22} color={colors.text} bgColor={colors.bg} />
             </TouchableOpacity>
           </View>
         </View>
@@ -4832,559 +4829,9 @@ function AppInner() {
             </KeyboardAvoidingView>
           </SafeAreaView>
         </View>
-      </View>
 
-      {/* True Floating Bottom Overlay (transparent, content scrolls edge-to-edge behind pills) */}
-      <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { justifyContent: 'flex-end', backgroundColor: 'transparent', zIndex: 30 }]}>
-        {/* Floating Batch Action Bar for Library Multi-Select (stacks above Mini-Player & Tab Bar) */}
-        {tab === 'library' && librarySection !== 'menu' && librarySection !== 'playlists' && filesSelectMode && (() => {
-          const disabled = selectedFileIds.length === 0;
-          const delColor = isDark ? '#EF4444' : '#DC2626';
-          return (
-            <View
-              style={[
-                isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
-                {
-                  marginHorizontal: 14,
-                  marginBottom: activeYTTrack && !ytExpanded ? 74 : 8,
-                  borderRadius: 20,
-                  backgroundColor: colors.miniBg,
-                  borderWidth: 1,
-                  borderColor: colors.miniBorder,
-                  borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
-                  paddingVertical: 10,
-                  paddingHorizontal: 12,
-                  flexDirection: isRTL ? 'row-reverse' : 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-around',
-                  gap: 8,
-                  shadowColor: '#000',
-                  shadowOpacity: isDark ? 0.45 : 0.14,
-                  shadowRadius: 14,
-                  shadowOffset: { width: 0, height: 6 },
-                },
-              ]}>
-              <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]} />
-              <TouchableOpacity
-                disabled={disabled}
-                onPress={handleBatchShareFiles}
-                activeOpacity={0.75}
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
-                <ShareTrayIcon size={18} color={colors.text} />
-                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
-                  {isRTL ? 'مشاركة' : 'Share'}
-                </Text>
-              </TouchableOpacity>
-              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
-              <TouchableOpacity
-                disabled={disabled}
-                onPress={handleBatchFavoriteFiles}
-                activeOpacity={0.75}
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
-                <HeartVectorIcon size={18} color="#EF4444" filled bgColor={colors.miniBg} />
-                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
-                  {isRTL ? 'المفضلة' : 'Favorite'}
-                </Text>
-              </TouchableOpacity>
-              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
-              <TouchableOpacity
-                disabled={disabled}
-                onPress={handleBatchDeleteFiles}
-                activeOpacity={0.75}
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
-                <TrashIcon size={18} color={delColor} />
-                <Text numberOfLines={1} style={{ color: delColor, fontSize: 13.5, fontWeight: '700' }}>
-                  {isRTL ? 'حذف' : 'Delete'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          );
-        })()}
-
-        {/* Floating Liquid Glass Mini-Player Capsule (Exact Match to Tab Bar) */}
-        {currentTrack && !activeYTTrack && (
-          <View
-            style={[
-              styles.miniOuter,
-              isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
-              {
-                shadowOpacity: isDark ? 0.36 : 0.12,
-                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
-              },
-            ]}>
-            <View style={styles.miniClip}>
-              {IDBlurView ? (
-                <IDBlurView
-                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
-                  blurAlpha={isDark ? 0.92 : 0.96}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
-                ]}
-              />
-              {LinearGradient ? (
-                <LinearGradient
-                  pointerEvents="none"
-                  colors={
-                    isDark
-                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
-                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
-                  }
-                  start={{ x: 0.5, y: 0 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  {
-                    borderRadius: 28,
-                    borderCurve: 'continuous',
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
-                  },
-                ]}
-              />
-              <TouchableOpacity
-                activeOpacity={0.9}
-                onPress={() => setShowNowPlaying(true)}
-                style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
-                  <Artwork uri={currentTrack.artworkURL} size={42} radius={11} accent={theme.accent} iconSize={18} />
-                </View>
-                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                  <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#111827' }]}>
-                    {cleanTrackTitle(currentTrack.title)}
-                  </Text>
-                  <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.68)' : '#4B5563' }]}>
-                    {currentTrack.artist}
-                  </Text>
-                </View>
-                <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
-                  <TouchableOpacity
-                    onPress={togglePlay}
-                    hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
-                    style={{ padding: 8 }}>
-                    {isPlaying
-                      ? <PauseIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />
-                      : <PlayIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />}
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={playNext}
-                    hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
-                    style={{ padding: 8 }}>
-                    <NextIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />
-                  </TouchableOpacity>
-                </View>
-              </TouchableOpacity>
-              <View
-                style={[
-                  styles.miniProgressTrack,
-                  { backgroundColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' },
-                ]}>
-                <MiniProgressBar duration={duration} accent={isDark ? '#22C55E' : '#0B6B32'} />
-              </View>
-            </View>
-          </View>
-        )}
-
-        {/* Persistent Built-in Official YouTube IFrame Player (Full Screen or Mini-Dock) */}
-        <YouTubePlayerModal
-          track={activeYTTrack}
-          expanded={ytExpanded}
-          accent={theme.accent}
-          isRTL={isRTL}
-          isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
-          customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
-          upNextTracks={(() => {
-            const seen = new Set<string>();
-            const list: Track[] = [];
-            for (const cand of [...(speedDialTracks || []), ...(state.recentlyPlayed || []), ...(state.favorites || [])]) {
-              if (!cand?.youtubeVideoId || seen.has(cand.youtubeVideoId)) continue;
-              seen.add(cand.youtubeVideoId);
-              list.push(cand);
-            }
-            return list;
-          })()}
-          onSelectUpNext={(t) => {
-            if (!t) return;
-            setActiveYTTrack(t);
-            setYtExpanded(true);
-            persist((prev) => ({
-              ...prev,
-              recentlyPlayed: [t, ...prev.recentlyPlayed.filter((x) => x.id !== t.id)].slice(0, 40),
-            }));
-          }}
-          onMorePress={(t) => {
-            setContextMenuTrack(t);
-          }}
-          onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
-          onExpand={() => setYtExpanded(true)}
-          onCollapse={() => setYtExpanded(false)}
-          onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
-        />
-
-        {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (WhatsApp Style) */}
-        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent', zIndex: 30, elevation: 10 }}>
-          <View
-            style={[
-              styles.tabBarOuter,
-              isTablet && { maxWidth: 460, width: '100%', alignSelf: 'center' },
-              {
-                shadowOpacity: isDark ? 0.36 : 0.12,
-                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
-              },
-            ]}>
-            <View style={styles.tabBarClip}>
-              {IDBlurView ? (
-                <IDBlurView
-                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
-                  blurAlpha={isDark ? 0.92 : 0.96}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
-                ]}
-              />
-              {LinearGradient ? (
-                <LinearGradient
-                  pointerEvents="none"
-                  colors={
-                    isDark
-                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
-                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
-                  }
-                  start={{ x: 0.5, y: 0 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  {
-                    borderRadius: 30,
-                    borderCurve: 'continuous',
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
-                  },
-                ]}
-              />
-              <View style={[styles.tabBarRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                {(['home', 'browse', 'library', 'search'] as const).map((id) => {
-                  const active = tab === id;
-                  const iconColor = active
-                    ? (isDark ? '#FFFFFF' : '#0B6B32')
-                    : (isDark ? 'rgba(255,255,255,0.82)' : '#1C1C1E');
-                  const activeBg = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(11,107,50,0.13)';
-                  const label =
-                    id === 'home' ? s.tabHome : id === 'browse' ? (isRTL ? 'الفيديوهات' : 'Videos') : id === 'library' ? s.tabLibrary : s.tabSearch;
-                  return (
-                    <TouchableOpacity
-                      key={id}
-                      onPress={() => handleTabPress(id)}
-                      activeOpacity={0.72}
-                      accessibilityLabel={label}
-                      style={[
-                        styles.tabItem,
-                        active && { backgroundColor: activeBg },
-                      ]}>
-                      {id === 'home' && <TabHomeIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'browse' && <TabVideosIcon size={23} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'library' && <TabLibraryIcon size={24} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
-                      {id === 'search' && <TabSearchIcon size={24} color={iconColor} active={active} />}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-          </View>
-        </SafeAreaView>
-      </View>
-
-      {/* Full Now Playing Modal */}
-      <NowPlayingModal
-        visible={showNowPlaying}
-        track={currentTrack}
-        queue={queue}
-        currentIndex={currentIndex}
-        isPlaying={isPlaying}
-        isBuffering={isBuffering}
-        duration={duration}
-        isShuffle={isShuffle}
-        repeatMode={repeatMode}
-        playbackSpeed={playbackSpeed}
-        isFavorite={currentTrack ? isFav(currentTrack.id) : false}
-        isDownloaded={currentTrack ? isDl(currentTrack.id) : false}
-        hapticsEnabled={state.hapticsEnabled}
-        hapticsIntensity={state.hapticsIntensity}
-        onChangeHapticsIntensity={(lv) => {
-          persist((prev) => ({ ...prev, hapticsEnabled: true, hapticsIntensity: lv }));
-          NativeAudio.setHaptics(true, INTENSITY_VAL[lv]);
-        }}
-        supportsHaptics={supportsHaptics}
-        hapticsState={hapticsState}
-        outputLatency={outputLatency}
-        audioDebug={audioDebug}
-        lyrics={currentTrack ? state.customLyrics[currentTrack.id] || '' : ''}
-        accent={theme.accent}
-        isRTL={isRTL}
-        s={s}
-        onClose={() => setShowNowPlaying(false)}
-        onTogglePlay={togglePlay}
-        onNext={playNext}
-        onPrev={playPrev}
-        onSeek={(sec, autoPlay) => {
-          const target = Math.max(0, sec);
-          const now = Date.now();
-          if (seekResumeTimerRef.current) {
-            clearTimeout(seekResumeTimerRef.current);
-            seekResumeTimerRef.current = null;
-          }
-          const wasPaused = !isPlayingRef.current;
-          if (autoPlay && wasPaused) {
-            isPlayingRef.current = true;
-            setIsPlaying(true);
-            setAudioDebug('');
-            toggleGuardUntilRef.current = now + 550;
-            NativeAudio.resume();
-          } else if (isPlayingRef.current) {
-            setAudioDebug('');
-            toggleGuardUntilRef.current = now + 550;
-          }
-          lastSeekAtRef.current = now;
-          lastSeekTargetRef.current = target;
-          seekGuardUntilRef.current = now + 700;
-          lastTimeValRef.current = target;
-          lastTimeEmitRef.current = now;
-          emitPlaybackTime(target);
-          NativeAudio.seek(target);
-        }}
-        onToggleShuffle={() => setIsShuffle((v) => !v)}
-        onCycleRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
-        onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
-        onToggleHaptics={() => persist((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }))}
-        onChangeSpeed={(r) => { setPlaybackSpeed(r); NativeAudio.setRate(r); }}
-        onDownload={() => {
-          if (!currentTrack) return;
-          const t = currentTrack;
-          setShowNowPlaying(false);
-          setDownloadSheetTrack(t);
-        }}
-        onSelectTrack={(t) => playTrack(t, queue)}
-        onClearQueue={() => currentTrack && setQueue([currentTrack])}
-        onMoveQueueItem={handleMoveQueueItem}
-        onRemoveQueueItem={handleRemoveQueueItem}
-        onSaveLyrics={(txt) => {
-          if (!currentTrack) return;
-          markTrackManuallyEdited(currentTrack.id).catch(() => {});
-          persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }));
-        }}
-        onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
-        onSetSleep={handleSetSleep}
-        sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
-      />
-
-      {/* Unified Direct Download Format Picker Sheet (M4A / real MP3 / muxed MP4) */}
-      <FormatDownloadModal
-        visible={Boolean(downloadSheetTrack)}
-        track={downloadSheetTrack}
-        alreadyDownloaded={Boolean(
-          downloadSheetTrack &&
-            state.offlineTracks.some(
-              (x) =>
-                x.id === downloadSheetTrack.id ||
-                (downloadSheetTrack.youtubeVideoId && x.youtubeVideoId === downloadSheetTrack.youtubeVideoId),
-            ),
-        )}
-        accent={theme.accent}
-        isRTL={isRTL}
-        isDark={isDark}
-        onClose={() => setDownloadSheetTrack(null)}
-        onOpenMyFiles={() => {
-          setTab('library');
-          setLibrarySection('downloaded');
-        }}
-        onToast={showToast}
-        onDownloadComplete={(savedTrack, fmtExt, lyricsFound) => {
-          persist((prev) => ({
-            ...prev,
-            offlineTracks: [savedTrack, ...prev.offlineTracks.filter((x) => x.id !== savedTrack.id)],
-          }));
-          NativeStorage.getStorageUsage().then(setStorageBytes).catch(() => {});
-          showToast(
-            isRTL
-              ? `تم الحفظ: ${savedTrack.title} (${fmtExt})${lyricsFound ? ' · الكلمات جاهزة ✓' : ''}`
-              : `Saved: ${savedTrack.title} (${fmtExt})${lyricsFound ? ' · Lyrics ready ✓' : ''}`,
-          );
-        }}
-      />
-
-      {/* Local Listening Stats (Mini Wrapped) */}
-      <StatsModal
-        visible={showStats}
-        accent={theme.accent}
-        bg={theme.bg}
-        cardBg={theme.card}
-        borderColor={theme.border}
-        isRTL={isRTL}
-        onClose={() => setShowStats(false)}
-      />
-
-      {/* Playlist Detail Modal */}
-      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={flushPendingDeleteConfirm} onRequestClose={() => setActivePlaylist(null)}>
-        <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
-          <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
-            <TouchableOpacity onPress={() => setActivePlaylist(null)}>
-              <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.close}</Text>
-            </TouchableOpacity>
-          </View>
-          <ScrollView contentContainerStyle={{ paddingBottom: 60 }}>
-            <View style={{ alignItems: 'center', padding: 20, gap: 12 }}>
-              <Artwork uri={activePlaylist?.artworkURL || activePlaylistTracks[0]?.artworkURL} size={200} radius={16} accent={theme.accent} iconSize={52} />
-              <Text style={{ color: colors.text, fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{activePlaylist?.name}</Text>
-              <TouchableOpacity
-                onPress={() => activePlaylistTracks[0] && playTrack(activePlaylistTracks[0], activePlaylistTracks)}
-                style={[styles.playAllBtn, { backgroundColor: theme.accent }]}>
-                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 16 }}>▶ {s.play}</Text>
-              </TouchableOpacity>
-            </View>
-            {loadingPlaylist ? <ActivityIndicator color={theme.accent} /> : renderTrackList(activePlaylistTracks, true)}
-          </ScrollView>
-          {Boolean(contextMenuTrack) && renderContextMenuContent(true)}
-        </SafeAreaView>
-      </Modal>
-
-      {/* Long-Press / Three-Dots Track Context Menu & Inline Editor (Single Modal) */}
-      <Modal
-        visible={Boolean(contextMenuTrack) && !activePlaylist}
-        animationType="fade"
-        transparent
-        onDismiss={flushPendingDeleteConfirm}
-        onRequestClose={closeContextMenu}>
-        {renderContextMenuContent(false)}
-      </Modal>
-
-      {toastMsg ? (
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            top: 58,
-            alignSelf: 'center',
-            zIndex: 99,
-            backgroundColor: isDark ? 'rgba(28,28,32,0.94)' : 'rgba(24,24,28,0.92)',
-            paddingHorizontal: 16,
-            paddingVertical: 9,
-            borderRadius: 20,
-            borderWidth: 1,
-            borderColor: 'rgba(255,255,255,0.14)',
-            shadowColor: '#000',
-            shadowOpacity: 0.25,
-            shadowRadius: 8,
-            shadowOffset: { width: 0, height: 3 },
-          }}>
-          <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
-        </View>
-      ) : null}
-
-      {/* Add To Playlist Modal */}
-      <Modal visible={Boolean(playlistPickerTrack)} animationType="fade" transparent onRequestClose={() => setPlaylistPickerTrack(null)}>
-        <View style={styles.overlayBg}>
-          <View style={[styles.dialog, { backgroundColor: theme.card }]}>
-            <Text style={styles.dialogTitle}>{s.playlists}</Text>
-            {state.playlists.map((pl) => (
-              <TouchableOpacity
-                key={pl.id}
-                onPress={() => {
-                  if (!playlistPickerTrack) return;
-                  persist((prev) => ({
-                    ...prev,
-                    playlists: prev.playlists.map((p) =>
-                      p.id === pl.id && !p.tracks.some((x) => x.id === playlistPickerTrack.id)
-                        ? { ...p, tracks: [...p.tracks, playlistPickerTrack] }
-                        : p,
-                    ),
-                  }));
-                  setPlaylistPickerTrack(null);
-                }}
-                style={{ paddingVertical: 12, borderBottomWidth: 0.5, borderBottomColor: theme.border }}>
-                <Text style={{ color: colors.text, fontSize: 15, textAlign: isRTL ? 'right' : 'left' }}>{pl.name}</Text>
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity onPress={() => setPlaylistPickerTrack(null)} style={{ marginTop: 12, alignItems: 'center' }}>
-              <Text style={{ color: theme.accent, fontWeight: '700' }}>{s.cancel}</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Direct Audio URL Modal */}
-      <Modal visible={showURLModal} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowURLModal(false)}>
-        <SafeAreaView style={[styles.root, { backgroundColor: theme.bg, padding: 18 }]}>
-          <View style={[styles.modalHead, { borderBottomColor: theme.border, marginBottom: 12 }]}>
-            <TouchableOpacity onPress={() => setShowURLModal(false)}>
-              <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.cancel}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => {
-                const u = urlInput.trim();
-                if (!u.startsWith('http')) return;
-                const tr: Track = {
-                  id: `direct-${Date.now()}`,
-                  title: urlTitle.trim() || u.split('/').pop() || 'Audio',
-                  artist: urlArtist.trim() || 'Direct Audio',
-                  album: 'Direct Link',
-                  duration: 0,
-                  genre: 'Audio',
-                  streamURL: u,
-                  downloadURL: urlSaveOffline ? u : undefined,
-                  isDownloadable: urlSaveOffline,
-                  source: 'local',
-                };
-                if (urlSaveOffline) startDownload(tr);
-                else persist((prev) => ({ ...prev, offlineTracks: [tr, ...prev.offlineTracks] }));
-                setUrlInput(''); setUrlTitle(''); setUrlArtist(''); setShowURLModal(false);
-              }}>
-              <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.add}</Text>
-            </TouchableOpacity>
-          </View>
-          <View style={{ gap: 12, paddingHorizontal: 16 }}>
-            <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{s.urlHint}</Text>
-            <TextInput value={urlInput} onChangeText={setUrlInput} placeholder="https://example.com/audio.mp3" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} autoCapitalize="none" />
-            <TextInput value={urlTitle} onChangeText={setUrlTitle} placeholder="Title" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} />
-            <TextInput value={urlArtist} onChangeText={setUrlArtist} placeholder="Artist" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} />
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ color: colors.text, fontSize: 15 }}>{s.saveOffline}</Text>
-              <Switch value={urlSaveOffline} onValueChange={setUrlSaveOffline} trackColor={{ true: theme.accent }} />
-            </View>
-          </View>
-        </SafeAreaView>
-      </Modal>
-
-      {/* Settings Modal */}
-      <Modal visible={showSettings} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowSettings(false)}>
-        <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
-          <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
-            <Text style={{ color: colors.text, fontSize: 18, fontWeight: '700' }}>{s.settings}</Text>
-            <TouchableOpacity onPress={() => setShowSettings(false)}>
-              <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.done}</Text>
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 60, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
+        <View style={{ flex: 1, display: tab === 'settings' ? 'flex' : 'none' }}>
+          <ScrollView ref={settingsScrollRef} contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: currentTrack || activeYTTrack ? 176 : 104, width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
             {/* iD Music Account & Cloud Sync */}
             <View style={[styles.setCard, { backgroundColor: theme.card }]}>
               <Text style={[styles.setHead, { textTransform: 'none', textAlign: isRTL ? 'right' : 'left' }]}>
@@ -5836,6 +5283,92 @@ function AppInner() {
                         : (isRTL ? 'دخول' : 'Sign in')}
                     </Text>
                   </TouchableOpacity>
+                  {(!ytmConnected || ytmAuthExpired) && NativeBrowser?.isAvailable ? (
+                    <TouchableOpacity
+                      onPress={() => {
+                        ytmBrowserAuthPendingRef.current = true;
+                        showToast(
+                          isRTL
+                            ? 'سجّل الدخول من Google ثم أغلق المتصفح'
+                            : 'Sign in with Google, then close the browser',
+                        );
+                        NativeBrowser.openBrowser(
+                          'https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&continue=https%3A%2F%2Fwww.youtube.com%2F',
+                        );
+                        // Poll shared WKWebsiteDataStore cookies while user completes Google Sign-In
+                        let attempts = 0;
+                        const maxAttempts = 40; // ~2 minutes
+                        const timer = setInterval(async () => {
+                          attempts += 1;
+                          if (!ytmBrowserAuthPendingRef.current || attempts > maxAttempts) {
+                            clearInterval(timer);
+                            ytmBrowserAuthPendingRef.current = false;
+                            return;
+                          }
+                          try {
+                            const res = await NativeYouTubeAuth?.getYouTubeMusicCookies?.();
+                            const ok = Boolean(
+                              res?.signedIn ||
+                                res?.loggedIn ||
+                                (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader && /SAPISID=|__Secure-3PAPISID=|SID=/.test(res.cookieHeader)),
+                            );
+                            if (!ok) return;
+                            clearInterval(timer);
+                            ytmBrowserAuthPendingRef.current = false;
+                            await savePersistedYouTubeMusicCookies(res);
+                            setYtmConnected(true);
+                            setYtmAuthExpired(false);
+                            showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
+                            const { history, home, status, reason, historyCount } = await fetchYouTubeMusicPersonalTracks(27);
+                            setYtmDiagReason(reason || '');
+                            if (status === 'ok') {
+                              const combined: Track[] = [];
+                              const seen = new Set<string>();
+                              for (const t of [...home, ...history]) {
+                                if (!t?.id || seen.has(t.id)) continue;
+                                seen.add(t.id);
+                                combined.push(t);
+                              }
+                              if (combined.length > 0) {
+                                setYtmPersonalTracks(combined);
+                                setYtmSyncCount(historyCount || combined.length);
+                                const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
+                                persist((prev) => ({
+                                  ...prev,
+                                  recentlyPlayed: [
+                                    ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
+                                    ...prev.recentlyPlayed,
+                                  ].slice(0, 40),
+                                }));
+                              }
+                            }
+                          } catch {}
+                        }, 3000);
+                      }}
+                      style={[
+                        styles.setRow,
+                        {
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          paddingVertical: 9,
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: theme.border,
+                        },
+                      ]}>
+                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                        <Text style={{ color: colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                          {isRTL ? 'تسجيل دخول متوافق (iPad / Google)' : 'Compatible Sign-In (iPad / Google)'}
+                        </Text>
+                        <Text style={{ color: colors.textSecondary, fontSize: 11.5, marginTop: 2, textAlign: isRTL ? 'right' : 'left' }}>
+                          {isRTL
+                            ? 'يتجاوز رسالة "not optimized for your browser" على الآيباد'
+                            : 'Bypasses "not optimized for your browser" on iPad'}
+                        </Text>
+                      </View>
+                      <Text style={{ color: theme.accent, fontSize: 12.5, fontWeight: '700' }}>
+                        {isRTL ? 'فتح' : 'Open'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
                   {ytmConnected ? (
                     <TouchableOpacity
                       disabled={ytmRefreshing}
@@ -5987,29 +5520,559 @@ function AppInner() {
             </View>
           </ScrollView>
 
-          {toastMsg ? (
-            <View
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                top: 18,
-                alignSelf: 'center',
-                zIndex: 99,
-                backgroundColor: isDark ? 'rgba(28,28,32,0.94)' : 'rgba(24,24,28,0.92)',
-                paddingHorizontal: 16,
-                paddingVertical: 9,
-                borderRadius: 20,
-                borderWidth: 1,
-                borderColor: 'rgba(255,255,255,0.14)',
-                shadowColor: '#000',
-                shadowOpacity: 0.25,
-                shadowRadius: 8,
-                shadowOffset: { width: 0, height: 3 },
-              }}>
-              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
-            </View>
-          ) : null}
+        </View>
+      </View>
 
+      {/* True Floating Bottom Overlay (transparent, content scrolls edge-to-edge behind pills) */}
+      <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { justifyContent: 'flex-end', backgroundColor: 'transparent', zIndex: 30 }]}>
+        {/* Floating Batch Action Bar for Library Multi-Select (stacks above Mini-Player & Tab Bar) */}
+        {tab === 'library' && librarySection !== 'menu' && librarySection !== 'playlists' && filesSelectMode && (() => {
+          const disabled = selectedFileIds.length === 0;
+          const delColor = isDark ? '#EF4444' : '#DC2626';
+          return (
+            <View
+              style={[
+                isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
+                {
+                  marginHorizontal: 14,
+                  marginBottom: activeYTTrack && !ytExpanded ? 74 : 8,
+                  borderRadius: 20,
+                  backgroundColor: colors.miniBg,
+                  borderWidth: 1,
+                  borderColor: colors.miniBorder,
+                  borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
+                  paddingVertical: 10,
+                  paddingHorizontal: 12,
+                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-around',
+                  gap: 8,
+                  shadowColor: '#000',
+                  shadowOpacity: isDark ? 0.45 : 0.14,
+                  shadowRadius: 14,
+                  shadowOffset: { width: 0, height: 6 },
+                },
+              ]}>
+              <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]} />
+              <TouchableOpacity
+                disabled={disabled}
+                onPress={handleBatchShareFiles}
+                activeOpacity={0.75}
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                <ShareTrayIcon size={18} color={colors.text} />
+                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
+                  {isRTL ? 'مشاركة' : 'Share'}
+                </Text>
+              </TouchableOpacity>
+              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
+              <TouchableOpacity
+                disabled={disabled}
+                onPress={handleBatchFavoriteFiles}
+                activeOpacity={0.75}
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                <HeartVectorIcon size={18} color="#EF4444" filled bgColor={colors.miniBg} />
+                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
+                  {isRTL ? 'المفضلة' : 'Favorite'}
+                </Text>
+              </TouchableOpacity>
+              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
+              <TouchableOpacity
+                disabled={disabled}
+                onPress={handleBatchDeleteFiles}
+                activeOpacity={0.75}
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                <TrashIcon size={18} color={delColor} />
+                <Text numberOfLines={1} style={{ color: delColor, fontSize: 13.5, fontWeight: '700' }}>
+                  {isRTL ? 'حذف' : 'Delete'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })()}
+
+        {/* Floating Liquid Glass Mini-Player Capsule (Exact Match to Tab Bar) */}
+        {currentTrack && !activeYTTrack && (
+          <View
+            style={[
+              styles.miniOuter,
+              isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
+              {
+                shadowOpacity: isDark ? 0.36 : 0.12,
+                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
+              },
+            ]}>
+            <View style={styles.miniClip}>
+              {IDBlurView ? (
+                <IDBlurView
+                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
+                  blurAlpha={isDark ? 0.92 : 0.96}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
+                ]}
+              />
+              {LinearGradient ? (
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={
+                    isDark
+                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
+                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
+                  }
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  {
+                    borderRadius: 28,
+                    borderCurve: 'continuous',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
+                  },
+                ]}
+              />
+              <TouchableOpacity
+                activeOpacity={0.9}
+                onPress={() => setShowNowPlaying(true)}
+                style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
+                  <Artwork uri={currentTrack.artworkURL} size={42} radius={11} accent={theme.accent} iconSize={18} />
+                </View>
+                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                  <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#111827' }]}>
+                    {cleanTrackTitle(currentTrack.title)}
+                  </Text>
+                  <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.68)' : '#4B5563' }]}>
+                    {currentTrack.artist}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
+                  <TouchableOpacity
+                    onPress={togglePlay}
+                    hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
+                    style={{ padding: 8 }}>
+                    {isPlaying
+                      ? <PauseIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />
+                      : <PlayIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={playNext}
+                    hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
+                    style={{ padding: 8 }}>
+                    <NextIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />
+                  </TouchableOpacity>
+                </View>
+              </TouchableOpacity>
+              <View
+                style={[
+                  styles.miniProgressTrack,
+                  { backgroundColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' },
+                ]}>
+                <MiniProgressBar duration={duration} accent={isDark ? '#22C55E' : '#0B6B32'} />
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Persistent Built-in Official YouTube IFrame Player (Full Screen or Mini-Dock) */}
+        <YouTubePlayerModal
+          track={activeYTTrack}
+          expanded={ytExpanded}
+          accent={theme.accent}
+          isRTL={isRTL}
+          isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
+          customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
+          upNextTracks={(() => {
+            const seen = new Set<string>();
+            const list: Track[] = [];
+            for (const cand of [...(speedDialTracks || []), ...(state.recentlyPlayed || []), ...(state.favorites || [])]) {
+              if (!cand?.youtubeVideoId || seen.has(cand.youtubeVideoId)) continue;
+              seen.add(cand.youtubeVideoId);
+              list.push(cand);
+            }
+            return list;
+          })()}
+          onSelectUpNext={(t) => {
+            if (!t) return;
+            setActiveYTTrack(t);
+            setYtExpanded(true);
+            persist((prev) => ({
+              ...prev,
+              recentlyPlayed: [t, ...prev.recentlyPlayed.filter((x) => x.id !== t.id)].slice(0, 40),
+            }));
+          }}
+          onMorePress={(t) => {
+            setContextMenuTrack(t);
+          }}
+          onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
+          onExpand={() => setYtExpanded(true)}
+          onCollapse={() => setYtExpanded(false)}
+          onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
+        />
+
+        {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (WhatsApp Style) */}
+        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent', zIndex: 30, elevation: 10 }}>
+          <View
+            style={[
+              styles.tabBarOuter,
+              isTablet && { maxWidth: 520, width: '100%', alignSelf: 'center' },
+              {
+                shadowOpacity: isDark ? 0.36 : 0.12,
+                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
+              },
+            ]}>
+            <View style={styles.tabBarClip}>
+              {IDBlurView ? (
+                <IDBlurView
+                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
+                  blurAlpha={isDark ? 0.92 : 0.96}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
+                ]}
+              />
+              {LinearGradient ? (
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={
+                    isDark
+                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
+                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
+                  }
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  {
+                    borderRadius: 30,
+                    borderCurve: 'continuous',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
+                  },
+                ]}
+              />
+              <View style={[styles.tabBarRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                {(['home', 'browse', 'library', 'search', 'settings'] as const).map((id) => {
+                  const active = tab === id;
+                  const iconColor = active
+                    ? (isDark ? '#FFFFFF' : '#0B6B32')
+                    : (isDark ? 'rgba(255,255,255,0.82)' : '#1C1C1E');
+                  const activeBg = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(11,107,50,0.13)';
+                  const label =
+                    id === 'home'
+                      ? s.tabHome
+                      : id === 'browse'
+                        ? (isRTL ? 'الفيديوهات' : 'Videos')
+                        : id === 'library'
+                          ? s.tabLibrary
+                          : id === 'search'
+                            ? s.tabSearch
+                            : s.settings;
+                  return (
+                    <TouchableOpacity
+                      key={id}
+                      onPress={() => handleTabPress(id)}
+                      activeOpacity={0.72}
+                      accessibilityLabel={label}
+                      style={[
+                        styles.tabItem,
+                        active && { backgroundColor: activeBg },
+                      ]}>
+                      {id === 'home' && <TabHomeIcon size={23} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
+                      {id === 'browse' && <TabVideosIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
+                      {id === 'library' && <TabLibraryIcon size={23} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
+                      {id === 'search' && <TabSearchIcon size={23} color={iconColor} active={active} />}
+                      {id === 'settings' && <TabSettingsIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1C1C1E' : '#FFFFFF'} />}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          </View>
+        </SafeAreaView>
+      </View>
+
+      {/* Full Now Playing Modal */}
+      <NowPlayingModal
+        visible={showNowPlaying}
+        track={currentTrack}
+        queue={queue}
+        currentIndex={currentIndex}
+        isPlaying={isPlaying}
+        isBuffering={isBuffering}
+        duration={duration}
+        isShuffle={isShuffle}
+        repeatMode={repeatMode}
+        playbackSpeed={playbackSpeed}
+        isFavorite={currentTrack ? isFav(currentTrack.id) : false}
+        isDownloaded={currentTrack ? isDl(currentTrack.id) : false}
+        hapticsEnabled={state.hapticsEnabled}
+        hapticsIntensity={state.hapticsIntensity}
+        onChangeHapticsIntensity={(lv) => {
+          persist((prev) => ({ ...prev, hapticsEnabled: true, hapticsIntensity: lv }));
+          NativeAudio.setHaptics(true, INTENSITY_VAL[lv]);
+        }}
+        supportsHaptics={supportsHaptics}
+        hapticsState={hapticsState}
+        outputLatency={outputLatency}
+        audioDebug={audioDebug}
+        lyrics={currentTrack ? state.customLyrics[currentTrack.id] || '' : ''}
+        accent={theme.accent}
+        isRTL={isRTL}
+        s={s}
+        onClose={() => setShowNowPlaying(false)}
+        onTogglePlay={togglePlay}
+        onNext={playNext}
+        onPrev={playPrev}
+        onSeek={(sec, autoPlay) => {
+          const target = Math.max(0, sec);
+          const now = Date.now();
+          if (seekResumeTimerRef.current) {
+            clearTimeout(seekResumeTimerRef.current);
+            seekResumeTimerRef.current = null;
+          }
+          const wasPaused = !isPlayingRef.current;
+          if (autoPlay && wasPaused) {
+            isPlayingRef.current = true;
+            setIsPlaying(true);
+            setAudioDebug('');
+            toggleGuardUntilRef.current = now + 550;
+            NativeAudio.resume();
+          } else if (isPlayingRef.current) {
+            setAudioDebug('');
+            toggleGuardUntilRef.current = now + 550;
+          }
+          lastSeekAtRef.current = now;
+          lastSeekTargetRef.current = target;
+          seekGuardUntilRef.current = now + 700;
+          lastTimeValRef.current = target;
+          lastTimeEmitRef.current = now;
+          emitPlaybackTime(target);
+          NativeAudio.seek(target);
+        }}
+        onToggleShuffle={() => setIsShuffle((v) => !v)}
+        onCycleRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
+        onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
+        onToggleHaptics={() => persist((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }))}
+        onChangeSpeed={(r) => { setPlaybackSpeed(r); NativeAudio.setRate(r); }}
+        onDownload={() => {
+          if (!currentTrack) return;
+          const t = currentTrack;
+          setShowNowPlaying(false);
+          setDownloadSheetTrack(t);
+        }}
+        onSelectTrack={(t) => playTrack(t, queue)}
+        onClearQueue={() => currentTrack && setQueue([currentTrack])}
+        onMoveQueueItem={handleMoveQueueItem}
+        onRemoveQueueItem={handleRemoveQueueItem}
+        onSaveLyrics={(txt) => {
+          if (!currentTrack) return;
+          markTrackManuallyEdited(currentTrack.id).catch(() => {});
+          persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }));
+        }}
+        onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
+        onSetSleep={handleSetSleep}
+        sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
+      />
+
+      {/* Unified Direct Download Format Picker Sheet (M4A / real MP3 / muxed MP4) */}
+      <FormatDownloadModal
+        visible={Boolean(downloadSheetTrack)}
+        track={downloadSheetTrack}
+        alreadyDownloaded={Boolean(
+          downloadSheetTrack &&
+            state.offlineTracks.some(
+              (x) =>
+                x.id === downloadSheetTrack.id ||
+                (downloadSheetTrack.youtubeVideoId && x.youtubeVideoId === downloadSheetTrack.youtubeVideoId),
+            ),
+        )}
+        accent={theme.accent}
+        isRTL={isRTL}
+        isDark={isDark}
+        onClose={() => setDownloadSheetTrack(null)}
+        onOpenMyFiles={() => {
+          setTab('library');
+          setLibrarySection('downloaded');
+        }}
+        onToast={showToast}
+        onDownloadComplete={(savedTrack, fmtExt, lyricsFound) => {
+          persist((prev) => ({
+            ...prev,
+            offlineTracks: [savedTrack, ...prev.offlineTracks.filter((x) => x.id !== savedTrack.id)],
+          }));
+          NativeStorage.getStorageUsage().then(setStorageBytes).catch(() => {});
+          showToast(
+            isRTL
+              ? `تم الحفظ: ${savedTrack.title} (${fmtExt})${lyricsFound ? ' · الكلمات جاهزة ✓' : ''}`
+              : `Saved: ${savedTrack.title} (${fmtExt})${lyricsFound ? ' · Lyrics ready ✓' : ''}`,
+          );
+        }}
+      />
+
+      {/* Local Listening Stats (Mini Wrapped) */}
+      <StatsModal
+        visible={showStats}
+        accent={theme.accent}
+        bg={theme.bg}
+        cardBg={theme.card}
+        borderColor={theme.border}
+        isRTL={isRTL}
+        onClose={() => setShowStats(false)}
+      />
+
+      {/* Playlist Detail Modal */}
+      <Modal visible={Boolean(activePlaylist)} animationType="slide" presentationStyle="pageSheet" onDismiss={flushPendingDeleteConfirm} onRequestClose={() => setActivePlaylist(null)}>
+        <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
+          <View style={[styles.modalHead, { borderBottomColor: theme.border }]}>
+            <TouchableOpacity onPress={() => setActivePlaylist(null)}>
+              <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.close}</Text>
+            </TouchableOpacity>
+          </View>
+          <ScrollView contentContainerStyle={{ paddingBottom: 60 }}>
+            <View style={{ alignItems: 'center', padding: 20, gap: 12 }}>
+              <Artwork uri={activePlaylist?.artworkURL || activePlaylistTracks[0]?.artworkURL} size={200} radius={16} accent={theme.accent} iconSize={52} />
+              <Text style={{ color: colors.text, fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{activePlaylist?.name}</Text>
+              <TouchableOpacity
+                onPress={() => activePlaylistTracks[0] && playTrack(activePlaylistTracks[0], activePlaylistTracks)}
+                style={[styles.playAllBtn, { backgroundColor: theme.accent }]}>
+                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 16 }}>▶ {s.play}</Text>
+              </TouchableOpacity>
+            </View>
+            {loadingPlaylist ? <ActivityIndicator color={theme.accent} /> : renderTrackList(activePlaylistTracks, true)}
+          </ScrollView>
+          {Boolean(contextMenuTrack) && renderContextMenuContent(true)}
+        </SafeAreaView>
+      </Modal>
+
+      {/* Long-Press / Three-Dots Track Context Menu & Inline Editor (Single Modal) */}
+      <Modal
+        visible={Boolean(contextMenuTrack) && !activePlaylist}
+        animationType="fade"
+        transparent
+        onDismiss={flushPendingDeleteConfirm}
+        onRequestClose={closeContextMenu}>
+        {renderContextMenuContent(false)}
+      </Modal>
+
+      {toastMsg ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 58,
+            alignSelf: 'center',
+            zIndex: 99,
+            backgroundColor: isDark ? 'rgba(28,28,32,0.94)' : 'rgba(24,24,28,0.92)',
+            paddingHorizontal: 16,
+            paddingVertical: 9,
+            borderRadius: 20,
+            borderWidth: 1,
+            borderColor: 'rgba(255,255,255,0.14)',
+            shadowColor: '#000',
+            shadowOpacity: 0.25,
+            shadowRadius: 8,
+            shadowOffset: { width: 0, height: 3 },
+          }}>
+          <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
+        </View>
+      ) : null}
+
+      {/* Add To Playlist Modal */}
+      <Modal visible={Boolean(playlistPickerTrack)} animationType="fade" transparent onRequestClose={() => setPlaylistPickerTrack(null)}>
+        <View style={styles.overlayBg}>
+          <View style={[styles.dialog, { backgroundColor: theme.card }]}>
+            <Text style={styles.dialogTitle}>{s.playlists}</Text>
+            {state.playlists.map((pl) => (
+              <TouchableOpacity
+                key={pl.id}
+                onPress={() => {
+                  if (!playlistPickerTrack) return;
+                  persist((prev) => ({
+                    ...prev,
+                    playlists: prev.playlists.map((p) =>
+                      p.id === pl.id && !p.tracks.some((x) => x.id === playlistPickerTrack.id)
+                        ? { ...p, tracks: [...p.tracks, playlistPickerTrack] }
+                        : p,
+                    ),
+                  }));
+                  setPlaylistPickerTrack(null);
+                }}
+                style={{ paddingVertical: 12, borderBottomWidth: 0.5, borderBottomColor: theme.border }}>
+                <Text style={{ color: colors.text, fontSize: 15, textAlign: isRTL ? 'right' : 'left' }}>{pl.name}</Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity onPress={() => setPlaylistPickerTrack(null)} style={{ marginTop: 12, alignItems: 'center' }}>
+              <Text style={{ color: theme.accent, fontWeight: '700' }}>{s.cancel}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Direct Audio URL Modal */}
+      <Modal visible={showURLModal} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowURLModal(false)}>
+        <SafeAreaView style={[styles.root, { backgroundColor: theme.bg, padding: 18 }]}>
+          <View style={[styles.modalHead, { borderBottomColor: theme.border, marginBottom: 12 }]}>
+            <TouchableOpacity onPress={() => setShowURLModal(false)}>
+              <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.cancel}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                const u = urlInput.trim();
+                if (!u.startsWith('http')) return;
+                const tr: Track = {
+                  id: `direct-${Date.now()}`,
+                  title: urlTitle.trim() || u.split('/').pop() || 'Audio',
+                  artist: urlArtist.trim() || 'Direct Audio',
+                  album: 'Direct Link',
+                  duration: 0,
+                  genre: 'Audio',
+                  streamURL: u,
+                  downloadURL: urlSaveOffline ? u : undefined,
+                  isDownloadable: urlSaveOffline,
+                  source: 'local',
+                };
+                if (urlSaveOffline) startDownload(tr);
+                else persist((prev) => ({ ...prev, offlineTracks: [tr, ...prev.offlineTracks] }));
+                setUrlInput(''); setUrlTitle(''); setUrlArtist(''); setShowURLModal(false);
+              }}>
+              <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>{s.add}</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={{ gap: 12, paddingHorizontal: 16 }}>
+            <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{s.urlHint}</Text>
+            <TextInput value={urlInput} onChangeText={setUrlInput} placeholder="https://example.com/audio.mp3" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} autoCapitalize="none" />
+            <TextInput value={urlTitle} onChangeText={setUrlTitle} placeholder="Title" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} />
+            <TextInput value={urlArtist} onChangeText={setUrlArtist} placeholder="Artist" placeholderTextColor={colors.placeholder} style={[styles.input, { backgroundColor: theme.card, color: colors.text }]} />
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ color: colors.text, fontSize: 15 }}>{s.saveOffline}</Text>
+              <Switch value={urlSaveOffline} onValueChange={setUrlSaveOffline} trackColor={{ true: theme.accent }} />
+            </View>
+          </View>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Accent Color Picker Overlay (global above tab bar) */}
           {/* iOS-Style 12x10 Grid Color Picker Sheet */}
           {showAccentPicker && (
             <View style={[styles.sheetOverlayAbs, { justifyContent: 'flex-end', paddingHorizontal: 0 }]}>
@@ -6123,8 +6186,6 @@ function AppInner() {
               </View>
             </View>
           )}
-        </SafeAreaView>
-      </Modal>
 
       {/* Notification Center Modal (OTA Updates & Alerts) */}
       <Modal

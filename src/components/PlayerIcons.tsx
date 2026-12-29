@@ -152,6 +152,94 @@ interface TabIconProps {
   bgColor?: string;
 }
 
+/** Crisp Settings gear tab icon: solid filled when active, clean outline when inactive */
+export const TabSettingsIcon: React.FC<TabIconProps> = ({ size = 23, color, active, bgColor = '#FFFFFF' }) => {
+  const stroke = 1.9;
+  const outer = size * 0.72;
+  const inner = size * 0.28;
+  const toothW = Math.max(3.2, size * 0.17);
+  const toothH = size * 0.96;
+  const angles = ['0deg', '45deg', '90deg', '135deg'];
+
+  if (active) {
+    return (
+      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+        {angles.map((deg) => (
+          <View
+            key={deg}
+            style={{
+              position: 'absolute',
+              width: toothW,
+              height: toothH,
+              borderRadius: toothW * 0.35,
+              backgroundColor: color,
+              transform: [{ rotate: deg }],
+            }}
+          />
+        ))}
+        <View
+          style={{
+            width: outer,
+            height: outer,
+            borderRadius: outer / 2,
+            backgroundColor: color,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}>
+          <View
+            style={{
+              width: inner,
+              height: inner,
+              borderRadius: inner / 2,
+              backgroundColor: bgColor,
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {angles.map((deg) => (
+        <View
+          key={deg}
+          style={{
+            position: 'absolute',
+            width: toothW * 0.92,
+            height: toothH,
+            borderRadius: toothW * 0.35,
+            borderWidth: stroke * 0.82,
+            borderColor: color,
+            transform: [{ rotate: deg }],
+          }}
+        />
+      ))}
+      <View
+        style={{
+          width: outer,
+          height: outer,
+          borderRadius: outer / 2,
+          backgroundColor: bgColor,
+          borderWidth: stroke,
+          borderColor: color,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        <View
+          style={{
+            width: inner,
+            height: inner,
+            borderRadius: inner / 2,
+            borderWidth: stroke,
+            borderColor: color,
+          }}
+        />
+      </View>
+    </View>
+  );
+};
+
 /** Instagram-style Home icon: solid filled when active, clean outline when inactive */
 export const TabHomeIcon: React.FC<TabIconProps> = ({ size = 22, color, active, bgColor = '#000000' }) => {
   const stroke = 1.9;
