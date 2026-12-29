@@ -1,0 +1,16 @@
+name: Actions Quota Probe (v3-native-ipa only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner to probe"
+        required: false
+        default: "ubuntu-latest"
+        type: string
+
+jobs:
+  probe:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    steps:
+      - run: echo "RUNNER_ALIVE $(uname -a)"
