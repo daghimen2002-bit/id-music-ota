@@ -1,10 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Artwork } from './Artwork';
 import { DownloadedCheckBadge, HeartVectorIcon, MoreDotsIcon, NextIcon, TrashIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
 import { NativeHaptics } from '../services/nativeV3';
+
+let activeSwipeClose: (() => void) | null = null;
 
 interface Props {
   track: Track;
@@ -63,27 +65,64 @@ export const TrackRow: React.FC<Props> = React.memo(({
   maxRevealRef.current = maxReveal;
   isRTLRef.current = isRTL;
 
+  const closeSelfRef = useRef<() => void>(() => {});
+  const didSwipeRef = useRef(false);
+
   const snapRow = (open: boolean) => {
+    if (open) {
+      if (activeSwipeClose && activeSwipeClose !== closeSelfRef.current) {
+        activeSwipeClose();
+      }
+      activeSwipeClose = closeSelfRef.current;
+    } else if (activeSwipeClose === closeSelfRef.current) {
+      activeSwipeClose = null;
+    }
     swipeOpenRef.current = open;
     setSwipeOpen(open);
     const target = open ? (isRTLRef.current ? maxRevealRef.current : -maxRevealRef.current) : 0;
     Animated.spring(translateX, {
       toValue: target,
       damping: 20,
-      stiffness: 240,
-      mass: 0.7,
+      stiffness: 260,
+      mass: 0.65,
       useNativeDriver: true,
     }).start();
   };
 
+  closeSelfRef.current = () => {
+    if (swipeOpenRef.current) {
+      snapRow(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (activeSwipeClose === closeSelfRef.current) {
+        activeSwipeClose = null;
+      }
+    };
+  }, []);
+
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
+      onStartShouldSetPanResponderCapture: () => false,
       onMoveShouldSetPanResponder: (_evt, g) =>
         swipeEnabledRef.current &&
-        Math.abs(g.dx) > 12 &&
-        Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
-      onPanResponderTerminationRequest: () => true,
+        Math.abs(g.dx) > 6 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.1,
+      onMoveShouldSetPanResponderCapture: (_evt, g) =>
+        swipeEnabledRef.current &&
+        Math.abs(g.dx) > 6 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
+      onPanResponderGrant: () => {
+        didSwipeRef.current = true;
+        if (activeSwipeClose && activeSwipeClose !== closeSelfRef.current) {
+          activeSwipeClose();
+        }
+      },
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
       onPanResponderMove: (_evt, g) => {
         const limit = maxRevealRef.current;
         const base = swipeOpenRef.current ? (isRTLRef.current ? limit : -limit) : 0;
@@ -95,8 +134,8 @@ export const TrackRow: React.FC<Props> = React.memo(({
         }
       },
       onPanResponderRelease: (_evt, g) => {
-        const opening = isRTLRef.current ? g.dx > 36 || g.vx > 0.4 : g.dx < -36 || g.vx < -0.4;
-        const closing = isRTLRef.current ? g.dx < -24 || g.vx < -0.35 : g.dx > 24 || g.vx > 0.35;
+        const opening = isRTLRef.current ? g.dx > 28 || g.vx > 0.28 : g.dx < -28 || g.vx < -0.28;
+        const closing = isRTLRef.current ? g.dx < -20 || g.vx < -0.28 : g.dx > 20 || g.vx > 0.28;
         if (closing) {
           snapRow(false);
         } else if (opening) {
@@ -105,8 +144,14 @@ export const TrackRow: React.FC<Props> = React.memo(({
         } else {
           snapRow(swipeOpenRef.current);
         }
+        setTimeout(() => {
+          didSwipeRef.current = false;
+        }, 80);
       },
-      onPanResponderTerminate: () => snapRow(swipeOpenRef.current),
+      onPanResponderTerminate: () => {
+        snapRow(swipeOpenRef.current);
+        didSwipeRef.current = false;
+      },
     }),
   ).current;
 
@@ -143,8 +188,13 @@ export const TrackRow: React.FC<Props> = React.memo(({
     <TouchableOpacity
       activeOpacity={0.72}
       onPress={() => {
+        if (didSwipeRef.current) return;
         if (swipeOpenRef.current) {
           snapRow(false);
+          return;
+        }
+        if (activeSwipeClose) {
+          activeSwipeClose();
           return;
         }
         onPress();
