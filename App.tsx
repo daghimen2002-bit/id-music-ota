@@ -29,6 +29,7 @@ import {
   ArchiveIcon,
   CheckIcon,
   ChevronIcon,
+  FaceIdIcon,
   GlobeSvgIcon,
   HardDriveIcon,
   MoonIcon,
@@ -79,6 +80,7 @@ import {
   NativeAudioEngine,
   NativeAudioTools,
   NativeBackgroundDownload,
+  NativeDevice,
   NativeFileSystem,
   NativeHaptics,
   NativeIncomingMedia,
@@ -369,6 +371,66 @@ function AppInner() {
     return () => clearTimeout(t);
   }, [bootSplashReady]);
   const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
+  const [faceIdEnabled, setFaceIdEnabled] = useState<boolean>(() => {
+    try {
+      return FastKV.getString('idmusic_faceid_lock_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [appLocked, setAppLocked] = useState<boolean>(() => {
+    try {
+      return FastKV.getString('idmusic_faceid_lock_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [faceIdBusy, setFaceIdBusy] = useState(false);
+  const faceIdBgAtRef = useRef<number>(0);
+
+  const triggerFaceIdUnlock = useCallback(async () => {
+    if (!NativeDevice?.authenticateBiometrics || faceIdBusy) {
+      if (!NativeDevice?.authenticateBiometrics) setAppLocked(false);
+      return;
+    }
+    setFaceIdBusy(true);
+    try {
+      const res = await NativeDevice.authenticateBiometrics(
+        stateRef.current.language === 'ar' ? 'فتح تطبيق ID Music' : 'Unlock ID Music',
+      );
+      if (res?.success || res?.biometryType === 'none') {
+        setAppLocked(false);
+      }
+    } catch {
+      // keep locked until user retries or authenticates
+    } finally {
+      setFaceIdBusy(false);
+    }
+  }, [faceIdBusy]);
+
+  useEffect(() => {
+    if (!faceIdEnabled || !appLocked) return;
+    const t = setTimeout(() => {
+      triggerFaceIdUnlock();
+    }, 280);
+    return () => clearTimeout(t);
+  }, [faceIdEnabled, appLocked, triggerFaceIdUnlock]);
+
+  useEffect(() => {
+    if (!faceIdEnabled) return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background') {
+        faceIdBgAtRef.current = Date.now();
+      } else if (nextState === 'active' && faceIdBgAtRef.current > 0) {
+        const awayMs = Date.now() - faceIdBgAtRef.current;
+        faceIdBgAtRef.current = 0;
+        if (awayMs > 25000) {
+          setAppLocked(true);
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [faceIdEnabled]);
 
   // Playback state
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
@@ -5808,6 +5870,58 @@ function AppInner() {
                       </TouchableOpacity>
                     </>
                   ) : null}
+
+                  {NativeDevice?.authenticateBiometrics ? (
+                    <>
+                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
+                        <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>
+                          <FaceIdIcon size={18} color={isDark ? '#60A5FA' : '#2563EB'} />
+                        </SettingsIconBadge>
+                        <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                          <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                            {isRTL ? 'قفل التطبيق بـ Face ID' : 'Face ID Lock'}
+                          </Text>
+                          <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                            {isRTL ? 'حماية التطبيق ببصمة الوجه أو رمز الجهاز' : 'Protect app with Face ID or passcode'}
+                          </Text>
+                        </View>
+                        <Switch
+                          value={faceIdEnabled}
+                          trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
+                          ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
+                          onValueChange={async (on) => {
+                            try {
+                              if (on) {
+                                const res = await NativeDevice.authenticateBiometrics(
+                                  isRTL ? 'تفعيل قفل Face ID في ID Music' : 'Enable Face ID Lock for ID Music',
+                                );
+                                if (!res?.success) {
+                                  showToast(
+                                    res?.error ||
+                                      (isRTL ? 'تعذّر التحقق من Face ID' : 'Face ID verification failed'),
+                                  );
+                                  return;
+                                }
+                                try { FastKV.set('idmusic_faceid_lock_v1', '1'); } catch {}
+                                setFaceIdEnabled(true);
+                                showToast(isRTL ? 'تم تفعيل قفل Face ID ✓' : 'Face ID Lock enabled ✓');
+                              } else {
+                                const res = await NativeDevice.authenticateBiometrics(
+                                  isRTL ? 'إيقاف قفل Face ID في ID Music' : 'Disable Face ID Lock for ID Music',
+                                );
+                                if (!res?.success) return;
+                                try { FastKV.set('idmusic_faceid_lock_v1', '0'); } catch {}
+                                setFaceIdEnabled(false);
+                                setAppLocked(false);
+                                showToast(isRTL ? 'تم إيقاف قفل Face ID' : 'Face ID Lock disabled');
+                              }
+                            } catch {}
+                          }}
+                        />
+                      </View>
+                    </>
+                  ) : null}
                 </View>
               </View>
             ) : null}
@@ -6691,6 +6805,71 @@ function AppInner() {
           <Text style={{ color: 'rgba(255,255,255,0.48)', fontSize: 12, fontWeight: '700', marginTop: 6, letterSpacing: 1.2 }}>
             BETA · v3.0
           </Text>
+        </View>
+      )}
+
+      {appLocked && bootSplashReady && (
+        <View
+          style={[
+            StyleSheet.absoluteFillObject,
+            {
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 998,
+              elevation: 998,
+              paddingHorizontal: 32,
+            },
+          ]}>
+          <LiquidGlassLayer isDark={isDark} radius={0} variant="sheet" />
+          <View
+            style={{
+              width: 78,
+              height: 78,
+              borderRadius: 24,
+              borderCurve: 'continuous',
+              backgroundColor: theme.accent + (isDark ? '2E' : '1C'),
+              borderWidth: 1.2,
+              borderColor: theme.accent + '55',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 18,
+            }}>
+            <FaceIdIcon size={40} color={isDark ? '#FFFFFF' : theme.accent} />
+          </View>
+          <Text style={{ color: colors.text, fontSize: 24, fontWeight: '800', letterSpacing: -0.4 }}>
+            ID Music
+          </Text>
+          <Text style={{ color: colors.textSecondary, fontSize: 14, marginTop: 6, textAlign: 'center' }}>
+            {isRTL ? 'التطبيق مقفل بـ Face ID' : 'Locked with Face ID'}
+          </Text>
+          <TouchableOpacity
+            disabled={faceIdBusy}
+            activeOpacity={0.82}
+            onPress={triggerFaceIdUnlock}
+            style={{
+              marginTop: 26,
+              paddingHorizontal: 26,
+              paddingVertical: 13,
+              borderRadius: 999,
+              borderCurve: 'continuous',
+              backgroundColor: theme.accent,
+              flexDirection: isRTL ? 'row-reverse' : 'row',
+              alignItems: 'center',
+              gap: 9,
+              shadowColor: theme.accent,
+              shadowOpacity: 0.35,
+              shadowRadius: 12,
+              shadowOffset: { width: 0, height: 5 },
+            }}>
+            {faceIdBusy ? (
+              <ActivityIndicator size="small" color={colors.accentContrast} />
+            ) : (
+              <FaceIdIcon size={18} color={colors.accentContrast} />
+            )}
+            <Text style={{ color: colors.accentContrast, fontSize: 15, fontWeight: '700' }}>
+              {isRTL ? 'فتح بـ Face ID' : 'Unlock with Face ID'}
+            </Text>
+          </TouchableOpacity>
         </View>
       )}
     </View>

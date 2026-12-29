@@ -181,6 +181,20 @@ export const SpotlightSvgIcon: React.FC<IconProps> = ({ size = 18, color }) => (
   </Svg>
 );
 
+/** Official Apple Face ID SVG symbol */
+export const FaceIdIcon: React.FC<IconProps> = ({ size = 18, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M4 8V6a2 2 0 0 1 2-2h2" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+    <Path d="M16 4h2a2 2 0 0 1 2 2v2" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+    <Path d="M20 16v2a2 2 0 0 1-2 2h-2" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+    <Path d="M8 20H6a2 2 0 0 1-2-2v-2" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+    <Line x1="9" y1="9.2" x2="9" y2="11.2" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+    <Line x1="15" y1="9.2" x2="15" y2="11.2" stroke={color} strokeWidth={2.1} strokeLinecap="round" />
+    <Path d="M12 9.2v3.6a1.1 1.1 0 0 1-1.1 1.1h-.4" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M8.8 15.9a4.5 4.5 0 0 0 6.4 0" stroke={color} strokeWidth={2} strokeLinecap="round" />
+  </Svg>
+);
+
 const styles = StyleSheet.create({
   badge: {
     alignItems: 'center',
