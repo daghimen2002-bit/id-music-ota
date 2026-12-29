@@ -1096,7 +1096,13 @@ async function fetchYouTubeMusicLyrics(title: string, artist: string, knownVideo
 
   let videoId = knownVideoId && /^[A-Za-z0-9_-]{11}$/.test(knownVideoId) ? knownVideoId : '';
   if (!videoId) {
-    const query = artist ? `${title} ${artist}` : title;
+    const cleanQTitle = title
+      .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+      .replace(/\b(?:feat|ft)\.?\s+[^-|]+/gi, ' ')
+      .replace(/\s+\d{4,}$/, '')
+      .replace(/\s+/g, ' ')
+      .trim() || title;
+    const query = artist ? `${cleanQTitle} ${artist}` : cleanQTitle;
     const sRes = await fetch('https://music.youtube.com/youtubei/v1/search?prettyPrint=false', {
       method: 'POST',
       headers: hdrs,
@@ -1185,6 +1191,7 @@ export async function searchLRCLIBManual(titleQuery: string, artistQuery = ''): 
 export interface ListenLyricsResponse {
   ok: boolean;
   noLyrics?: boolean;
+  lowConfidence?: boolean;
   result?: LyricsResult;
   identified?: { title: string; artist: string; coverUrl?: string | null } | null;
   error?: string;
@@ -1321,18 +1328,41 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
             : Math.max(0, Math.min(dur - 25, Math.floor(dur * 0.55)))
           : primaryOffset;
 
-      // 1) Try on-device ShazamKit first (instant, zero upload size limit)
+      // 1) Try on-device ShazamKit with dual-offset verification (~30% and ~55%)
       if (NativeShazam?.recognizeFile) {
         try {
-          const shRes = await NativeShazam.recognizeFile(rawPath, primaryOffset, 12);
-          if (shRes?.matched && typeof shRes.title === 'string' && shRes.title.trim().length > 0) {
-            const idTitle = shRes.title.trim();
-            const idArtist = typeof shRes.artist === 'string' ? shRes.artist.trim() : '';
+          const offsetA = dur > 20 ? Math.max(0, Math.min(Math.max(0, dur - 15), Math.floor(dur * 0.30))) : primaryOffset;
+          const offsetB = dur > 45 ? Math.max(0, Math.min(Math.max(0, dur - 15), Math.floor(dur * 0.55))) : -1;
+          const shA = await NativeShazam.recognizeFile(rawPath, offsetA, 12);
+          let shBest: any = shA?.matched && typeof shA.title === 'string' && shA.title.trim() ? shA : null;
+          let confirmedDual = false;
+
+          if (offsetB > offsetA + 10) {
+            try {
+              const shB = await NativeShazam.recognizeFile(rawPath, offsetB, 12);
+              const bMatched = Boolean(shB?.matched && typeof shB.title === 'string' && shB.title.trim());
+              if (shBest && bMatched) {
+                if (normText(shBest.title) === normText(shB.title)) {
+                  confirmedDual = true;
+                } else {
+                  // Disagreement between two offsets -> mark low confidence rather than trusting blindly
+                  confirmedDual = false;
+                }
+              } else if (!shBest && bMatched) {
+                shBest = shB;
+              }
+            } catch {}
+          }
+
+          if (shBest) {
+            const idTitle = shBest.title.trim();
+            const idArtist = typeof shBest.artist === 'string' ? shBest.artist.trim() : '';
             const identified = {
               title: idTitle,
               artist: idArtist,
-              coverUrl: typeof shRes.artworkUrl === 'string' && shRes.artworkUrl ? shRes.artworkUrl : null,
+              coverUrl: typeof shBest.artworkUrl === 'string' && shBest.artworkUrl ? shBest.artworkUrl : null,
             };
+            const isLowConf = offsetB > offsetA + 10 ? !confirmedDual : false;
             const lyr = await fetchSyncedLyrics({
               ...track,
               title: idTitle,
@@ -1348,21 +1378,24 @@ export async function listenAndGetLyrics(track: Track, currentTimeSec = 0): Prom
                 })
                 .join('\n');
               const src: LyricsResult['source'] = lyr.synced.length > 0 ? 'shazam-lrclib' : 'shazam-plain';
-              await saveCacheEntry(track.id, { rawSynced, plain: lyr.plain, src, sig });
-              const idSig = `${normText(idTitle)}|${normText(idArtist)}`;
-              await saveCacheEntry(`meta:${normText(idArtist)}|${normText(idTitle)}`, {
-                rawSynced,
-                plain: lyr.plain,
-                src,
-                sig: idSig,
-              });
+              if (!isLowConf) {
+                await saveCacheEntry(track.id, { rawSynced, plain: lyr.plain, src, sig });
+                const idSig = `${normText(idTitle)}|${normText(idArtist)}`;
+                await saveCacheEntry(`meta:${normText(idArtist)}|${normText(idTitle)}`, {
+                  rawSynced,
+                  plain: lyr.plain,
+                  src,
+                  sig: idSig,
+                });
+              }
               return {
                 ok: true,
+                lowConfidence: isLowConf,
                 result: { synced: lyr.synced, plain: lyr.plain, source: src },
                 identified,
               };
             }
-            return { ok: true, noLyrics: true, identified };
+            return { ok: true, noLyrics: true, lowConfidence: isLowConf, identified };
           }
         } catch {
           // Entitlement/signing error or unavailable on free sideload -> fall through to native trimmer

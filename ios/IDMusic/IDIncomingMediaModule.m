@@ -40,7 +40,7 @@ RCT_EXPORT_MODULE(IDIncomingMediaModule);
 }
 
 - (NSArray<NSString *> *)supportedEvents {
-  return @[@"onIncomingMedia", @"onDeepLink"];
+  return @[@"onIncomingMedia", @"onIncomingMediaError", @"onDeepLink"];
 }
 
 - (void)startObserving {
@@ -106,12 +106,36 @@ RCT_EXPORT_MODULE(IDIncomingMediaModule);
         suffix++;
       }
 
-      NSError *copyErr = nil;
-      if (![fm copyItemAtURL:url toURL:destURL error:&copyErr]) {
-        NSData *data = [NSData dataWithContentsOfURL:url];
-        if (!data || ![data writeToURL:destURL atomically:YES]) {
-          return;
+      __block NSError *copyErr = nil;
+      __block BOOL copyOK = NO;
+      NSError *coordErr = nil;
+      NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+      [coordinator coordinateReadingItemAtURL:url
+                                      options:NSFileCoordinatorReadingWithoutChanges
+                                        error:&coordErr
+                                   byAccessor:^(NSURL *newURL) {
+        if ([fm copyItemAtURL:newURL toURL:destURL error:&copyErr]) {
+          copyOK = YES;
+        } else {
+          NSError *readErr = nil;
+          NSData *data = [NSData dataWithContentsOfURL:newURL options:NSDataReadingMappedIfSafe error:&readErr];
+          if (data && data.length > 0 && [data writeToURL:destURL options:NSDataWritingAtomic error:&copyErr]) {
+            copyOK = YES;
+          } else if (readErr) {
+            copyErr = readErr;
+          }
         }
+      }];
+      if (!copyOK && ![fm fileExistsAtPath:destURL.path]) {
+        NSError *finalErr = coordErr ?: copyErr;
+        NSString *errMsg = finalErr ? [NSString stringWithFormat:@"%@ (%@ %ld)", finalErr.localizedDescription ?: @"Copy failed", finalErr.domain ?: @"ERR", (long)finalErr.code] : @"Copy failed (empty or denied)";
+        IDIncomingMediaModule *inst = gActiveInstance;
+        if (inst && inst.hasListeners) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            [inst sendEventWithName:@"onIncomingMediaError" body:@{ @"fileName": origName ?: @"", @"error": errMsg }];
+          });
+        }
+        return;
       }
 
       // Extract lightweight media metadata

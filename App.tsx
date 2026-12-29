@@ -1286,6 +1286,8 @@ function AppInner() {
 
         let activeTrack = track;
         if (looksUnnamed) {
+          const ar = stateRef.current.language === 'ar';
+          showToast(ar ? `جاري التعرّف تلقائياً...` : `Identifying...`);
           try {
             const { listenAndGetLyrics } = require('./src/services/lyrics');
             const resp = await listenAndGetLyrics(track, 0);
@@ -1293,44 +1295,67 @@ function AppInner() {
               const idTitle = String(resp.identified.title).trim();
               const idArtist = String(resp.identified.artist || '').trim();
               const coverUrl = typeof resp.identified.coverUrl === 'string' ? resp.identified.coverUrl : '';
-              let localCoverPath = '';
-              let finalArtwork = track.artworkURL || coverUrl || undefined;
-              if (coverUrl && /^https?:\/\//i.test(coverUrl) && NativeAudioTools?.cacheArtworkToDisk) {
+
+              const applyAutoSave = async () => {
+                let localCoverPath = '';
+                let finalArtwork = track.artworkURL || coverUrl || undefined;
+                if (coverUrl && /^https?:\/\//i.test(coverUrl) && NativeAudioTools?.cacheArtworkToDisk) {
+                  try {
+                    const cached = await NativeAudioTools.cacheArtworkToDisk(coverUrl, track.id);
+                    if (cached?.path) {
+                      localCoverPath = String(cached.path);
+                      finalArtwork = localCoverPath.startsWith('file://') ? localCoverPath : `file://${localCoverPath}`;
+                    }
+                  } catch {}
+                }
+                const rawPath = (track.localPath || '').replace(/^file:\/\//i, '');
+                if (rawPath && NativeAudioTools?.writeAudioMetadata) {
+                  try {
+                    await NativeAudioTools.writeAudioMetadata(rawPath, {
+                      title: idTitle,
+                      artist: idArtist,
+                      album: track.album || '',
+                      artworkPath: localCoverPath ? localCoverPath.replace(/^file:\/\//i, '') : undefined,
+                    });
+                  } catch {}
+                }
+                const patch = (t: Track): Track =>
+                  t.id === track.id ? { ...t, title: idTitle, artist: idArtist || t.artist, artworkURL: finalArtwork } : t;
+                persist((prev) => ({
+                  ...prev,
+                  offlineTracks: prev.offlineTracks.map(patch),
+                  favorites: prev.favorites.map(patch),
+                  recentlyPlayed: prev.recentlyPlayed.map(patch),
+                }));
+                setCurrentTrack((prev) => (prev ? patch(prev) : prev));
+                setQueue((prev) => prev.map(patch));
+                showToast(
+                  ar
+                    ? `تم التحديث: ${idTitle}${idArtist ? ` - ${idArtist}` : ''}`
+                    : `Updated: ${idTitle}${idArtist ? ` - ${idArtist}` : ''}`,
+                );
                 try {
-                  const cached = await NativeAudioTools.cacheArtworkToDisk(coverUrl, track.id);
-                  if (cached?.path) {
-                    localCoverPath = String(cached.path);
-                    finalArtwork = localCoverPath.startsWith('file://') ? localCoverPath : `file://${localCoverPath}`;
-                  }
+                  const { fetchSyncedLyrics } = require('./src/services/lyrics');
+                  await fetchSyncedLyrics({ ...track, title: idTitle, artist: idArtist || track.artist, artworkURL: finalArtwork });
                 } catch {}
-              }
-              const rawPath = (track.localPath || '').replace(/^file:\/\//i, '');
-              if (rawPath && NativeAudioTools?.writeAudioMetadata) {
-                try {
-                  await NativeAudioTools.writeAudioMetadata(rawPath, {
-                    title: idTitle,
-                    artist: idArtist,
-                    album: track.album || '',
-                    artworkPath: localCoverPath ? localCoverPath.replace(/^file:\/\//i, '') : undefined,
-                  });
-                } catch {}
-              }
-              activeTrack = {
-                ...track,
-                title: idTitle,
-                artist: idArtist || track.artist,
-                artworkURL: finalArtwork,
               };
-              const patch = (t: Track): Track =>
-                t.id === track.id ? { ...t, title: activeTrack.title, artist: activeTrack.artist, artworkURL: activeTrack.artworkURL } : t;
-              persist((prev) => ({
-                ...prev,
-                offlineTracks: prev.offlineTracks.map(patch),
-                favorites: prev.favorites.map(patch),
-                recentlyPlayed: prev.recentlyPlayed.map(patch),
-              }));
-              setCurrentTrack((prev) => (prev ? patch(prev) : prev));
-              setQueue((prev) => prev.map(patch));
+
+              if (resp.lowConfidence) {
+                Alert.alert(
+                  ar ? 'مطابقة بثقة منخفضة' : 'Low Confidence Match',
+                  ar
+                    ? `هل هذه الأغنية "${idTitle}"${idArtist ? ` - ${idArtist}` : ''}؟ اضغط حفظ فقط إذا كانت صحيحة.`
+                    : `Low confidence match: "${idTitle}"${idArtist ? ` by ${idArtist}` : ''} — Save?`,
+                  [
+                    { text: ar ? 'تجاهل' : 'Skip', style: 'cancel' },
+                    { text: ar ? 'حفظ' : 'Save', onPress: () => { applyAutoSave().catch(() => {}); } },
+                  ],
+                );
+                continue;
+              }
+
+              await applyAutoSave();
+              continue;
             }
           } catch {}
         }
@@ -1663,6 +1688,11 @@ function AppInner() {
     const incSub = IncomingMediaEvents?.addListener('onIncomingMedia', (payload: any) => {
       if (payload) consumeIncomingItems([payload]);
     });
+    const incErrSub = IncomingMediaEvents?.addListener('onIncomingMediaError', (ev: any) => {
+      const msg = String(ev?.error || 'Copy failed');
+      const fn = String(ev?.fileName || '');
+      showToast(`Import failed: ${fn ? `${fn} — ` : ''}${msg}`);
+    });
     const dlSub = IncomingMediaEvents?.addListener('onDeepLink', (ev: any) => {
       if (ev?.url) handleDeepLinkURL(String(ev.url));
     });
@@ -1672,6 +1702,7 @@ function AppInner() {
       appSub.remove();
       urlSub.remove();
       incSub?.remove?.();
+      incErrSub?.remove?.();
       dlSub?.remove?.();
     };
   }, [hydrated, consumeIncomingItems, handleDeepLinkURL]);
@@ -2561,11 +2592,8 @@ function AppInner() {
       persist((prev) => ({ ...prev, offlineTracks: [...tracks, ...prev.offlineTracks] }));
       setStorageBytes(await NativeStorage.getStorageUsage());
 
-      const taglessTracks = tracks.filter(isTaglessUUIDTrack);
       const namedTracks = tracks.filter((t) => !isTaglessUUIDTrack(t));
-
       if (namedTracks.length > 0) {
-        // Fetch original high-res album artwork & canonical artist/title, then fetch synced lyrics in background
         enrichLocalBatch(namedTracks)
           .then((patchMap) => {
             const { fetchSyncedLyrics } = require('./src/services/lyrics');
@@ -2577,23 +2605,8 @@ function AppInner() {
           .catch(() => {});
       }
 
-      if (taglessTracks.length > 0) {
-        const firstTagless = taglessTracks[0];
-        const ar = stateRef.current.language === 'ar';
-        Alert.alert(
-          ar ? 'ملف بدون اسم أغنية' : 'Track Missing Name',
-          ar
-            ? `تم استيراد ${taglessTracks.length === 1 ? `«${firstTagless.title}»` : `${taglessTracks.length} ملفات`} بدون وسوم اسم أو فنان. اكتب اسم الأغنية الآن لجلب الغلاف والكلمات تلقائياً.`
-            : `${taglessTracks.length === 1 ? `"${firstTagless.title}"` : `${taglessTracks.length} files`} arrived without title/artist tags. Edit the song name now to fetch cover art and synced lyrics.`,
-          [
-            { text: ar ? 'لاحقاً' : 'Later', style: 'cancel' },
-            {
-              text: ar ? 'تعديل الاسم' : 'Edit Name',
-              onPress: () => openTrackEdit(firstTagless),
-            },
-          ],
-        );
-      }
+      // Zero-touch: NEVER pop up "Track Missing Name" modal; auto-identify, cache cover/tags, and fetch lyrics
+      enqueueAutoEnrich(tracks);
     }
   };
 
