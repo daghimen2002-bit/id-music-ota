@@ -308,6 +308,29 @@ function pickBestThumb(thumbs: any): string {
   return typeof best?.url === 'string' ? best.url : '';
 }
 
+function findFirstVideoId(obj: any, depth = 0): string {
+  if (!obj || typeof obj !== 'object' || depth > 8) return '';
+  if (typeof obj.videoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(obj.videoId)) {
+    return obj.videoId;
+  }
+  if (obj.watchEndpoint?.videoId && /^[A-Za-z0-9_-]{11}$/.test(obj.watchEndpoint.videoId)) {
+    return obj.watchEndpoint.videoId;
+  }
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const hit = findFirstVideoId(item, depth + 1);
+      if (hit) return hit;
+    }
+    return '';
+  }
+  for (const key of Object.keys(obj)) {
+    if (key === 'thumbnail' || key === 'thumbnails' || key === 'trackingParams') continue;
+    const hit = findFirstVideoId(obj[key], depth + 1);
+    if (hit) return hit;
+  }
+  return '';
+}
+
 function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
   if (!node || typeof node !== 'object') return null;
 
@@ -317,6 +340,10 @@ function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
       listItem?.playlistItemData?.videoId ||
       listItem?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId ||
       listItem?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId ||
+      listItem?.navigationEndpoint?.watchEndpoint?.videoId ||
+      listItem?.doubleTapCommand?.watchEndpoint?.videoId ||
+      findFirstVideoId(listItem?.flexColumns?.[0]) ||
+      findFirstVideoId(listItem?.overlay) ||
       '';
     if (!videoId || !/^[A-Za-z0-9_-]{11}$/.test(videoId) || seen.has(videoId)) return null;
     const title = getRunsText(listItem?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text);
@@ -326,6 +353,7 @@ function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
       : getRunsText(listItem?.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text);
     const art =
       pickBestThumb(listItem?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails) ||
+      pickBestThumb(listItem?.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails) ||
       `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
     if (!title) return null;
     seen.add(videoId);
@@ -349,6 +377,8 @@ function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
     const videoId: string =
       card?.navigationEndpoint?.watchEndpoint?.videoId ||
       card?.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId ||
+      card?.onTap?.watchEndpoint?.videoId ||
+      card?.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId ||
       '';
     if (!videoId || !/^[A-Za-z0-9_-]{11}$/.test(videoId) || seen.has(videoId)) return null;
     const title = getRunsText(card?.title);
@@ -358,6 +388,7 @@ function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
       : getRunsText(card?.subtitle);
     const art =
       pickBestThumb(card?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails) ||
+      pickBestThumb(card?.thumbnailRenderer?.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails) ||
       `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
     if (!title) return null;
     seen.add(videoId);
@@ -368,6 +399,36 @@ function extractTrackFromNode(node: any, seen: Set<string>): Track | null {
       title,
       artist: artist || 'YouTube Music',
       album: 'YouTube Music',
+      duration: 0,
+      genre: 'YouTube Music',
+      artworkURL: art,
+      isDownloadable: false,
+      source: 'youtube',
+    };
+  }
+
+  const compactVideo = node.videoRenderer || node.compactVideoRenderer;
+  if (compactVideo && typeof compactVideo.videoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(compactVideo.videoId)) {
+    const videoId = compactVideo.videoId;
+    if (seen.has(videoId)) return null;
+    const title = getRunsText(compactVideo.title);
+    const artist =
+      getRunsText(compactVideo.ownerText) ||
+      getRunsText(compactVideo.shortBylineText) ||
+      getRunsText(compactVideo.longBylineText) ||
+      'YouTube';
+    const art =
+      pickBestThumb(compactVideo?.thumbnail?.thumbnails) ||
+      `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+    if (!title) return null;
+    seen.add(videoId);
+    return {
+      id: `yt-${videoId}`,
+      youtubeVideoId: videoId,
+      externalURL: `https://music.youtube.com/watch?v=${videoId}`,
+      title,
+      artist,
+      album: 'YouTube History',
       duration: 0,
       genre: 'YouTube Music',
       artworkURL: art,
@@ -400,35 +461,67 @@ function walkCollectTracks(obj: any, out: Track[], seen: Set<string>, limit: num
   }
 }
 
+function detectWebRemixLoggedIn(data: any): boolean | undefined {
+  const mainFlag = data?.responseContext?.mainAppWebResponseContext?.loggedOut;
+  if (mainFlag === true) return false;
+  if (mainFlag === false) return true;
+  const services = data?.responseContext?.serviceTrackingParams;
+  if (Array.isArray(services)) {
+    for (const s of services) {
+      if (!Array.isArray(s?.params)) continue;
+      for (const p of s.params) {
+        if (p?.key === 'logged_in' || p?.key === 'yt_li') {
+          if (p.value === '1') return true;
+          if (p.value === '0') return false;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 async function fetchInnerTubeBrowse(
   browseId: string,
   authHeader: string,
   cookieHeader: string,
   limit = 27,
-): Promise<{ tracks: Track[]; httpStatus: number; ok: boolean; loggedOut?: boolean; errMsg?: string }> {
+  useMainYouTube = false,
+): Promise<{
+  tracks: Track[];
+  httpStatus: number;
+  ok: boolean;
+  loggedOut?: boolean;
+  loggedInFlag?: boolean;
+  rawLen?: number;
+  errMsg?: string;
+}> {
+  const host = useMainYouTube ? 'https://www.youtube.com' : 'https://music.youtube.com';
+  const clientName = useMainYouTube ? 'WEB' : 'WEB_REMIX';
+  const clientNum = useMainYouTube ? '1' : '67';
+  const clientVersion = useMainYouTube ? '2.20250301.01.00' : '1.20250301.01.00';
   try {
-    const res = await fetch('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false', {
+    const res = await fetch(`${host}/youtubei/v1/browse?prettyPrint=false`, {
       method: 'POST',
       credentials: 'omit', // CRITICAL on React Native iOS: prevent NSURLSession from overriding manual Cookie header
       headers: {
         'Content-Type': 'application/json',
-        Origin: 'https://music.youtube.com',
-        Referer: 'https://music.youtube.com/',
-        'X-Origin': 'https://music.youtube.com',
+        Origin: host,
+        Referer: `${host}/`,
+        'X-Origin': host,
         'X-Goog-AuthUser': '0',
         'X-Youtube-Bootstrap-Logged-In': 'true',
-        'X-YouTube-Client-Name': '67',
-        'X-YouTube-Client-Version': '1.20250101.01.00',
+        'X-YouTube-Client-Name': clientNum,
+        'X-YouTube-Client-Version': clientVersion,
         'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
         Authorization: authHeader,
         Cookie: cookieHeader,
       },
       body: JSON.stringify({
         context: {
           client: {
-            clientName: 'WEB_REMIX',
-            clientVersion: '1.20250101.01.00',
+            clientName,
+            clientVersion,
             hl: 'en',
             gl: 'EG',
           },
@@ -439,8 +532,10 @@ async function fetchInnerTubeBrowse(
     if (!res.ok) {
       return { tracks: [], httpStatus: res.status, ok: false, errMsg: `HTTP ${res.status}` };
     }
-    const data = await res.json();
-    const loggedOut = data?.responseContext?.mainAppWebResponseContext?.loggedOut === true;
+    const text = await res.text();
+    const data = JSON.parse(text);
+    const loggedInFlag = detectWebRemixLoggedIn(data);
+    const loggedOut = loggedInFlag === false;
     const out: Track[] = [];
     const seen = new Set<string>();
     walkCollectTracks(data, out, seen, limit);
@@ -449,7 +544,9 @@ async function fetchInnerTubeBrowse(
       httpStatus: res.status,
       ok: true,
       loggedOut,
-      errMsg: out.length === 0 ? 'parsed 0 tracks from 200 OK' : undefined,
+      loggedInFlag,
+      rawLen: text.length,
+      errMsg: out.length === 0 ? `0 tracks (len=${text.length})` : undefined,
     };
   } catch (e: any) {
     return { tracks: [], httpStatus: 0, ok: false, errMsg: String(e?.message || 'network error').slice(0, 60) };
@@ -469,9 +566,9 @@ export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTu
       homeCount: 0,
     };
   }
-  const flagStr = `hasSAPISID=${auth.hasSAPISID}, has1P=${auth.has1P}, has3P=${auth.has3P}, src=${auth.source}`;
-  const authHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://music.youtube.com');
-  if (!authHeader) {
+  const flagStr = `src=${auth.source}, c=${auth.cookieCount}`;
+  const ytmAuthHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://music.youtube.com');
+  if (!ytmAuthHeader) {
     return {
       history: [],
       home: [],
@@ -484,55 +581,59 @@ export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTu
   }
 
   const [histRes, homeRes] = await Promise.all([
-    fetchInnerTubeBrowse('FEmusic_history', authHeader, auth.cookieHeader, limit),
-    fetchInnerTubeBrowse('FEmusic_home', authHeader, auth.cookieHeader, limit),
+    fetchInnerTubeBrowse('FEmusic_history', ytmAuthHeader, auth.cookieHeader, limit, false),
+    fetchInnerTubeBrowse('FEmusic_home', ytmAuthHeader, auth.cookieHeader, limit, false),
   ]);
 
-  const loggedOut = Boolean(histRes.loggedOut || homeRes.loggedOut);
+  const anyLoggedOut = histRes.loggedOut === true || homeRes.loggedOut === true;
   const anyAuthFail =
     histRes.httpStatus === 401 ||
     histRes.httpStatus === 403 ||
     homeRes.httpStatus === 401 ||
     homeRes.httpStatus === 403;
 
-  // Only reject auth when InnerTube actually says loggedOut=true or returns 401/403.
-  // A valid logged-in account (loggedOut=false, 200 OK) may legitimately have 0 tracks in FEmusic_history
-  // (e.g. Watch History paused, brand-new account, or region/layout variance).
-  if (loggedOut || anyAuthFail) {
-    clearCachedYouTubeMusicPersonalTracks();
-    const statusLabel = histRes.errMsg || homeRes.errMsg || `HTTP ${histRes.httpStatus || homeRes.httpStatus || '?'}`;
+  // Real auth rejection detected via WEB_REMIX serviceTrackingParams (logged_in=0 / yt_li=0) or HTTP 401/403
+  if (anyLoggedOut || anyAuthFail) {
+    const li = histRes.loggedInFlag ?? homeRes.loggedInFlag;
     return {
       history: [],
       home: [],
       signedIn: true,
       status: 'expired',
       httpStatus: histRes.httpStatus || homeRes.httpStatus,
-      loggedOut,
-      reason: `Auth rejected: loggedOut=${loggedOut}, ${statusLabel}, ${flagStr}`,
+      loggedOut: true,
+      reason: `yt_li=${li === false ? '0' : li === true ? '1' : '?'}, HTTP ${histRes.httpStatus || homeRes.httpStatus || '?'} (${flagStr})`,
       historyCount: 0,
-      homeCount: homeRes.tracks.length,
+      homeCount: 0,
     };
   }
 
-  // Fallback: if FEmusic_history returned 0 tracks, try FEmusic_liked_videos (VL/LM) once
-  let fallbackLiked: Track[] = [];
+  // Fallback chain when FEmusic_history is empty on a genuinely logged-in account (logged_in=1)
+  let fallbackTracks: Track[] = [];
+  let fallbackTag = '';
   if (histRes.tracks.length === 0) {
-    const likedRes = await fetchInnerTubeBrowse('FEmusic_liked_videos', authHeader, auth.cookieHeader, limit);
-    if (likedRes.ok && !likedRes.loggedOut && likedRes.tracks.length > 0) {
-      fallbackLiked = likedRes.tracks;
+    const ytAuthHeader = buildSAPISIDHash(auth.cookies, auth.cookieHeader, 'https://www.youtube.com');
+    const [likedRes, ytHistRes] = await Promise.all([
+      fetchInnerTubeBrowse('FEmusic_liked_videos', ytmAuthHeader, auth.cookieHeader, limit, false),
+      ytAuthHeader
+        ? fetchInnerTubeBrowse('FEhistory', ytAuthHeader, auth.cookieHeader, limit, true)
+        : Promise.resolve({ tracks: [] as Track[], httpStatus: 0, ok: false }),
+    ]);
+    if (ytHistRes.tracks.length > 0) {
+      fallbackTracks = ytHistRes.tracks;
+      fallbackTag = `${ytHistRes.tracks.length} yt-history`;
+    } else if (likedRes.tracks.length > 0) {
+      fallbackTracks = likedRes.tracks;
+      fallbackTag = `${likedRes.tracks.length} liked`;
     }
   }
 
-  const effectiveHistory = histRes.tracks.length > 0 ? histRes.tracks : fallbackLiked;
+  const effectiveHistory = histRes.tracks.length > 0 ? histRes.tracks : fallbackTracks;
   if (effectiveHistory.length > 0 || homeRes.tracks.length > 0) {
     saveCachedYouTubeMusicPersonalTracks(effectiveHistory, homeRes.tracks);
   }
-  const histLabel =
-    histRes.tracks.length > 0
-      ? `${histRes.tracks.length} history`
-      : fallbackLiked.length > 0
-        ? `${fallbackLiked.length} liked`
-        : '0 history';
+  const histLabel = histRes.tracks.length > 0 ? `${histRes.tracks.length} history` : fallbackTag || '0 history';
+  const liVal = histRes.loggedInFlag === true || homeRes.loggedInFlag === true ? '1' : '?';
   return {
     history: effectiveHistory,
     home: homeRes.tracks,
@@ -540,7 +641,7 @@ export async function fetchYouTubeMusicPersonalTracks(limit = 27): Promise<YouTu
     status: 'ok',
     httpStatus: histRes.httpStatus || homeRes.httpStatus,
     loggedOut: false,
-    reason: `${histLabel}, ${homeRes.tracks.length} home (${auth.source})`,
+    reason: `${histLabel}, ${homeRes.tracks.length} home (li=${liVal}, ${flagStr})`,
     historyCount: effectiveHistory.length,
     homeCount: homeRes.tracks.length,
   };
