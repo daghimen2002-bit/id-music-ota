@@ -76,6 +76,7 @@ import {
 import LinearGradient from 'react-native-linear-gradient';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
 import { markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
+import { HAPTIC_INTENSITY_CURVE, applyNativeMusicHaptics } from './src/services/hapticsEngine';
 import {
   enableArtworkCachingAfterBoot,
   exportArtworkCacheSnapshot,
@@ -145,14 +146,10 @@ const DEFAULT_STATE: PersistedState = {
   themeStyle: 'appleMusic',
   language: 'ar',
   hapticsEnabled: true,
-  hapticsIntensity: 'strong',
+  hapticsIntensity: 'medium',
 };
 
-const INTENSITY_VAL: Record<HapticsIntensity, number> = {
-  light: 0.60,
-  medium: 0.85,
-  strong: 1.0,
-};
+const INTENSITY_VAL: Record<HapticsIntensity, number> = HAPTIC_INTENSITY_CURVE;
 
 function extractYTIdFromTrack(t: Track): string | null {
   if (t.youtubeVideoId) return t.youtubeVideoId;

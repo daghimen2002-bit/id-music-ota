@@ -34,6 +34,7 @@ import {
   NativeHaptics,
   NativeVideoCover,
 } from '../services/nativeV3';
+import { getHapticsStatusMeta, previewHapticIntensity } from '../services/hapticsEngine';
 
 interface Props {
   visible: boolean;
@@ -1460,11 +1461,27 @@ export const NowPlayingModal: React.FC<Props> = ({
               <Text style={styles.hapticPopTitle}>
                 {isRTL ? 'شدة الاهتزاز' : 'Haptic Intensity'}
               </Text>
+              {(() => {
+                const st = getHapticsStatusMeta(hapticsEnabled, supportsHaptics, hapticsState, outputLatency);
+                return (
+                  <Text
+                    style={{
+                      color: st.isLiveSynced ? '#34D399' : 'rgba(255,255,255,0.62)',
+                      fontSize: 11.5,
+                      fontWeight: '600',
+                      textAlign: 'center',
+                      marginTop: -2,
+                      marginBottom: 8,
+                    }}>
+                    {`● ${isRTL ? st.labelAr : st.labelEn}`}
+                  </Text>
+                );
+              })()}
               <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
                 {([
-                  { key: 'light' as const, labelAr: 'خفيف', labelEn: 'Light', ms: 12 },
-                  { key: 'medium' as const, labelAr: 'متوسط', labelEn: 'Medium', ms: 24 },
-                  { key: 'strong' as const, labelAr: 'قوي', labelEn: 'Strong', ms: 42 },
+                  { key: 'light' as const, labelAr: 'خفيف', labelEn: 'Light' },
+                  { key: 'medium' as const, labelAr: 'متوازن', labelEn: 'Balanced' },
+                  { key: 'strong' as const, labelAr: 'قوي', labelEn: 'Strong' },
                 ]).map((item) => {
                   const active = hapticsIntensity === item.key;
                   return (
@@ -1472,7 +1489,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                       key={item.key}
                       activeOpacity={0.8}
                       onPress={() => {
-                        Vibration.vibrate(item.ms);
+                        previewHapticIntensity(item.key);
                         onChangeHapticsIntensity?.(item.key);
                         setShowHapticPicker(false);
                       }}
