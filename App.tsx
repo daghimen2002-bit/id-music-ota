@@ -188,7 +188,7 @@ function preloadTopArtworks(tracks: Track[], maxCount = 12): void {
     const seen = new Set<string>();
     for (const t of tracks) {
       const u = t?.artworkURL;
-      if (!u || !/^https?:\/\//i.test(u) || seen.has(u)) continue;
+      if (!u || !/^(https?|file):\/\//i.test(u) || seen.has(u)) continue;
       seen.add(u);
       sources.push({
         uri: u,
@@ -3986,7 +3986,7 @@ function AppInner() {
                 colors={[theme.accent]}
               />
             }
-            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 146 : 86 }}>
+            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 176 : 104 }}>
             <SpeedDialGrid
               tracks={speedDialTracks}
               pinnedIds={pinnedIdSet}
@@ -4121,7 +4121,7 @@ function AppInner() {
           <ScrollView
             ref={libraryScrollRef}
             contentContainerStyle={{
-              paddingBottom: currentTrack || activeYTTrack ? 146 : 86,
+              paddingBottom: currentTrack || activeYTTrack ? 176 : 104,
               width: '100%',
               maxWidth: contentMaxW,
               alignSelf: 'center',
@@ -4631,7 +4631,7 @@ function AppInner() {
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
                 contentContainerStyle={{
-                  paddingBottom: currentTrack || activeYTTrack ? 146 : 86,
+                  paddingBottom: currentTrack || activeYTTrack ? 176 : 104,
                   width: '100%',
                   maxWidth: contentMaxW,
                   alignSelf: 'center',
@@ -6360,6 +6360,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 18,
     elevation: 12,
+    flexShrink: 0,
     zIndex: 35,
   },
   miniClip: {
@@ -6396,6 +6397,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 18,
     elevation: 10,
+    flexShrink: 0,
   },
   tabBarClip: {
     ...StyleSheet.absoluteFillObject,

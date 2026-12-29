@@ -68,17 +68,14 @@ export const Artwork: React.FC<Props> = React.memo(({
         { width: w, height: h, borderRadius: radius, backgroundColor: colors.card },
       ]}>
       {valid && activeUri ? (
-        FastImage ? (
-          <FastImage
-            source={{
-              uri: activeUri,
-              cache: FastImage.cacheControl?.immutable,
-              priority: FastImage.priority?.normal,
-            }}
+        isLocalFile ? (
+          <Image
+            source={{ uri: activeUri }}
             style={{ width: w, height: h }}
-            resizeMode={FastImage.resizeMode?.cover || 'cover'}
+            resizeMode="cover"
+            fadeDuration={0}
             onError={() => {
-              if (isLocalFile && uri && activeUri !== uri) {
+              if (uri && activeUri !== uri) {
                 invalidateCachedArtwork(uri);
                 setLocalUri(uri);
               } else {
@@ -86,23 +83,31 @@ export const Artwork: React.FC<Props> = React.memo(({
               }
             }}
           />
+        ) : FastImage ? (
+          <FastImage
+            source={{
+              uri: activeUri,
+              cache: FastImage.cacheControl?.immutable,
+              priority: FastImage.priority?.high,
+            }}
+            style={{ width: w, height: h }}
+            resizeMode={FastImage.resizeMode?.cover || 'cover'}
+            onError={() => {
+              setFailed(true);
+            }}
+          />
         ) : (
           <Image
             source={
-              Platform.OS === 'ios' && !isLocalFile
+              Platform.OS === 'ios'
                 ? { uri: activeUri, cache: 'force-cache' as const }
                 : { uri: activeUri }
             }
             style={{ width: w, height: h }}
             resizeMode="cover"
-            fadeDuration={isLocalFile ? 0 : 120}
+            fadeDuration={0}
             onError={() => {
-              if (isLocalFile && uri && activeUri !== uri) {
-                invalidateCachedArtwork(uri);
-                setLocalUri(uri);
-              } else {
-                setFailed(true);
-              }
+              setFailed(true);
             }}
           />
         )

@@ -771,8 +771,8 @@ const styles = StyleSheet.create({
     zIndex: 80,
   },
   miniDock: {
-    marginHorizontal: 12,
-    marginBottom: 6,
+    marginHorizontal: 16,
+    marginBottom: 8,
     padding: 6,
     paddingHorizontal: 9,
     borderRadius: 20,
@@ -782,6 +782,7 @@ const styles = StyleSheet.create({
     borderTopColor: 'rgba(255,255,255,0.34)',
     alignItems: 'center',
     gap: 10,
+    flexShrink: 0,
     zIndex: 40,
   },
   topBar: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },

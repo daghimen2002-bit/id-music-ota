@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { NativeStorage } from '../services/native';
+import { FastKV } from '../services/nativeV3';
 
 export type AccentKey =
   | 'red'
@@ -313,28 +314,54 @@ const ThemeContext = createContext<ThemeContextValue>({
   setAccentColor: () => {},
 });
 
+function parseThemePrefs(raw: string | null | undefined): ThemePrefs | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const foundAccent = ACCENT_PRESETS.find((p) => p.key === parsed?.accentKey);
+    const validAccent: AccentKey = foundAccent ? foundAccent.key : 'red';
+    const validHex =
+      typeof parsed?.accentHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(parsed.accentHex)
+        ? parsed.accentHex.toUpperCase()
+        : undefined;
+    const validMode: ColorMode = parsed?.colorMode === 'light' ? 'light' : 'dark';
+    return {
+      colorMode: validMode,
+      oledBlack: parsed?.oledBlack === undefined ? true : Boolean(parsed.oledBlack),
+      accentKey: validAccent,
+      accentHex: validHex,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readThemePrefsSync(): ThemePrefs {
+  try {
+    const raw = FastKV.getString(STORAGE_KEY);
+    const parsed = parseThemePrefs(raw);
+    if (parsed) return parsed;
+  } catch {}
+  return DEFAULT_PREFS;
+}
+
+function persistThemePrefs(next: ThemePrefs): void {
+  const raw = JSON.stringify(next);
+  try { FastKV.set(STORAGE_KEY, raw); } catch {}
+  NativeStorage.setItem(STORAGE_KEY, raw).catch(() => {});
+}
+
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [prefs, setPrefs] = useState<ThemePrefs>(DEFAULT_PREFS);
+  const [prefs, setPrefs] = useState<ThemePrefs>(() => readThemePrefsSync());
 
   useEffect(() => {
     (async () => {
       try {
         const raw = await NativeStorage.getItem(STORAGE_KEY);
-        if (!raw) return;
-        const parsed = JSON.parse(raw);
-        const foundAccent = ACCENT_PRESETS.find((p) => p.key === parsed?.accentKey);
-        const validAccent: AccentKey = foundAccent ? foundAccent.key : 'red';
-        const validHex =
-          typeof parsed?.accentHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(parsed.accentHex)
-            ? parsed.accentHex.toUpperCase()
-            : undefined;
-        const validMode: ColorMode = parsed?.colorMode === 'light' ? 'light' : 'dark';
-        setPrefs({
-          colorMode: validMode,
-          oledBlack: parsed?.oledBlack === undefined ? true : Boolean(parsed.oledBlack),
-          accentKey: validAccent,
-          accentHex: validHex,
-        });
+        const parsed = parseThemePrefs(raw);
+        if (!parsed) return;
+        try { FastKV.set(STORAGE_KEY, JSON.stringify(parsed)); } catch {}
+        setPrefs(parsed);
       } catch {}
     })();
   }, []);
@@ -342,7 +369,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const setColorMode = useCallback((mode: ColorMode) => {
     setPrefs((prev) => {
       const next: ThemePrefs = { ...prev, colorMode: mode };
-      NativeStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      persistThemePrefs(next);
       return next;
     });
   }, []);
@@ -350,7 +377,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const setOledBlack = useCallback((enabled: boolean) => {
     setPrefs((prev) => {
       const next: ThemePrefs = { ...prev, oledBlack: enabled };
-      NativeStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      persistThemePrefs(next);
       return next;
     });
   }, []);
@@ -359,7 +386,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const preset = ACCENT_PRESETS.find((p) => p.key === key) || ACCENT_PRESETS[0];
     setPrefs((prev) => {
       const next: ThemePrefs = { ...prev, accentKey: key, accentHex: preset.color };
-      NativeStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      persistThemePrefs(next);
       return next;
     });
   }, []);
@@ -373,7 +400,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         accentKey: matched ? matched.key : prev.accentKey,
         accentHex: normalized,
       };
-      NativeStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      persistThemePrefs(next);
       return next;
     });
   }, []);
