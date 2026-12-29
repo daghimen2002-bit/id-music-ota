@@ -4203,8 +4203,8 @@ function AppInner() {
                       }}>
                       {IDBlurView ? (
                         <IDBlurView
-                          blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
-                          blurAlpha={isDark ? 0.90 : 0.94}
+                          blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
+                          blurAlpha={isDark ? 0.88 : 0.86}
                           style={StyleSheet.absoluteFillObject}
                         />
                       ) : null}
@@ -4214,8 +4214,8 @@ function AppInner() {
                           StyleSheet.absoluteFillObject,
                           {
                             backgroundColor: active
-                              ? (isDark ? theme.accent + 'D9' : theme.accent + '1F')
-                              : (isDark ? 'rgba(34,34,38,0.68)' : 'rgba(255,255,255,0.74)'),
+                              ? (isDark ? theme.accent + 'D9' : theme.accent + '26')
+                              : (isDark ? 'rgba(32,34,42,0.56)' : 'rgba(255,255,255,0.52)'),
                           },
                         ]}
                       />
@@ -5292,7 +5292,8 @@ function AppInner() {
                       </View>
                       <Switch
                         value={wifiRunning}
-                        trackColor={{ true: theme.accent, false: colors.chipBg }}
+                        trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
+                        ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
                         onValueChange={async (on) => {
                           try {
                             if (on) {
@@ -5749,8 +5750,8 @@ function AppInner() {
             <View style={styles.miniClip}>
               {IDBlurView ? (
                 <IDBlurView
-                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
-                  blurAlpha={isDark ? 0.92 : 0.96}
+                  blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
+                  blurAlpha={isDark ? 0.90 : 0.88}
                   style={StyleSheet.absoluteFillObject}
                 />
               ) : null}
@@ -5758,7 +5759,7 @@ function AppInner() {
                 pointerEvents="none"
                 style={[
                   StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
+                  { backgroundColor: isDark ? 'rgba(30,32,40,0.54)' : 'rgba(255,255,255,0.52)' },
                 ]}
               />
               {LinearGradient ? (
@@ -5766,9 +5767,10 @@ function AppInner() {
                   pointerEvents="none"
                   colors={
                     isDark
-                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
-                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
+                      ? ['rgba(255,255,255,0.20)', 'rgba(255,255,255,0.03)', 'rgba(0,0,0,0.12)']
+                      : ['rgba(255,255,255,0.82)', 'rgba(255,255,255,0.16)', 'rgba(15,23,42,0.05)']
                   }
+                  locations={[0, 0.45, 1]}
                   start={{ x: 0.5, y: 0 }}
                   end={{ x: 0.5, y: 1 }}
                   style={StyleSheet.absoluteFillObject}
@@ -5781,8 +5783,9 @@ function AppInner() {
                   {
                     borderRadius: 28,
                     borderCurve: 'continuous',
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
+                    borderWidth: 1,
+                    borderColor: isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.12)',
+                    borderTopColor: isDark ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.95)',
                   },
                 ]}
               />
@@ -5879,8 +5882,8 @@ function AppInner() {
             <View style={styles.tabBarClip}>
               {IDBlurView ? (
                 <IDBlurView
-                  blurType={isDark ? 'ultraThinMaterialDark' : 'extraLight'}
-                  blurAlpha={isDark ? 0.92 : 0.96}
+                  blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
+                  blurAlpha={isDark ? 0.90 : 0.88}
                   style={StyleSheet.absoluteFillObject}
                 />
               ) : null}
@@ -5888,7 +5891,7 @@ function AppInner() {
                 pointerEvents="none"
                 style={[
                   StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(28,28,30,0.68)' : 'rgba(255,255,255,0.72)' },
+                  { backgroundColor: isDark ? 'rgba(30,32,40,0.54)' : 'rgba(255,255,255,0.52)' },
                 ]}
               />
               {LinearGradient ? (
@@ -5896,9 +5899,10 @@ function AppInner() {
                   pointerEvents="none"
                   colors={
                     isDark
-                      ? ['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.01)']
-                      : ['rgba(255,255,255,0.52)', 'rgba(255,255,255,0.06)']
+                      ? ['rgba(255,255,255,0.20)', 'rgba(255,255,255,0.03)', 'rgba(0,0,0,0.12)']
+                      : ['rgba(255,255,255,0.82)', 'rgba(255,255,255,0.16)', 'rgba(15,23,42,0.05)']
                   }
+                  locations={[0, 0.45, 1]}
                   start={{ x: 0.5, y: 0 }}
                   end={{ x: 0.5, y: 1 }}
                   style={StyleSheet.absoluteFillObject}
@@ -5911,8 +5915,9 @@ function AppInner() {
                   {
                     borderRadius: 30,
                     borderCurve: 'continuous',
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)',
+                    borderWidth: 1,
+                    borderColor: isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.12)',
+                    borderTopColor: isDark ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.95)',
                   },
                 ]}
               />
@@ -6645,11 +6650,14 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   dialogTitle: { color: colors.text, fontSize: 18, fontWeight: '800', marginBottom: 10, textAlign: 'center' },
   setCard: {
     borderRadius: 20,
+    borderCurve: 'continuous',
     padding: 15,
     gap: 6,
-    borderWidth: 1,
-    borderColor: colors.borderAccent,
-    borderTopColor: colors.borderStrong,
+    shadowColor: '#000000',
+    shadowOpacity: isDark ? 0.28 : 0.07,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
   },
   setHead: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase' },
   setRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },

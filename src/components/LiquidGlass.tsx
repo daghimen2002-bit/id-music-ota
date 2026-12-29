@@ -16,8 +16,9 @@ interface LiquidGlassLayerProps {
 }
 
 /**
- * Pure non-interactive (pointerEvents="none") frosted Liquid Glass layer.
- * Safe to drop as the first child inside any overflow:'hidden' sheet, card, modal, or pill.
+ * Pure non-interactive (pointerEvents="none") Apple-style Liquid Glass layer.
+ * Calibrated for BOTH Light Mode (crisp cool frosted contrast + beveled rim)
+ * and Dark Mode (deep translucent glass + crisp specular top highlight).
  */
 export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
   ({
@@ -48,56 +49,57 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
         : variant === 'pill'
           ? isDark
             ? 'ultraThinMaterialDark'
-            : 'extraLight'
+            : 'regular'
           : variant === 'card'
             ? isDark
               ? 'thinMaterialDark'
-              : 'extraLight'
+              : 'systemMaterial'
             : isDark
               ? 'materialDark'
-              : 'extraLight';
+              : 'systemMaterial';
 
     const blurAlpha =
       variant === 'backdrop'
         ? isDark
-          ? 0.55
-          : 0.45
+          ? 0.58
+          : 0.52
         : variant === 'pill'
           ? isDark
-            ? 0.92
-            : 0.96
+            ? 0.90
+            : 0.88
           : isDark
-            ? 0.88
-            : 0.92;
+            ? 0.86
+            : 0.84;
 
     const resolvedTint =
       tintColor ||
       (variant === 'backdrop'
         ? isDark
-          ? 'rgba(0,0,0,0.42)'
-          : 'rgba(0,0,0,0.18)'
+          ? 'rgba(0,0,0,0.44)'
+          : 'rgba(15,23,42,0.22)'
         : variant === 'card'
           ? isDark
-            ? 'rgba(28,28,32,0.58)'
-            : 'rgba(255,255,255,0.72)'
+            ? 'rgba(28,30,38,0.44)'
+            : 'rgba(255,255,255,0.48)'
           : variant === 'pill'
             ? isDark
-              ? 'rgba(28,28,30,0.68)'
-              : 'rgba(255,255,255,0.74)'
+              ? 'rgba(30,32,40,0.54)'
+              : 'rgba(255,255,255,0.56)'
             : isDark
-              ? 'rgba(22,22,26,0.76)'
-              : 'rgba(255,255,255,0.82)');
+              ? 'rgba(22,24,30,0.68)'
+              : 'rgba(248,250,253,0.68)');
 
-    const resolvedBorder =
+    const outerBorder =
       borderColor ||
-      (isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.92)');
+      (isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.12)');
+    const topHighlight = isDark ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.95)';
 
     const sheenColors =
       variant === 'backdrop'
         ? null
         : isDark
-          ? ['rgba(255,255,255,0.12)', 'rgba(255,255,255,0.01)']
-          : ['rgba(255,255,255,0.56)', 'rgba(255,255,255,0.06)'];
+          ? ['rgba(255,255,255,0.20)', 'rgba(255,255,255,0.03)', 'rgba(0,0,0,0.12)']
+          : ['rgba(255,255,255,0.82)', 'rgba(255,255,255,0.16)', 'rgba(15,23,42,0.05)'];
 
     return (
       <View
@@ -118,6 +120,7 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
           <LinearGradient
             pointerEvents="none"
             colors={sheenColors}
+            locations={[0, 0.45, 1]}
             start={{ x: 0.5, y: 0 }}
             end={{ x: 0.5, y: 1 }}
             style={StyleSheet.absoluteFillObject}
@@ -130,8 +133,10 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
               StyleSheet.absoluteFillObject,
               cornerStyle,
               {
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: resolvedBorder,
+                borderWidth: 1,
+                borderColor: outerBorder,
+                borderTopColor: topHighlight,
+                borderBottomWidth: topCornersOnly ? 0 : 1,
               },
             ]}
           />
