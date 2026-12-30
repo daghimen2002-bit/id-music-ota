@@ -5,6 +5,7 @@ import { DownloadedCheckBadge, HeartVectorIcon, MoreDotsIcon, NextIcon, TrashIco
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
 import { NativeHaptics } from '../services/nativeV3';
+import { triggerTapHaptic } from '../utils/tapHaptics';
 
 let activeSwipeClose: (() => void) | null = null;
 
@@ -189,6 +190,9 @@ export const TrackRow: React.FC<Props> = React.memo(({
   const rowContent = (
     <TouchableOpacity
       activeOpacity={0.72}
+      onPressIn={() => {
+        if (!swipeOpenRef.current) triggerTapHaptic();
+      }}
       onPress={() => {
         if (didSwipeRef.current) return;
         if (swipeOpenRef.current) {

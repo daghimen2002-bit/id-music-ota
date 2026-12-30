@@ -29,6 +29,7 @@ import {
 import { Artwork } from './src/components/Artwork';
 import { LiquidGlassLayer } from './src/components/LiquidGlass';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
+import { triggerTapHaptic } from './src/utils/tapHaptics';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
 import {
   ArchiveIcon,
@@ -632,6 +633,7 @@ function AppInner() {
     }
   }, []);
   const closeContextMenu = useCallback(() => {
+    triggerTapHaptic();
     if (editFocusTimerRef.current) {
       clearTimeout(editFocusTimerRef.current);
       editFocusTimerRef.current = null;
@@ -1294,6 +1296,7 @@ function AppInner() {
   }, [persist, resolveTrack, schedulePlayCount]);
 
   const togglePlay = useCallback(() => {
+    triggerTapHaptic();
     if (seekResumeTimerRef.current) {
       clearTimeout(seekResumeTimerRef.current);
       seekResumeTimerRef.current = null;
@@ -1315,6 +1318,7 @@ function AppInner() {
   }, []);
 
   const playNext = useCallback(() => {
+    triggerTapHaptic();
     const q = queueRef.current;
     if (!q.length) return;
     if (idxRef.current + 1 < q.length) {
@@ -1335,6 +1339,7 @@ function AppInner() {
   }, [playTrack]);
 
   const playPrev = useCallback(() => {
+    triggerTapHaptic();
     const restart = () => {
       lastSeekAtRef.current = Date.now();
       lastSeekTargetRef.current = 0;
@@ -2706,6 +2711,7 @@ function AppInner() {
   }, [isRTL]);
 
   const toggleFavorite = useCallback((track: Track) => {
+    triggerTapHaptic();
     persist((prev) => {
       const exists = prev.favorites.some((x) => x.id === track.id);
       return {
@@ -3137,6 +3143,7 @@ function AppInner() {
   confirmDeleteRef.current = confirmDeleteOfflineTrack;
 
   const openTrackMenu = useCallback((tr: Track) => {
+    triggerTapHaptic();
     setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
   }, [resolveTrack]);
@@ -6764,6 +6771,7 @@ function AppInner() {
                 style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <TouchableOpacity
                   activeOpacity={0.9}
+                  onPressIn={() => triggerTapHaptic()}
                   onPress={() => setShowNowPlaying(true)}
                   style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 11, overflow: 'hidden' }}>
                   <Animated.View
@@ -6797,6 +6805,7 @@ function AppInner() {
                 />
                 <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
                   <TouchableOpacity
+                    onPressIn={() => triggerTapHaptic()}
                     onPress={togglePlay}
                     hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
                     style={{ padding: 8 }}>
@@ -6805,6 +6814,7 @@ function AppInner() {
                       : <PlayIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />}
                   </TouchableOpacity>
                   <TouchableOpacity
+                    onPressIn={() => triggerTapHaptic()}
                     onPress={playNext}
                     hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
                     style={{ padding: 8 }}>

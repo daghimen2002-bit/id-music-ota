@@ -18,6 +18,7 @@ import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { LiquidGlassLayer } from './LiquidGlass';
 import { MiniShazamBars } from './MiniShazamBars';
+import { triggerTapHaptic } from '../utils/tapHaptics';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
@@ -765,6 +766,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       ) : (
         <View style={[styles.miniControls, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity
+            onPressIn={() => triggerTapHaptic()}
             onPress={onExpand}
             activeOpacity={0.75}
             style={{ flex: 1, justifyContent: 'center', alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
@@ -775,6 +777,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           </TouchableOpacity>
           <MiniShazamBars active={isYTPlaying} color={accent} />
           <TouchableOpacity
+            onPressIn={() => triggerTapHaptic()}
             onPress={togglePlayPause}
             hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
             style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
