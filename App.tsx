@@ -594,15 +594,38 @@ function AppInner() {
   const pendingDeleteTrackRef = useRef<Track | null>(null);
   const pendingDeleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirmDeleteRef = useRef<((tr: Track) => void) | null>(null);
+  const pendingBrowserURLRef = useRef<string | null>(null);
+  const pendingBrowserTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushPendingDeleteConfirm = useCallback(() => {
     if (pendingDeleteTimerRef.current) {
       clearTimeout(pendingDeleteTimerRef.current);
       pendingDeleteTimerRef.current = null;
     }
     const tr = pendingDeleteTrackRef.current;
-    if (!tr) return;
-    pendingDeleteTrackRef.current = null;
-    confirmDeleteRef.current?.(tr);
+    if (tr) {
+      pendingDeleteTrackRef.current = null;
+      confirmDeleteRef.current?.(tr);
+    }
+    if (pendingBrowserTimerRef.current) {
+      clearTimeout(pendingBrowserTimerRef.current);
+      pendingBrowserTimerRef.current = null;
+    }
+    const bUrl = pendingBrowserURLRef.current;
+    if (bUrl) {
+      pendingBrowserURLRef.current = null;
+      // Give UIKit one extra frame after onDismiss so win.isKeyWindow is guaranteed active
+      setTimeout(() => {
+        try {
+          if (NativeBrowser?.isAvailable) {
+            NativeBrowser.openBrowser(bUrl);
+          } else {
+            Linking.openURL(bUrl).catch(() => {});
+          }
+        } catch {
+          Linking.openURL(bUrl).catch(() => {});
+        }
+      }, 120);
+    }
   }, []);
   const closeContextMenu = useCallback(() => {
     if (editFocusTimerRef.current) {
@@ -4033,23 +4056,18 @@ function AppInner() {
               at: Date.now(),
             };
           }
-          setContextMenuTrack(null);
-          if (NativeBrowser?.isAvailable) {
-            setTimeout(() => {
-              NativeBrowser.openBrowser('https://app.ytsave.to/en4/');
-            }, 600);
-            showToast(
-              sourceUrl
-                ? (isRTL ? 'تم نسخ الرابط — الصقه في الموقع لتحميل الأغنية' : 'Link copied — paste it on the site to download')
-                : (isRTL ? 'تم فتح موقع التحميل' : 'Opened download site'),
-            );
-          } else {
-            showToast(
-              isRTL
-                ? 'تم نسخ الرابط — يتطلب المتصفح المدمج نسخة v2.5.6.'
-                : 'Link copied — built-in browser requires v2.5.6.',
-            );
+          if (pendingBrowserTimerRef.current) {
+            clearTimeout(pendingBrowserTimerRef.current);
+            pendingBrowserTimerRef.current = null;
           }
+          pendingBrowserURLRef.current = 'https://app.ytsave.to/en4/';
+          pendingBrowserTimerRef.current = setTimeout(flushPendingDeleteConfirm, 750);
+          setContextMenuTrack(null);
+          showToast(
+            sourceUrl
+              ? (isRTL ? 'تم نسخ الرابط — الصقه في الموقع لتحميل الأغنية' : 'Link copied — paste it on the site to download')
+              : (isRTL ? 'تم فتح موقع التحميل' : 'Opened download site'),
+          );
         },
       },
       {
