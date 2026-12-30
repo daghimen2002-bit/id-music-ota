@@ -19,6 +19,7 @@ interface Props {
   indexNumber?: number;
   selectMode?: boolean;
   selected?: boolean;
+  cardStyle?: boolean;
   onPress: () => void;
   onOpenMenu?: () => void;
   onDownload?: () => void;
@@ -41,6 +42,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   indexNumber,
   selectMode = false,
   selected = false,
+  cardStyle = false,
   onPress,
   onOpenMenu,
   onDownload,
@@ -201,9 +203,19 @@ export const TrackRow: React.FC<Props> = React.memo(({
       }}
       style={[
         styles.row,
+        cardStyle && {
+          paddingVertical: 11,
+          paddingHorizontal: 12,
+          gap: 13,
+          backgroundColor: isDark ? '#1C1C20' : '#FFFFFF',
+          borderRadius: 22,
+          borderCurve: 'continuous',
+        },
+        !cardStyle && {
+          backgroundColor: 'transparent',
+        },
         {
           flexDirection: isRTL ? 'row-reverse' : 'row',
-          backgroundColor: 'transparent',
         },
       ]}>
       {selectMode && (
@@ -239,8 +251,38 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </Text>
       ) : (
         <View style={{ position: 'relative' }}>
-          <Artwork uri={track.artworkURL} size={50} radius={8} accent={accent} iconSize={20} />
-          {isDownloaded && (
+          <Artwork
+            uri={track.artworkURL}
+            size={cardStyle ? 62 : 50}
+            radius={cardStyle ? 15 : 8}
+            accent={accent}
+            iconSize={cardStyle ? 24 : 20}
+          />
+          {cardStyle && isCurrent && (
+            <View
+              pointerEvents="none"
+              style={{
+                ...StyleSheet.absoluteFillObject,
+                borderRadius: 15,
+                borderCurve: 'continuous',
+                backgroundColor: 'rgba(0,0,0,0.30)',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}>
+              <View
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 14,
+                  backgroundColor: 'rgba(255,255,255,0.92)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}>
+                <Text style={{ color: '#000000', fontSize: 11, fontWeight: '900', marginLeft: 1.5 }}>▶</Text>
+              </View>
+            </View>
+          )}
+          {isDownloaded && !cardStyle && (
             <View style={{ position: 'absolute', bottom: 3, right: 3 }} pointerEvents="none">
               <DownloadedCheckBadge size={12} />
             </View>
@@ -248,11 +290,12 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </View>
       )}
 
-      <View style={[styles.meta, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
+      <View style={[styles.meta, cardStyle && { gap: 3 }, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
         <Text
-          numberOfLines={1}
+          numberOfLines={cardStyle ? 2 : 1}
           style={[
             styles.title,
+            cardStyle && { fontSize: 16, fontWeight: '800', letterSpacing: -0.25, lineHeight: 20 },
             {
               color: isCurrent ? accent : colors.text,
               textAlign: isRTL ? 'right' : 'left',
@@ -262,17 +305,21 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </Text>
         <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={12} />}
-          {Boolean(badgeLabel) && (
+          {!cardStyle && Boolean(badgeLabel) && (
             <View style={[styles.badge, { backgroundColor: badgeColor + '2B' }]}>
               <Text style={[styles.badgeTxt, { color: badgeColor }]}>{badgeLabel}</Text>
             </View>
           )}
           <Text
             numberOfLines={1}
-            style={[styles.artist, { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' }]}>
+            style={[
+              styles.artist,
+              cardStyle && { fontSize: 13.5, fontWeight: '500' },
+              { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' },
+            ]}>
             {track.artist}
           </Text>
-          {track.duration > 0 && (
+          {!cardStyle && track.duration > 0 && (
             <>
               <Text style={[styles.dur, { color: colors.textMuted }]}>·</Text>
               <Text style={[styles.dur, { color: colors.textMuted, writingDirection: 'ltr' }]}>
@@ -281,6 +328,34 @@ export const TrackRow: React.FC<Props> = React.memo(({
             </>
           )}
         </View>
+        {cardStyle && (
+          <View
+            style={{
+              flexDirection: isRTL ? 'row-reverse' : 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              width: '100%',
+              marginTop: 5,
+            }}>
+            <Text style={{ color: colors.textMuted, fontSize: 12, fontWeight: '500', writingDirection: 'ltr' }}>
+              {track.duration > 0 ? fmtTime(track.duration) : isDownloaded ? 'Offline' : ''}
+            </Text>
+            <View
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 3,
+                borderRadius: 999,
+                backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : '#0A0A0D',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+              }}>
+              <Text style={{ color: '#FFFFFF', fontSize: 10.5, fontWeight: '700', letterSpacing: 0.1 }}>
+                {isDownloaded ? '♫ offline' : track.source === 'youtube' ? '▶ music' : `♫ ${track.source || 'music'}`}
+              </Text>
+            </View>
+          </View>
+        )}
       </View>
 
       {!selectMode &&
@@ -335,8 +410,22 @@ export const TrackRow: React.FC<Props> = React.memo(({
     </TouchableOpacity>
   );
 
+  const cardOuterStyle = cardStyle
+    ? {
+        marginHorizontal: 16,
+        marginBottom: 10,
+        borderRadius: 22,
+        borderCurve: 'continuous' as const,
+        shadowColor: '#000000',
+        shadowOpacity: isDark ? 0.32 : 0.06,
+        shadowRadius: 12,
+        shadowOffset: { width: 0, height: 4 },
+        elevation: 2,
+      }
+    : null;
+
   if (!swipeEnabled) {
-    return rowContent;
+    return cardStyle ? <View style={cardOuterStyle}>{rowContent}</View> : rowContent;
   }
 
   const actionsOpacity = translateX.interpolate({
@@ -346,13 +435,25 @@ export const TrackRow: React.FC<Props> = React.memo(({
   });
 
   return (
-    <View style={{ position: 'relative', overflow: 'hidden' }}>
+    <View style={[cardOuterStyle, { position: 'relative' }]}>
+      <View
+        style={{
+          position: 'relative',
+          overflow: 'hidden',
+          ...(cardStyle
+            ? {
+                borderRadius: 22,
+                borderCurve: 'continuous' as const,
+                backgroundColor: isDark ? '#141519' : '#E8EBF2',
+              }
+            : null),
+        }}>
       <Animated.View
         pointerEvents={swipeOpen ? 'auto' : 'none'}
         style={{
           position: 'absolute',
-          top: 5,
-          bottom: 5,
+          top: cardStyle ? 7 : 5,
+          bottom: cardStyle ? 7 : 5,
           ...(isRTL ? { left: 10 } : { right: 10 }),
           flexDirection: isRTL ? 'row-reverse' : 'row',
           alignItems: 'center',
@@ -428,6 +529,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
         style={{ transform: [{ translateX }] }}>
         {rowContent}
       </Animated.View>
+      </View>
     </View>
   );
 }, (prev, next) => (
@@ -445,6 +547,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   prev.indexNumber === next.indexNumber &&
   prev.selectMode === next.selectMode &&
   prev.selected === next.selected &&
+  prev.cardStyle === next.cardStyle &&
   prev.copied === next.copied &&
   Boolean(prev.onDelete) === Boolean(next.onDelete) &&
   Boolean(prev.onPlayNext) === Boolean(next.onPlayNext) &&

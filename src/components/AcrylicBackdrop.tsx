@@ -19,11 +19,11 @@ export const AcrylicBackdrop: React.FC<Props> = React.memo(({ accent }) => {
 
   const baseColors = isDark
     ? ['#0B0D14', '#07080D', '#05060A']
-    : ['#E4EAF3', '#EEF2F8', '#E2E8F2'];
+    : ['#F2F2F7', '#F6F7FB', '#EEF0F5'];
 
   const glowColors = isDark
-    ? [`${activeAccent}22`, `${activeAccent}08`, 'transparent']
-    : [`${activeAccent}18`, `${activeAccent}06`, 'transparent'];
+    ? [`${activeAccent}1C`, `${activeAccent}06`, 'transparent']
+    : [`${activeAccent}0E`, `${activeAccent}03`, 'transparent'];
 
   return (
     <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.bg }]}>

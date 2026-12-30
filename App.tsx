@@ -4332,6 +4332,7 @@ function AppInner() {
     allowDelete = false,
     onBeforePlay?: (tr: Track) => void,
     inSelectMode = false,
+    cardStyle = false,
   ) => {
     const selectedSet = inSelectMode ? new Set(selectedFileIds) : null;
     return tracks.map((tr, i) => (
@@ -4347,6 +4348,7 @@ function AppInner() {
         indexNumber={numbered ? i + 1 : undefined}
         selectMode={inSelectMode}
         selected={Boolean(selectedSet?.has(tr.id))}
+        cardStyle={cardStyle}
         onPress={() => {
           if (inSelectMode) {
             handleToggleSelectFile(tr.id);
@@ -5149,7 +5151,7 @@ function AppInner() {
                     </View>
                   )}
 
-                  {renderTrackList(sortedList, false, librarySection === 'downloaded', undefined, filesSelectMode)}
+                  {renderTrackList(sortedList, false, librarySection === 'downloaded', undefined, filesSelectMode, true)}
                 </View>
               );
             })()}
@@ -5466,10 +5468,111 @@ function AppInner() {
                     ))}
                   </View>
                 ) : (
-                  <View style={{ paddingTop: 64, paddingHorizontal: 24, alignItems: 'center' }}>
-                    <Text style={{ color: colors.textMuted, fontSize: 14.5, textAlign: 'center' }}>
-                      {isRTL ? 'لا يوجد سجل بحث بعد' : 'No recent searches yet'}
+                  <View style={{ paddingTop: 10, paddingHorizontal: 16, gap: 12 }}>
+                    <Text
+                      style={{
+                        color: colors.text,
+                        fontSize: 22,
+                        fontWeight: '800',
+                        letterSpacing: -0.3,
+                        textAlign: isRTL ? 'right' : 'left',
+                        marginBottom: 2,
+                      }}>
+                      {isRTL ? 'اكتشف' : 'Discover'}
                     </Text>
+
+                    {[
+                      {
+                        key: 'charts',
+                        colors: ['#1E90FF', '#0284C7', '#0369A1'],
+                        title: isRTL ? 'الأكثر رواجاً' : 'Top Charts',
+                        sub: isRTL ? 'أقوى الأغاني العالمية هذا الأسبوع' : "The week's top songs around the world",
+                        onPress: () => {
+                          const q = 'Top Hits 2026';
+                          setQuery(q);
+                          runSearch(q, searchFilter, true);
+                        },
+                      },
+                      {
+                        key: 'arabic_turkish',
+                        colors: ['#0F172A', '#1E3A8A', '#1E1B4B'],
+                        title: isRTL ? 'عربي وتركي' : 'Arabic & Turkish Hits',
+                        sub: isRTL ? 'مختارات طرب وموسيقى متجددة يومياً' : 'Most played Arabic & Turkish tracks',
+                        onPress: () => {
+                          const q = 'أغاني عربية تركية';
+                          setQuery(q);
+                          runSearch(q, searchFilter, true);
+                        },
+                      },
+                      {
+                        key: 'favorites',
+                        colors: ['#FB923C', '#EA580C', '#C2410C'],
+                        title: isRTL ? 'أغانيك المفضلة' : 'My Favorites',
+                        sub: isRTL ? 'استمع لقائمة أغانيك المفضلة فوراً' : 'Jump straight to your liked tracks',
+                        onPress: () => {
+                          setLibrarySection('favorites');
+                          setTab('library');
+                        },
+                      },
+                    ].map((card) => (
+                      <TouchableOpacity
+                        key={card.key}
+                        activeOpacity={0.86}
+                        onPress={() => {
+                          try { NativeHaptics?.selection?.(); } catch {}
+                          card.onPress();
+                        }}
+                        style={{
+                          height: 112,
+                          borderRadius: 24,
+                          borderCurve: 'continuous',
+                          overflow: 'hidden',
+                          shadowColor: card.colors[1],
+                          shadowOpacity: isDark ? 0.35 : 0.22,
+                          shadowRadius: 14,
+                          shadowOffset: { width: 0, height: 6 },
+                          elevation: 3,
+                        }}>
+                        {LinearGradient ? (
+                          <LinearGradient
+                            colors={card.colors}
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 1 }}
+                            style={StyleSheet.absoluteFillObject}
+                          />
+                        ) : (
+                          <View style={[StyleSheet.absoluteFillObject, { backgroundColor: card.colors[1] }]} />
+                        )}
+                        <View
+                          style={{
+                            flex: 1,
+                            justifyContent: 'center',
+                            paddingHorizontal: 22,
+                            alignItems: isRTL ? 'flex-end' : 'flex-start',
+                            gap: 5,
+                          }}>
+                          <Text
+                            style={{
+                              color: '#FFFFFF',
+                              fontSize: 22,
+                              fontWeight: '800',
+                              letterSpacing: -0.3,
+                              textAlign: isRTL ? 'right' : 'left',
+                            }}>
+                            {card.title}
+                          </Text>
+                          <Text
+                            style={{
+                              color: 'rgba(255,255,255,0.86)',
+                              fontSize: 13.5,
+                              fontWeight: '600',
+                              textAlign: isRTL ? 'right' : 'left',
+                            }}>
+                            {card.sub}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    ))}
                   </View>
                 )}
               </ScrollView>
@@ -6750,13 +6853,24 @@ function AppInner() {
                       accessibilityLabel={label}
                       style={[
                         styles.tabItem,
+                        { flexDirection: 'column', gap: 2, paddingVertical: 4 },
                         active && { backgroundColor: activeBg },
                       ]}>
-                      {id === 'home' && <TabHomeIcon size={26} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-                      {id === 'browse' && <TabVideosIcon size={25} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-                      {id === 'library' && <TabLibraryIcon size={26} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-                      {id === 'search' && <TabSearchIcon size={26} color={iconColor} active={active} />}
-                      {id === 'settings' && <TabSettingsIcon size={25} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      {id === 'browse' && <TabVideosIcon size={21} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
+                      {id === 'settings' && <TabSettingsIcon size={21} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: active ? '700' : '600',
+                          color: iconColor,
+                          letterSpacing: -0.1,
+                        }}>
+                        {label}
+                      </Text>
                     </TouchableOpacity>
                   );
                 })}
