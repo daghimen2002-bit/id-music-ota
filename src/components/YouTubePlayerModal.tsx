@@ -42,6 +42,7 @@ interface Props {
   isRTL: boolean;
   isFavorite: boolean;
   customLyrics?: string;
+  bottomOffset?: number;
   upNextTracks?: Track[];
   onSelectUpNext?: (t: Track) => void;
   onMorePress?: (t: Track) => void;
@@ -60,6 +61,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   isRTL,
   isFavorite,
   customLyrics,
+  bottomOffset = 90,
   upNextTracks = [],
   onSelectUpNext,
   onMorePress,
@@ -340,6 +342,10 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const videoW = Math.max(240, winW - 16);
   const videoH = Math.round((videoW * 9) / 16);
 
+  const isWideDock = isIPad || winW >= 768;
+  const dockW = isWideDock ? Math.min(560, winW - 32) : winW - 32;
+  const dockLeft = isWideDock ? Math.round((winW - dockW) / 2) : 16;
+
   return (
     <View
       style={[
@@ -348,12 +354,12 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           : [
               styles.miniDock,
               {
+                bottom: bottomOffset,
+                left: dockLeft,
+                width: dockW,
                 backgroundColor: colors.miniBg,
                 borderColor: colors.miniBorder,
                 borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
-                maxWidth: isIPad || winW >= 768 ? 560 : undefined,
-                width: isIPad || winW >= 768 ? '100%' : undefined,
-                alignSelf: 'center',
               },
             ],
         !expanded && { flexDirection: isRTL ? 'row-reverse' : 'row' },
@@ -799,8 +805,7 @@ const styles = StyleSheet.create({
     zIndex: 80,
   },
   miniDock: {
-    marginHorizontal: 16,
-    marginBottom: 8,
+    position: 'absolute',
     padding: 6,
     paddingHorizontal: 9,
     borderRadius: 20,
@@ -810,7 +815,6 @@ const styles = StyleSheet.create({
     borderTopColor: 'rgba(255,255,255,0.34)',
     alignItems: 'center',
     gap: 10,
-    flexShrink: 0,
     zIndex: 40,
   },
   topBar: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },

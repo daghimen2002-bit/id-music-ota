@@ -232,6 +232,10 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     });
   };
 
+  const isWideDock = isIPad || winW >= 768;
+  const dockW = isWideDock ? Math.min(560, winW - 32) : winW - 24;
+  const dockLeft = isWideDock ? Math.round((winW - dockW) / 2) : 12;
+
   return (
     <Animated.View
       {...(expanded ? fullPanResponder.panHandlers : miniPanResponder.panHandlers)}
@@ -247,13 +251,12 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
           : [
               styles.miniDock,
               {
-                marginBottom: bottomOffset,
+                bottom: bottomOffset,
+                left: dockLeft,
+                width: dockW,
                 backgroundColor: colors.miniBg,
                 borderColor: colors.miniBorder,
                 borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
-                maxWidth: isIPad ? 560 : undefined,
-                width: isIPad ? '100%' : undefined,
-                alignSelf: 'center',
                 flexDirection: isRTL ? 'row-reverse' : 'row',
               },
             ],
@@ -587,7 +590,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   miniDock: {
-    marginHorizontal: 12,
+    position: 'absolute',
     height: 66,
     borderRadius: 22,
     borderCurve: 'continuous',
@@ -596,7 +599,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     alignItems: 'center',
     gap: 10,
-    zIndex: 90,
+    zIndex: 42,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.22,

@@ -743,9 +743,12 @@ function AppInner() {
   const cloudAuthBusyRef = useRef(false);
   const syncTimerRef = useRef<any>(null);
 
-  const { width: winW } = useWindowDimensions();
+  const { width: winW, height: winH } = useWindowDimensions();
   const isTablet = winW >= 768;
   const contentMaxW = isTablet ? 820 : undefined;
+  const TAB_BAR_HEIGHT = 60;
+  const TAB_BAR_BOTTOM_OFFSET = isTablet ? 16 : winH >= 812 ? 22 : 10;
+  const MINI_BOTTOM_OFFSET = TAB_BAR_BOTTOM_OFFSET + TAB_BAR_HEIGHT + 8;
   const { prefs: themePrefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setAccentColor, setOverrideAccent } = useAppTheme();
   const [showAccentPicker, setShowAccentPicker] = useState(false);
   const [dynamicAccent, setDynamicAccent] = useState<boolean>(() => {
@@ -6670,19 +6673,27 @@ function AppInner() {
         </View>
       </View>
 
-      {/* True Floating Bottom Overlay (transparent, content scrolls edge-to-edge behind pills) */}
-      <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { justifyContent: 'flex-end', backgroundColor: 'transparent', zIndex: 30 }]}>
+      {/* True Floating Bottom Overlay (absolute-locked layers so Modal dismiss never drops Mini-Player or hides Tab Bar) */}
+      <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { backgroundColor: 'transparent', zIndex: 30 }]}>
         {/* Floating Batch Action Bar for Library Multi-Select (stacks above Mini-Player & Tab Bar) */}
         {tab === 'library' && librarySection !== 'menu' && librarySection !== 'playlists' && filesSelectMode && (() => {
           const disabled = selectedFileIds.length === 0;
           const delColor = isDark ? '#EF4444' : '#DC2626';
+          const hasMiniBar = Boolean(
+            (currentTrack && !activeYTTrack) ||
+              (activeYTTrack && !ytExpanded) ||
+              (activeLocalVideo && !localVideoExpanded),
+          );
+          const barW = isTablet ? Math.min(560, winW - 28) : winW - 28;
+          const barLeft = isTablet ? Math.round((winW - barW) / 2) : 14;
           return (
             <View
               style={[
-                isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
                 {
-                  marginHorizontal: 14,
-                  marginBottom: activeYTTrack && !ytExpanded ? 74 : 8,
+                  position: 'absolute',
+                  left: barLeft,
+                  width: barW,
+                  bottom: MINI_BOTTOM_OFFSET + (hasMiniBar ? 74 : 0),
                   borderRadius: 20,
                   backgroundColor: colors.miniBg,
                   borderWidth: 1,
@@ -6698,6 +6709,7 @@ function AppInner() {
                   shadowOpacity: isDark ? 0.45 : 0.14,
                   shadowRadius: 14,
                   shadowOffset: { width: 0, height: 6 },
+                  zIndex: 38,
                 },
               ]}>
               <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]} />
@@ -6742,8 +6754,10 @@ function AppInner() {
           <View
             style={[
               styles.miniOuter,
-              isTablet && { maxWidth: 560, width: '100%', alignSelf: 'center' },
               {
+                bottom: MINI_BOTTOM_OFFSET,
+                left: isTablet ? Math.round((winW - Math.min(560, winW - 32)) / 2) : 16,
+                width: isTablet ? Math.min(560, winW - 32) : winW - 32,
                 shadowOpacity: isDark ? 0.36 : 0.12,
                 borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
               },
@@ -6865,6 +6879,7 @@ function AppInner() {
           isRTL={isRTL}
           isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
           customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
+          bottomOffset={MINI_BOTTOM_OFFSET}
           upNextTracks={(() => {
             const seen = new Set<string>();
             const list: Track[] = [];
@@ -6899,14 +6914,24 @@ function AppInner() {
           expanded={localVideoExpanded}
           accent={theme.accent}
           isRTL={isRTL}
-          bottomOffset={8}
+          bottomOffset={MINI_BOTTOM_OFFSET}
           onExpand={() => setLocalVideoExpanded(true)}
           onCollapse={() => setLocalVideoExpanded(false)}
           onClose={() => { setActiveLocalVideo(null); setLocalVideoExpanded(false); }}
         />
 
-        {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (WhatsApp Style) */}
-        <SafeAreaView pointerEvents="box-none" style={{ width: '100%', backgroundColor: 'transparent', zIndex: 30, elevation: 10 }}>
+        {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (Locked via static offset — never collapses on Modal dismiss) */}
+        <View
+          pointerEvents="box-none"
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: TAB_BAR_BOTTOM_OFFSET,
+            zIndex: 30,
+            elevation: 10,
+            backgroundColor: 'transparent',
+          }}>
           <View
             style={[
               styles.tabBarOuter,
@@ -6973,7 +6998,7 @@ function AppInner() {
               />
             </View>
           </View>
-        </SafeAreaView>
+        </View>
       </View>
 
       {/* Full Now Playing Modal */}
@@ -7648,8 +7673,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     borderColor: colors.border,
   },
   miniOuter: {
-    marginHorizontal: 16,
-    marginBottom: 8,
+    position: 'absolute',
     borderRadius: 28,
     borderCurve: 'continuous',
     borderWidth: 0.5,
@@ -7657,7 +7681,6 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 18,
     elevation: 12,
-    flexShrink: 0,
     zIndex: 35,
   },
   miniClip: {
