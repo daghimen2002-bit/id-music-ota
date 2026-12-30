@@ -25,7 +25,7 @@ import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { GeminiLyricsModal } from './GeminiLyricsModal';
 import { LyricsShareModal } from './LyricsShareModal';
-import { SparklesSvgIcon } from './SettingsIcons';
+import { GlobeSvgIcon } from './SettingsIcons';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
@@ -1059,16 +1059,16 @@ export const NowPlayingModal: React.FC<Props> = ({
                         style={[
                           styles.pillBtn,
                           {
-                            flexDirection: 'row',
+                            flexDirection: isRTL ? 'row-reverse' : 'row',
                             alignItems: 'center',
                             gap: 5,
                             borderWidth: 0.8,
                             borderColor: 'rgba(255,255,255,0.22)',
                           },
                         ]}>
-                        <SparklesSvgIcon size={13} color="#FFFFFF" />
+                        <GlobeSvgIcon size={13} color="#FFFFFF" />
                         <Text style={styles.pillTxt}>
-                          {isRTL ? 'Gemini' : 'Gemini'}
+                          {isRTL ? 'بحث جوجل' : 'Search Google'}
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
@@ -1400,7 +1400,10 @@ export const NowPlayingModal: React.FC<Props> = ({
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    onPress={() => setShowGeminiLyrics(true)}
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      setShowGeminiLyrics(true);
+                    }}
                     style={[
                       styles.pillBtn,
                       {
@@ -1414,9 +1417,9 @@ export const NowPlayingModal: React.FC<Props> = ({
                         borderColor: 'rgba(255,255,255,0.24)',
                       },
                     ]}>
-                    <SparklesSvgIcon size={14} color="#FFFFFF" />
+                    <GlobeSvgIcon size={14} color="#FFFFFF" />
                     <Text style={[styles.pillTxt, { fontSize: 13 }]}>
-                      {isRTL ? 'البحث عبر Gemini' : 'Search with Gemini'}
+                      {isRTL ? 'بحث جوجل' : 'Search Google'}
                     </Text>
                   </TouchableOpacity>
                 </View>

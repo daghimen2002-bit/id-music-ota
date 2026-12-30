@@ -1,5 +1,39 @@
 import { FastKV, NativeKeychain } from './nativeV3';
 
+export function buildGoogleLyricsSearchUrl(rawQuery: string): {
+  finalQuery: string;
+  url: string;
+} {
+  const cleaned = (rawQuery || '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) {
+    return { finalQuery: '', url: '' };
+  }
+
+  const hasLyricsKeyword =
+    /\b(lyrics|paroles|letra)\b|كلمات|şarkı sözleri|sözleri|текст|가사|歌詞/i.test(cleaned);
+  const isArabic = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(cleaned);
+  const isTurkish = /[ğĞşŞıİ]/.test(cleaned);
+  const isCyrillic = /[\u0400-\u04FF]/.test(cleaned);
+  const isKorean = /[\uAC00-\uD7AF]/.test(cleaned);
+  const isJapanese = /[\u3040-\u30FF]/.test(cleaned);
+
+  let finalQuery = cleaned;
+  if (!hasLyricsKeyword) {
+    if (isArabic) finalQuery = `كلمات ${cleaned}`;
+    else if (isTurkish) finalQuery = `${cleaned} şarkı sözleri`;
+    else if (isCyrillic) finalQuery = `${cleaned} текст песни`;
+    else if (isKorean) finalQuery = `${cleaned} 가사`;
+    else if (isJapanese) finalQuery = `${cleaned} 歌詞`;
+    else finalQuery = `${cleaned} lyrics`;
+  }
+
+  const langParam = isArabic ? '&hl=ar' : '';
+  return {
+    finalQuery,
+    url: `https://www.google.com/search?q=${encodeURIComponent(finalQuery)}${langParam}`,
+  };
+}
+
 const KEYCHAIN_GEMINI_KEY = 'idmusic_gemini_api_key_v1';
 const FALLBACK_GEMINI_KEY = 'idmusic_gemini_api_key_fallback_v1';
 const MODEL_STORAGE_KEY = 'idmusic_gemini_model_v1';

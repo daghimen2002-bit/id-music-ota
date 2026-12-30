@@ -8,6 +8,7 @@ import {
   Easing,
   Image,
   InteractionManager,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -589,10 +590,32 @@ function AppInner() {
 
   const tabFadeAnim = useRef(new Animated.Value(1)).current;
   const tabSlideAnim = useRef(new Animated.Value(0)).current;
+  const keyboardVisibleRef = useRef(false);
+
+  useEffect(() => {
+    const s1 = Keyboard.addListener('keyboardWillShow', () => { keyboardVisibleRef.current = true; });
+    const s2 = Keyboard.addListener('keyboardDidShow', () => { keyboardVisibleRef.current = true; });
+    const h1 = Keyboard.addListener('keyboardWillHide', () => { keyboardVisibleRef.current = false; });
+    const h2 = Keyboard.addListener('keyboardDidHide', () => { keyboardVisibleRef.current = false; });
+    return () => {
+      s1.remove();
+      s2.remove();
+      h1.remove();
+      h2.remove();
+    };
+  }, []);
+
+  const dismissAllInputs = useCallback(() => {
+    try { searchInputRef.current?.blur(); } catch {}
+    try { Keyboard.dismiss(); } catch {}
+  }, []);
 
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
       const sameTab = tab === targetTab;
+      if (!sameTab) {
+        dismissAllInputs();
+      }
       if (!sameTab && targetTab === 'search' && tab !== 'search') {
         prevTabRef.current = tab;
       }
@@ -648,7 +671,7 @@ function AppInner() {
         ]).start();
       }
     },
-    [tab, tabFadeAnim, tabSlideAnim],
+    [tab, tabFadeAnim, tabSlideAnim, dismissAllInputs],
   );
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
@@ -1365,7 +1388,10 @@ function AppInner() {
     emitPlaybackTime(0);
     setDuration(fresh.duration || 0);
     setIsPlaying(true);
-    if (!silent) setShowNowPlaying(true);
+    if (!silent) {
+      dismissAllInputs();
+      setShowNowPlaying(true);
+    }
 
     NativeAudio.play(playURL, {
       id: fresh.id,
@@ -3251,6 +3277,7 @@ function AppInner() {
   confirmDeleteRef.current = confirmDeleteOfflineTrack;
 
   const openTrackMenu = useCallback((tr: Track) => {
+    dismissAllInputs();
     triggerTapHaptic();
     setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
@@ -4571,7 +4598,21 @@ function AppInner() {
   const listBottomPad = (currentTrack || activeYTTrack || activeLocalVideo) ? 184 : 118;
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View
+      onStartShouldSetResponderCapture={(e) => {
+        if (keyboardVisibleRef.current) {
+          try {
+            const focused = (TextInput as any).State?.currentlyFocusedInput?.();
+            if (!focused || e.target !== focused) {
+              Keyboard.dismiss();
+            }
+          } catch {
+            Keyboard.dismiss();
+          }
+        }
+        return false;
+      }}
+      style={[styles.root, { backgroundColor: theme.bg }]}>
       <AcrylicBackdrop themeStyle={state.themeStyle} accent={theme.accent} />
       <SafeAreaView style={{ backgroundColor: 'transparent' }}>
         <StatusBar barStyle={colors.statusBar} />
@@ -4637,6 +4678,7 @@ function AppInner() {
             )}
             <TouchableOpacity
               onPress={() => {
+                dismissAllInputs();
                 setShowNotifications(true);
                 handleCheckOTA();
               }}
@@ -4690,6 +4732,8 @@ function AppInner() {
         <View style={{ flex: 1, display: tab === 'home' ? 'flex' : 'none' }}>
           <ScrollView
             ref={homeScrollRef}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
             refreshControl={
               <RefreshControl
                 refreshing={pullRefreshing}
@@ -4849,6 +4893,8 @@ function AppInner() {
         <View style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
           <ScrollView
             ref={libraryScrollRef}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
             contentContainerStyle={{
               paddingBottom: listBottomPad,
               width: '100%',
@@ -5443,7 +5489,7 @@ function AppInner() {
               <ScrollView
                 ref={searchScrollRef}
                 keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="on-drag"
+                keyboardDismissMode="interactive"
                 contentContainerStyle={{
                   paddingBottom: listBottomPad,
                   width: '100%',
@@ -5772,6 +5818,8 @@ function AppInner() {
         <View style={{ flex: 1, display: tab === 'settings' ? 'flex' : 'none' }}>
           <ScrollView
             ref={settingsScrollRef}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
             showsVerticalScrollIndicator={false}
             contentContainerStyle={{
               paddingHorizontal: isTablet ? 24 : 16,
@@ -6994,7 +7042,10 @@ function AppInner() {
                 <TouchableOpacity
                   activeOpacity={0.9}
                   onPressIn={() => triggerTapHaptic()}
-                  onPress={() => setShowNowPlaying(true)}
+                  onPress={() => {
+                    dismissAllInputs();
+                    setShowNowPlaying(true);
+                  }}
                   style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 11, overflow: 'hidden' }}>
                   <Animated.View
                     style={{
