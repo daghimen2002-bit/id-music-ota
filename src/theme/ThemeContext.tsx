@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Appearance, useColorScheme } from 'react-native';
 import { NativeStorage } from '../services/native';
 import { FastKV } from '../services/nativeV3';
@@ -65,28 +65,31 @@ export interface ThemeColors {
 export function buildThemeColors(isDark: boolean, accentOverride?: string): ThemeColors {
   const accentColor = accentOverride || (isDark ? APPLE_MUSIC_ACCENT_DARK : APPLE_MUSIC_ACCENT_LIGHT);
   const accentContrast = getContrastTextColor(accentColor);
+  const lum = getRelativeLuminance(accentColor);
+  const needsBtnBorder = (!isDark && lum > 0.78) || (isDark && lum < 0.08);
 
   if (!isDark) {
+    const safeTabActive = lum > 0.78 ? '#111111' : accentColor;
     return {
       bg: '#FFFFFF',
       card: '#F2F2F7',
       cardAlt: '#F7F7F7',
       border: 'rgba(0,0,0,0.09)',
       borderStrong: 'rgba(0,0,0,0.16)',
-      borderAccent: hexToRgba(accentColor, 0.22),
+      borderAccent: lum > 0.82 ? 'rgba(0,0,0,0.16)' : hexToRgba(accentColor, 0.22),
       accentTint: hexToRgba(accentColor, 0.06),
       accentContrast,
-      accentBtnBorder: 'transparent',
+      accentBtnBorder: needsBtnBorder ? 'rgba(0,0,0,0.22)' : 'transparent',
       text: '#000000',
       textSecondary: '#1F2937',
       textMuted: 'rgba(60,60,67,0.62)',
       tabBar: 'rgba(255, 255, 255, 0.52)',
-      tabBarBorder: hexToRgba(accentColor, 0.16),
-      tabActivePill: hexToRgba(accentColor, 0.12),
-      tabIconActive: accentColor,
+      tabBarBorder: lum > 0.82 ? 'rgba(0,0,0,0.09)' : hexToRgba(accentColor, 0.16),
+      tabActivePill: lum > 0.82 ? 'rgba(0,0,0,0.07)' : hexToRgba(accentColor, 0.12),
+      tabIconActive: safeTabActive,
       tabIconInactive: 'rgba(0, 0, 0, 0.72)',
       miniBg: 'rgba(255, 255, 255, 0.52)',
-      miniBorder: hexToRgba(accentColor, 0.16),
+      miniBorder: lum > 0.82 ? 'rgba(0,0,0,0.09)' : hexToRgba(accentColor, 0.16),
       modalBg: '#FFFFFF',
       sheetBg: '#F7F7F9',
       chipBg: '#EAEAEF',
@@ -96,26 +99,27 @@ export function buildThemeColors(isDark: boolean, accentOverride?: string): Them
     };
   }
 
+  const safeTabActive = lum < 0.08 ? '#FFFFFF' : accentColor;
   return {
     bg: '#000000',
     card: '#141414',
     cardAlt: '#1C1C1E',
     border: 'rgba(255,255,255,0.11)',
     borderStrong: 'rgba(255,255,255,0.22)',
-    borderAccent: hexToRgba(accentColor, 0.24),
+    borderAccent: lum < 0.08 ? 'rgba(255,255,255,0.20)' : hexToRgba(accentColor, 0.24),
     accentTint: hexToRgba(accentColor, 0.09),
     accentContrast,
-    accentBtnBorder: 'transparent',
+    accentBtnBorder: needsBtnBorder ? 'rgba(255,255,255,0.28)' : 'transparent',
     text: '#FFFFFF',
     textSecondary: 'rgba(255,255,255,0.84)',
     textMuted: 'rgba(235,235,245,0.60)',
     tabBar: 'rgba(28, 28, 32, 0.52)',
-    tabBarBorder: hexToRgba(accentColor, 0.22),
-    tabActivePill: hexToRgba(accentColor, 0.20),
-    tabIconActive: accentColor,
+    tabBarBorder: lum < 0.08 ? 'rgba(255,255,255,0.16)' : hexToRgba(accentColor, 0.22),
+    tabActivePill: lum < 0.08 ? 'rgba(255,255,255,0.14)' : hexToRgba(accentColor, 0.20),
+    tabIconActive: safeTabActive,
     tabIconInactive: 'rgba(255, 255, 255, 0.58)',
     miniBg: 'rgba(28, 28, 32, 0.52)',
-    miniBorder: hexToRgba(accentColor, 0.22),
+    miniBorder: lum < 0.08 ? 'rgba(255,255,255,0.16)' : hexToRgba(accentColor, 0.22),
     modalBg: '#000000',
     sheetBg: '#141416',
     chipBg: '#1C1C1E',
@@ -139,9 +143,10 @@ interface ThemeContextValue {
   isDark: boolean;
   colors: ThemeColors;
   accentColor: string;
+  setOverrideAccent: (hex: string | null) => void;
 }
 
-const LEGACY_THEME_KEYS = ['idmusic_theme_prefs_v1', 'idmusic_dynamic_accent_v1'];
+const LEGACY_THEME_KEYS = ['idmusic_theme_prefs_v1'];
 
 const initialScheme = Appearance.getColorScheme();
 const initialIsDark = initialScheme === 'dark';
@@ -150,6 +155,7 @@ const ThemeContext = createContext<ThemeContextValue>({
   isDark: initialIsDark,
   colors: initialIsDark ? DARK_COLORS : LIGHT_COLORS,
   accentColor: initialIsDark ? APPLE_MUSIC_ACCENT_DARK : APPLE_MUSIC_ACCENT_LIGHT,
+  setOverrideAccent: () => {},
 });
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -157,6 +163,15 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [scheme, setScheme] = useState<'light' | 'dark'>(() =>
     (hookScheme || Appearance.getColorScheme()) === 'dark' ? 'dark' : 'light',
   );
+  const [overrideAccent, setOverrideAccentState] = useState<string | null>(null);
+
+  const setOverrideAccent = useCallback((hex: string | null) => {
+    if (hex && /^#[0-9A-Fa-f]{6}$/.test(hex)) {
+      setOverrideAccentState(hex.toUpperCase());
+    } else {
+      setOverrideAccentState(null);
+    }
+  }, []);
 
   // Sync with useColorScheme() updates
   useEffect(() => {
@@ -175,7 +190,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => sub.remove();
   }, []);
 
-  // Clear any legacy manual theme/accent keys so existing installs strictly follow system mode
+  // Clear legacy manual theme/color key so existing installs strictly follow system mode
   useEffect(() => {
     for (const key of LEGACY_THEME_KEYS) {
       try { FastKV.delete(key); } catch {}
@@ -184,7 +199,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const isDark = scheme === 'dark';
-  const accentColor = isDark ? APPLE_MUSIC_ACCENT_DARK : APPLE_MUSIC_ACCENT_LIGHT;
+  const baseAccent = isDark ? APPLE_MUSIC_ACCENT_DARK : APPLE_MUSIC_ACCENT_LIGHT;
+  const accentColor = overrideAccent || baseAccent;
 
   const colors = useMemo(
     () => buildThemeColors(isDark, accentColor),
@@ -196,8 +212,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isDark,
       colors,
       accentColor,
+      setOverrideAccent,
     }),
-    [isDark, colors, accentColor],
+    [isDark, colors, accentColor, setOverrideAccent],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

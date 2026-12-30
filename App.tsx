@@ -39,6 +39,7 @@ import {
   FaceIdIcon,
   GlobeSvgIcon,
   HardDriveIcon,
+  PaintPaletteSvgIcon,
   RefreshIcon,
   SettingsIconBadge,
   SparklesSvgIcon,
@@ -791,7 +792,10 @@ function AppInner() {
   const TAB_BAR_HEIGHT = 60;
   const TAB_BAR_BOTTOM_OFFSET = isTablet ? 16 : winH >= 812 ? 22 : 10;
   const MINI_BOTTOM_OFFSET = TAB_BAR_BOTTOM_OFFSET + TAB_BAR_HEIGHT + 8;
-  const { isDark, colors, accentColor } = useAppTheme();
+  const { isDark, colors, accentColor, setOverrideAccent } = useAppTheme();
+  const [dynamicAccent, setDynamicAccent] = useState<boolean>(() => {
+    try { return FastKV.getString('idmusic_dynamic_accent_v1') === '1'; } catch { return false; }
+  });
   const [crossfadeSec, setCrossfadeSec] = useState<0 | 3 | 5>(() => {
     try {
       const v = Number(FastKV.getString('idmusic_crossfade_sec_v1'));
@@ -823,6 +827,32 @@ function AppInner() {
   );
   const s = useMemo(() => getStrings(state.language), [state.language]);
   const isRTL = state.language === 'ar';
+
+  // #9 Dynamic Accent — adapt app accent color to current track artwork when enabled
+  useEffect(() => {
+    if (!dynamicAccent) {
+      setOverrideAccent(null);
+      return;
+    }
+    const art = currentTrack?.artworkURL;
+    if (!art || !NativeAudioTools?.extractDominantColors) {
+      setOverrideAccent(null);
+      return;
+    }
+    let active = true;
+    NativeAudioTools.extractDominantColors(art)
+      .then((res: any) => {
+        if (!active) return;
+        const candidate = [res?.primary, res?.secondary].find(
+          (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
+        );
+        setOverrideAccent(candidate || null);
+      })
+      .catch(() => {
+        if (active) setOverrideAccent(null);
+      });
+    return () => { active = false; };
+  }, [dynamicAccent, currentTrack?.id, currentTrack?.artworkURL, setOverrideAccent]);
 
   // #12 Instant offline/library search matches while typing (zero network latency)
   const instantLibraryMatches = useMemo(() => {
@@ -6426,6 +6456,32 @@ function AppInner() {
                       </View>
                     </>
                   ) : null}
+
+                  {/* #9 Dynamic Accent */}
+                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
+                    <SettingsIconBadge size={24}>
+                      <PaintPaletteSvgIcon size={20} color={colors.textSecondary} />
+                    </SettingsIconBadge>
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
+                        {isRTL ? 'الألوان الديناميكية' : 'Dynamic Accent'}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
+                        {isRTL ? 'تلوين التطبيق تلقائياً بلون غلاف الأغنية' : 'Match app color to current artwork'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={dynamicAccent}
+                      trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
+                      ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
+                      onValueChange={(on) => {
+                        setDynamicAccent(on);
+                        try { FastKV.set('idmusic_dynamic_accent_v1', on ? '1' : '0'); } catch {}
+                        if (!on) setOverrideAccent(null);
+                      }}
+                    />
+                  </View>
 
                   {/* #10 Smart Fade (Fade Out / Fade In) */}
                   <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />

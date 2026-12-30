@@ -274,6 +274,23 @@ export const WaveformSvgIcon: React.FC<IconProps> = ({ size = 20, color }) => (
   </Svg>
 );
 
+/** SF Symbol: paintpalette */
+export const PaintPaletteSvgIcon: React.FC<IconProps> = ({ size = 20, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M12 3.2a8.8 8.8 0 0 0 0 17.6c1.2 0 1.9-.7 1.9-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6h1.9a4.3 4.3 0 0 0 4.3-4.3c0-4.3-3.9-7.8-8.8-7.8Z"
+      stroke={color}
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <Circle cx="7.8" cy="11.2" r="1.1" fill={color} />
+    <Circle cx="10.2" cy="7.6" r="1.1" fill={color} />
+    <Circle cx="14.4" cy="7.6" r="1.1" fill={color} />
+    <Circle cx="16.6" cy="11.2" r="1.1" fill={color} />
+  </Svg>
+);
+
 const styles = StyleSheet.create({
   badge: {
     alignItems: 'center',
