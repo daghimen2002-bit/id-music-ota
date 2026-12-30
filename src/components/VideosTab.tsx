@@ -45,6 +45,7 @@ interface Props {
   hasMiniPlayer: boolean;
   onToast: (msg: string) => void;
   onAudioExtracted: (track: Track) => void;
+  onPlayVideo?: (item: GalleryVideoItem) => void;
 }
 
 function cleanVideoTitle(fileName: string): string {
@@ -73,6 +74,7 @@ export const VideosTab: React.FC<Props> = ({
   hasMiniPlayer,
   onToast,
   onAudioExtracted,
+  onPlayVideo,
 }) => {
   const { colors, isDark } = useAppTheme();
   const [videos, setVideos] = useState<GalleryVideoItem[]>([]);
@@ -199,6 +201,10 @@ export const VideosTab: React.FC<Props> = ({
 
   const handlePlayVideo = useCallback(
     async (item: GalleryVideoItem) => {
+      if (onPlayVideo) {
+        onPlayVideo(item);
+        return;
+      }
       if (!NativeVideoCover?.presentFullScreenVideo) {
         onToast(isRTL ? 'مشغّل الفيديو غير متاح' : 'Video player unavailable');
         return;
@@ -212,7 +218,7 @@ export const VideosTab: React.FC<Props> = ({
         onToast(isRTL ? 'تعذّر تشغيل هذا الفيديو' : 'Could not play this video');
       }
     },
-    [isRTL, onToast],
+    [isRTL, onPlayVideo, onToast],
   );
 
   const handleExtractAudio = useCallback(

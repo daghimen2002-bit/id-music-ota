@@ -114,8 +114,6 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                       accent={accent}
                       iconSize={28}
                     />
-                    {/* Subtle bottom dark gradient scrim */}
-                    <View style={styles.tileScrim} pointerEvents="none" />
                     {/* Top-left three-dots menu button */}
                     <TouchableOpacity
                       onPress={(e) => {
@@ -236,14 +234,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#161822',
     position: 'relative',
   },
-  tileScrim: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: 38,
-    backgroundColor: 'rgba(0, 0, 0, 0.62)',
-  },
   pinBadge: {
     position: 'absolute',
     top: 6,
@@ -274,9 +264,9 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '800',
-    textShadowColor: 'rgba(0,0,0,0.75)',
+    textShadowColor: 'rgba(0,0,0,0.85)',
     textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 3,
+    textShadowRadius: 5,
   },
   dotsRow: {
     flexDirection: 'row',

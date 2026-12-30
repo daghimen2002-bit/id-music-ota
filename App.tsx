@@ -29,7 +29,6 @@ import {
 import { Artwork } from './src/components/Artwork';
 import { LiquidGlassLayer } from './src/components/LiquidGlass';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
-import { triggerTapHaptic } from './src/utils/tapHaptics';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
 import {
   ArchiveIcon,
@@ -102,7 +101,8 @@ import {
 import LinearGradient from 'react-native-linear-gradient';
 import FastImage from 'react-native-fast-image';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
-import { VideosTab } from './src/components/VideosTab';
+import { VideosTab, type GalleryVideoItem } from './src/components/VideosTab';
+import { LocalVideoPlayerOverlay } from './src/components/LocalVideoPlayerOverlay';
 import { markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
 import {
   enableArtworkCachingAfterBoot,
@@ -502,6 +502,8 @@ function AppInner() {
   const [apiKeysMsg, setApiKeysMsg] = useState<string | null>(null);
   const [activeYTTrack, setActiveYTTrack] = useState<Track | null>(null);
   const [ytExpanded, setYtExpanded] = useState(false);
+  const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
+  const [localVideoExpanded, setLocalVideoExpanded] = useState(false);
 
   // Downloads & Storage
   const [dlProgress, setDlProgress] = useState<Record<string, number>>({});
@@ -630,7 +632,6 @@ function AppInner() {
     }
   }, []);
   const closeContextMenu = useCallback(() => {
-    triggerTapHaptic();
     if (editFocusTimerRef.current) {
       clearTimeout(editFocusTimerRef.current);
       editFocusTimerRef.current = null;
@@ -1293,7 +1294,6 @@ function AppInner() {
   }, [persist, resolveTrack, schedulePlayCount]);
 
   const togglePlay = useCallback(() => {
-    triggerTapHaptic();
     if (seekResumeTimerRef.current) {
       clearTimeout(seekResumeTimerRef.current);
       seekResumeTimerRef.current = null;
@@ -1315,7 +1315,6 @@ function AppInner() {
   }, []);
 
   const playNext = useCallback(() => {
-    triggerTapHaptic();
     const q = queueRef.current;
     if (!q.length) return;
     if (idxRef.current + 1 < q.length) {
@@ -1336,7 +1335,6 @@ function AppInner() {
   }, [playTrack]);
 
   const playPrev = useCallback(() => {
-    triggerTapHaptic();
     const restart = () => {
       lastSeekAtRef.current = Date.now();
       lastSeekTargetRef.current = 0;
@@ -2708,7 +2706,6 @@ function AppInner() {
   }, [isRTL]);
 
   const toggleFavorite = useCallback((track: Track) => {
-    triggerTapHaptic();
     persist((prev) => {
       const exists = prev.favorites.some((x) => x.id === track.id);
       return {
@@ -3140,7 +3137,6 @@ function AppInner() {
   confirmDeleteRef.current = confirmDeleteOfflineTrack;
 
   const openTrackMenu = useCallback((tr: Track) => {
-    triggerTapHaptic();
     setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
   }, [resolveTrack]);
@@ -4700,8 +4696,18 @@ function AppInner() {
             isRTL={isRTL}
             accent={theme.accent}
             isActive={tab === 'browse'}
-            hasMiniPlayer={Boolean(currentTrack || activeYTTrack)}
+            hasMiniPlayer={Boolean(currentTrack || activeYTTrack || activeLocalVideo)}
             onToast={showToast}
+            onPlayVideo={(item) => {
+              try { NativeAudio.pause(); } catch {}
+              setIsPlaying(false);
+              if (activeYTTrack) {
+                setActiveYTTrack(null);
+                setYtExpanded(false);
+              }
+              setActiveLocalVideo(item);
+              setLocalVideoExpanded(true);
+            }}
             onAudioExtracted={(track) => {
               persist((prev) => ({
                 ...prev,
@@ -6758,7 +6764,6 @@ function AppInner() {
                 style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <TouchableOpacity
                   activeOpacity={0.9}
-                  onPressIn={() => triggerTapHaptic()}
                   onPress={() => setShowNowPlaying(true)}
                   style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 11, overflow: 'hidden' }}>
                   <Animated.View
@@ -6792,7 +6797,6 @@ function AppInner() {
                 />
                 <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
                   <TouchableOpacity
-                    onPressIn={() => triggerTapHaptic()}
                     onPress={togglePlay}
                     hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
                     style={{ padding: 8 }}>
@@ -6801,7 +6805,6 @@ function AppInner() {
                       : <PlayIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />}
                   </TouchableOpacity>
                   <TouchableOpacity
-                    onPressIn={() => triggerTapHaptic()}
                     onPress={playNext}
                     hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
                     style={{ padding: 8 }}>
@@ -6854,6 +6857,18 @@ function AppInner() {
           onExpand={() => setYtExpanded(true)}
           onCollapse={() => setYtExpanded(false)}
           onClose={() => { setActiveYTTrack(null); setYtExpanded(false); }}
+        />
+
+        {/* Persistent Local Video Player (swipe down minimizes into Mini-Player instead of closing) */}
+        <LocalVideoPlayerOverlay
+          video={activeLocalVideo}
+          expanded={localVideoExpanded}
+          accent={theme.accent}
+          isRTL={isRTL}
+          bottomOffset={8}
+          onExpand={() => setLocalVideoExpanded(true)}
+          onCollapse={() => setLocalVideoExpanded(false)}
+          onClose={() => { setActiveLocalVideo(null); setLocalVideoExpanded(false); }}
         />
 
         {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (WhatsApp Style) */}

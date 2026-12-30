@@ -1,0 +1,548 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  PanResponder,
+  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { fmtTime } from '../types';
+import { IDVideoCoverNativeView } from '../services/nativeV3';
+import { useAppTheme } from '../theme/ThemeContext';
+import { LiquidGlassLayer } from './LiquidGlass';
+import { PauseIcon, PlayIcon } from './PlayerIcons';
+import type { GalleryVideoItem } from './VideosTab';
+
+interface Props {
+  video: GalleryVideoItem | null;
+  expanded: boolean;
+  accent: string;
+  isRTL: boolean;
+  bottomOffset?: number;
+  onExpand: () => void;
+  onCollapse: () => void;
+  onClose: () => void;
+}
+
+export const LocalVideoPlayerOverlay: React.FC<Props> = ({
+  video,
+  expanded,
+  accent,
+  isRTL,
+  bottomOffset = 8,
+  onExpand,
+  onCollapse,
+  onClose,
+}) => {
+  const { colors, isDark } = useAppTheme();
+  const { width: winW, height: winH } = useWindowDimensions();
+  const isIPad = Platform.OS === 'ios' && (Platform.isPad || winW >= 768);
+  const safeTopPad = Platform.OS === 'ios' ? (isIPad ? 28 : 54) : 20;
+
+  const [paused, setPaused] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [loop, setLoop] = useState(false);
+  const [pip, setPip] = useState(false);
+  const [resizeMode, setResizeMode] = useState<'contain' | 'cover'>('contain');
+  const [showBadge, setShowBadge] = useState(false);
+
+  const badgeTimerRef = useRef<any>(null);
+  const dragY = useRef(new Animated.Value(0)).current;
+  const onCollapseRef = useRef(onCollapse);
+  const onExpandRef = useRef(onExpand);
+  const expandedRef = useRef(expanded);
+
+  onCollapseRef.current = onCollapse;
+  onExpandRef.current = onExpand;
+  expandedRef.current = expanded;
+
+  useEffect(() => {
+    if (video?.id) {
+      setPaused(false);
+      setMuted(false);
+      setPip(false);
+      dragY.setValue(0);
+    }
+  }, [video?.id, dragY]);
+
+  useEffect(() => {
+    dragY.setValue(0);
+  }, [expanded, dragY]);
+
+  useEffect(() => {
+    return () => {
+      if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
+    };
+  }, []);
+
+  const flashBadge = () => {
+    setShowBadge(true);
+    if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
+    badgeTimerRef.current = setTimeout(() => setShowBadge(false), 650);
+  };
+
+  // Swipe down in expanded mode -> minimize into mini-player (never close!)
+  const fullPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        expandedRef.current && g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+      onMoveShouldSetPanResponderCapture: (_evt, g) =>
+        expandedRef.current && g.dy > 14 && Math.abs(g.dy) > Math.abs(g.dx) * 1.25,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_evt, g) => {
+        if (g.dy > 0) {
+          dragY.setValue(g.dy);
+        } else {
+          dragY.setValue(g.dy * 0.15);
+        }
+      },
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dy > 85 || g.vy > 0.65) {
+          Animated.timing(dragY, {
+            toValue: Math.max(240, winH * 0.42),
+            duration: 180,
+            useNativeDriver: true,
+          }).start(() => {
+            dragY.setValue(0);
+            onCollapseRef.current();
+          });
+        } else {
+          Animated.spring(dragY, {
+            toValue: 0,
+            damping: 18,
+            stiffness: 220,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(dragY, {
+          toValue: 0,
+          damping: 18,
+          stiffness: 220,
+          useNativeDriver: true,
+        }).start();
+      },
+    }),
+  ).current;
+
+  // Swipe up in mini mode -> expand back to full-screen
+  const miniPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        !expandedRef.current && g.dy < -8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dy < -28 || g.vy < -0.45) {
+          onExpandRef.current();
+        }
+      },
+    }),
+  ).current;
+
+  if (!video) return null;
+
+  const videoUri = video.uri || (video.path.startsWith('file://') ? video.path : `file://${video.path}`);
+  const VideoView: any = IDVideoCoverNativeView;
+
+  const dragScale = dragY.interpolate({
+    inputRange: [0, 360],
+    outputRange: [1, 0.86],
+    extrapolate: 'clamp',
+  });
+  const dragOpacity = dragY.interpolate({
+    inputRange: [0, 340],
+    outputRange: [1, 0.6],
+    extrapolate: 'clamp',
+  });
+
+  const togglePlayPause = () => {
+    setPaused((p) => !p);
+    flashBadge();
+  };
+
+  return (
+    <Animated.View
+      {...(expanded ? fullPanResponder.panHandlers : miniPanResponder.panHandlers)}
+      style={[
+        expanded
+          ? [
+              styles.rootFull,
+              {
+                opacity: dragOpacity,
+                transform: [{ translateY: dragY }, { scale: dragScale }],
+              },
+            ]
+          : [
+              styles.miniDock,
+              {
+                marginBottom: bottomOffset,
+                backgroundColor: colors.miniBg,
+                borderColor: colors.miniBorder,
+                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
+                maxWidth: isIPad ? 560 : undefined,
+                width: isIPad ? '100%' : undefined,
+                alignSelf: 'center',
+                flexDirection: isRTL ? 'row-reverse' : 'row',
+              },
+            ],
+      ]}>
+      {expanded ? (
+        <LiquidGlassLayer isDark radius={0} variant="sheet" tintColor="rgba(6,7,11,0.92)" />
+      ) : (
+        <>
+          <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 22 }]}
+          />
+        </>
+      )}
+
+      {/* Expanded Header Bar */}
+      {expanded && (
+        <View style={[styles.topBar, { paddingTop: safeTopPad }]}>
+          <View style={styles.grabber} />
+          <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <TouchableOpacity
+              onPress={onCollapse}
+              activeOpacity={0.78}
+              style={styles.circleBtn}
+              accessibilityLabel={isRTL ? 'تصغير للمشغل المصغر' : 'Minimize to mini player'}>
+              <Text style={{ color: '#FFF', fontSize: 22, fontWeight: '700', marginTop: -4 }}>⌄</Text>
+            </TouchableOpacity>
+            <View style={{ flex: 1, paddingHorizontal: 10, alignItems: 'center' }}>
+              <Text numberOfLines={1} style={styles.headerTitle}>
+                {video.title}
+              </Text>
+              <Text style={styles.headerHint}>
+                {isRTL ? 'اسحب للأسفل للمشغل المصغر' : 'Swipe down for mini player'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => {
+                setPaused(true);
+                onClose();
+              }}
+              activeOpacity={0.78}
+              style={styles.circleBtn}
+              accessibilityLabel={isRTL ? 'إغلاق الفيديو' : 'Close video'}>
+              <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -1 }}>×</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+      {/* Persistent Native Video Surface (Never unmounts between Full <-> Mini!) */}
+      <View style={expanded ? styles.videoStageFull : styles.videoThumbMini}>
+        {VideoView ? (
+          <VideoView
+            source={{ uri: videoUri }}
+            paused={paused}
+            muted={muted}
+            loop={loop}
+            rate={1}
+            resizeMode={expanded ? resizeMode : 'cover'}
+            pictureInPicture={pip}
+            style={StyleSheet.absoluteFillObject}
+          />
+        ) : (
+          <View style={[StyleSheet.absoluteFillObject, styles.fallbackBox]}>
+            <Text style={{ color: 'rgba(255,255,255,0.7)', fontSize: 13 }}>
+              {isRTL ? 'مشغّل الفيديو غير متاح' : 'Video player unavailable'}
+            </Text>
+          </View>
+        )}
+
+        {expanded && (
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={togglePlayPause}
+            style={StyleSheet.absoluteFillObject}>
+            {(showBadge || paused) && (
+              <View style={styles.centerPlayWrap}>
+                <View style={styles.centerPlayCircle}>
+                  {paused ? (
+                    <PlayIcon size={28} color="#FFFFFF" />
+                  ) : (
+                    <PauseIcon size={28} color="#FFFFFF" />
+                  )}
+                </View>
+              </View>
+            )}
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Expanded Bottom Controls */}
+      {expanded ? (
+        <View style={[styles.bottomControls, { paddingBottom: Platform.OS === 'ios' ? 40 : 24 }]}>
+          <View style={[styles.controlBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <TouchableOpacity
+              onPress={() => setMuted((m) => !m)}
+              activeOpacity={0.78}
+              style={[styles.pillAction, muted && { backgroundColor: 'rgba(239,68,68,0.28)' }]}>
+              <Text style={styles.pillActionTxt}>
+                {muted ? (isRTL ? 'مكتوم' : 'Muted') : (isRTL ? 'الصوت' : 'Sound')}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={togglePlayPause}
+              activeOpacity={0.85}
+              style={[styles.mainPlayBtn, { backgroundColor: accent }]}>
+              {paused ? (
+                <PlayIcon size={24} color="#FFFFFF" />
+              ) : (
+                <PauseIcon size={24} color="#FFFFFF" />
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setResizeMode((r) => (r === 'contain' ? 'cover' : 'contain'))}
+              activeOpacity={0.78}
+              style={styles.pillAction}>
+              <Text style={styles.pillActionTxt}>
+                {resizeMode === 'contain'
+                  ? (isRTL ? 'ملء' : 'Fill')
+                  : (isRTL ? 'ملاءمة' : 'Fit')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={[styles.secondaryRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <TouchableOpacity
+              onPress={() => setLoop((l) => !l)}
+              activeOpacity={0.78}
+              style={[styles.chipBtn, loop && { borderColor: accent, backgroundColor: accent + '30' }]}>
+              <Text style={[styles.chipTxt, loop && { color: '#FFFFFF' }]}>
+                {isRTL ? 'تكرار' : 'Loop'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setPip((p) => !p)}
+              activeOpacity={0.78}
+              style={styles.chipBtn}>
+              <Text style={styles.chipTxt}>PiP</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={onCollapse}
+              activeOpacity={0.78}
+              style={styles.chipBtn}>
+              <Text style={styles.chipTxt}>
+                {isRTL ? 'تصغير ⌄' : 'Mini ⌄'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
+        /* Minimized Dock Controls */
+        <View style={[styles.miniControls, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          <TouchableOpacity
+            onPress={onExpand}
+            activeOpacity={0.78}
+            style={{ flex: 1, justifyContent: 'center', alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+            <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#000000' }]}>
+              {video.title}
+            </Text>
+            <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.78)' : '#374151' }]}>
+              {paused ? (isRTL ? 'متوقف مؤقتاً' : 'Paused') : (isRTL ? 'فيديو يعمل' : 'Playing')}
+              {video.duration > 0 ? ` · ${fmtTime(video.duration)}` : ''}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setPaused((p) => !p)}
+            hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+            style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            {paused ? <PlayIcon size={17} color={colors.text} /> : <PauseIcon size={17} color={colors.text} />}
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => {
+              setPaused(true);
+              onClose();
+            }}
+            hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+            style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={{ color: colors.text, fontSize: 19, fontWeight: '700', marginTop: -2 }}>×</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </Animated.View>
+  );
+};
+
+const styles = StyleSheet.create({
+  rootFull: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 9998,
+    backgroundColor: '#050608',
+    justifyContent: 'space-between',
+  },
+  topBar: {
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  grabber: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.34)',
+    marginBottom: 10,
+  },
+  headerRow: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  headerTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  headerHint: {
+    color: 'rgba(255,255,255,0.58)',
+    fontSize: 11.5,
+    marginTop: 2,
+  },
+  circleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoStageFull: {
+    flex: 1,
+    width: '100%',
+    backgroundColor: '#000000',
+    overflow: 'hidden',
+  },
+  centerPlayWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.18)',
+  },
+  centerPlayCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: 'rgba(0,0,0,0.56)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fallbackBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#111318',
+  },
+  bottomControls: {
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    gap: 14,
+  },
+  controlBar: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  mainPlayBtn: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+  },
+  pillAction: {
+    minWidth: 82,
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pillActionTxt: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  secondaryRow: {
+    justifyContent: 'center',
+    gap: 10,
+  },
+  chipBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.24)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  chipTxt: {
+    color: 'rgba(255,255,255,0.86)',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  miniDock: {
+    marginHorizontal: 12,
+    height: 66,
+    borderRadius: 22,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    alignItems: 'center',
+    gap: 10,
+    zIndex: 90,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
+    elevation: 10,
+    overflow: 'hidden',
+  },
+  videoThumbMini: {
+    width: 78,
+    height: 48,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#000000',
+  },
+  miniControls: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+  },
+  miniTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  miniSub: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    marginTop: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  miniBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

@@ -18,7 +18,6 @@ import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { LiquidGlassLayer } from './LiquidGlass';
 import { MiniShazamBars } from './MiniShazamBars';
-import { triggerTapHaptic } from '../utils/tapHaptics';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
@@ -96,6 +95,20 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [bottomTab, setBottomTab] = useState<'lyrics' | 'upnext'>('lyrics');
   const [showOffsetBar, setShowOffsetBar] = useState(false);
   const posterOpacity = useRef(new Animated.Value(1)).current;
+  const ytOnCollapseRef = useRef(onCollapse);
+  ytOnCollapseRef.current = onCollapse;
+  const ytHeaderPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dy > 48 || g.vy > 0.5) {
+          ytOnCollapseRef.current();
+        }
+      },
+    }),
+  ).current;
 
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
@@ -362,9 +375,11 @@ export const YouTubePlayerModal: React.FC<Props> = ({
         </>
       )}
 
-      {/* Slot 0: Header Bar */}
+      {/* Slot 0: Header Bar (swipe down to minimize to mini-dock) */}
       {expanded ? (
-        <View style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 10, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        <View
+          {...ytHeaderPan.panHandlers}
+          style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 10, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity onPress={onCollapse} style={styles.circleBtn} accessibilityLabel="Minimize player">
             <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -4 }}>⌄</Text>
           </TouchableOpacity>
@@ -750,7 +765,6 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       ) : (
         <View style={[styles.miniControls, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity
-            onPressIn={() => triggerTapHaptic()}
             onPress={onExpand}
             activeOpacity={0.75}
             style={{ flex: 1, justifyContent: 'center', alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
@@ -761,7 +775,6 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           </TouchableOpacity>
           <MiniShazamBars active={isYTPlaying} color={accent} />
           <TouchableOpacity
-            onPressIn={() => triggerTapHaptic()}
             onPress={togglePlayPause}
             hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
             style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
