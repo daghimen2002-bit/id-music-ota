@@ -29,6 +29,7 @@ import {
 import { Artwork } from './src/components/Artwork';
 import { LiquidGlassLayer } from './src/components/LiquidGlass';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
+import { triggerTapHaptic } from './src/utils/tapHaptics';
 import {
   ArchiveIcon,
   CheckIcon,
@@ -531,6 +532,7 @@ function AppInner() {
 
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
+      triggerTapHaptic();
       const sameTab = tab === targetTab;
       if (!sameTab && targetTab === 'search' && tab !== 'search') {
         prevTabRef.current = tab;
@@ -628,6 +630,7 @@ function AppInner() {
     }
   }, []);
   const closeContextMenu = useCallback(() => {
+    triggerTapHaptic();
     if (editFocusTimerRef.current) {
       clearTimeout(editFocusTimerRef.current);
       editFocusTimerRef.current = null;
@@ -1290,6 +1293,7 @@ function AppInner() {
   }, [persist, resolveTrack, schedulePlayCount]);
 
   const togglePlay = useCallback(() => {
+    triggerTapHaptic();
     if (seekResumeTimerRef.current) {
       clearTimeout(seekResumeTimerRef.current);
       seekResumeTimerRef.current = null;
@@ -1311,6 +1315,7 @@ function AppInner() {
   }, []);
 
   const playNext = useCallback(() => {
+    triggerTapHaptic();
     const q = queueRef.current;
     if (!q.length) return;
     if (idxRef.current + 1 < q.length) {
@@ -1331,6 +1336,7 @@ function AppInner() {
   }, [playTrack]);
 
   const playPrev = useCallback(() => {
+    triggerTapHaptic();
     const restart = () => {
       lastSeekAtRef.current = Date.now();
       lastSeekTargetRef.current = 0;
@@ -2696,6 +2702,7 @@ function AppInner() {
   }, [isRTL]);
 
   const toggleFavorite = useCallback((track: Track) => {
+    triggerTapHaptic();
     persist((prev) => {
       const exists = prev.favorites.some((x) => x.id === track.id);
       return {
@@ -3127,6 +3134,7 @@ function AppInner() {
   confirmDeleteRef.current = confirmDeleteOfflineTrack;
 
   const openTrackMenu = useCallback((tr: Track) => {
+    triggerTapHaptic();
     setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
   }, [resolveTrack]);
