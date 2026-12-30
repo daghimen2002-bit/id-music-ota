@@ -176,14 +176,19 @@ export const NowPlayingModal: React.FC<Props> = ({
   onCloseRef.current = onClose;
   const winH = Dimensions.get('window').height || 844;
 
-  const handleDismissAnimated = () => {
+  const handleDismissAnimated = (vel = 0) => {
     if (closingRef.current) return;
     closingRef.current = true;
     Keyboard.dismiss();
-    Animated.timing(sheetAnim, {
+    Animated.spring(sheetAnim, {
       toValue: 0,
-      duration: 210,
-      easing: Easing.out(Easing.cubic),
+      velocity: Math.max(0.4, Math.min(3.5, Math.abs(vel))),
+      damping: 28,
+      stiffness: 320,
+      mass: 0.78,
+      overshootClamping: true,
+      restDisplacementThreshold: 0.015,
+      restSpeedThreshold: 0.015,
       useNativeDriver: true,
     }).start(() => {
       dragY.setValue(0);
@@ -199,18 +204,25 @@ export const NowPlayingModal: React.FC<Props> = ({
       dragY.setValue(0);
       setMounted(true);
       sheetAnim.setValue(0);
-      Animated.timing(sheetAnim, {
+      Animated.spring(sheetAnim, {
         toValue: 1,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
+        damping: 26,
+        stiffness: 270,
+        mass: 0.82,
+        restDisplacementThreshold: 0.008,
+        restSpeedThreshold: 0.008,
         useNativeDriver: true,
       }).start();
     } else if (mounted && !closingRef.current) {
       closingRef.current = true;
-      Animated.timing(sheetAnim, {
+      Animated.spring(sheetAnim, {
         toValue: 0,
-        duration: 190,
-        easing: Easing.out(Easing.cubic),
+        damping: 28,
+        stiffness: 320,
+        mass: 0.78,
+        overshootClamping: true,
+        restDisplacementThreshold: 0.015,
+        restSpeedThreshold: 0.015,
         useNativeDriver: true,
       }).start(() => {
         dragY.setValue(0);
@@ -225,18 +237,18 @@ export const NowPlayingModal: React.FC<Props> = ({
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) =>
-        g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
+        g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
       onPanResponderMove: (_evt, g) => {
-        dragY.setValue(g.dy > 0 ? g.dy : 0);
+        dragY.setValue(g.dy > 0 ? g.dy : g.dy * 0.12);
       },
       onPanResponderRelease: (_evt, g) => {
-        if (g.dy > 75 || g.vy > 0.55) {
-          handleDismissAnimated();
+        if (g.dy > 65 || g.vy > 0.48) {
+          handleDismissAnimated(g.vy);
         } else {
           Animated.spring(dragY, {
             toValue: 0,
-            damping: 20,
-            stiffness: 260,
+            damping: 22,
+            stiffness: 280,
             useNativeDriver: true,
           }).start();
         }
@@ -244,8 +256,8 @@ export const NowPlayingModal: React.FC<Props> = ({
       onPanResponderTerminate: () => {
         Animated.spring(dragY, {
           toValue: 0,
-          damping: 20,
-          stiffness: 260,
+          damping: 22,
+          stiffness: 280,
           useNativeDriver: true,
         }).start();
       },
@@ -756,17 +768,17 @@ export const NowPlayingModal: React.FC<Props> = ({
   const overlayTranslateY = Animated.add(
     sheetAnim.interpolate({
       inputRange: [0, 1],
-      outputRange: [winH * 0.85, 0],
+      outputRange: [winH * 0.42, 0],
     }),
     dragY,
   );
   const overlayScale = sheetAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.95, 1],
+    outputRange: [0.78, 1],
   });
   const overlayOpacity = sheetAnim.interpolate({
-    inputRange: [0, 0.25, 1],
-    outputRange: [0, 0.92, 1],
+    inputRange: [0, 0.35, 1],
+    outputRange: [0, 0.94, 1],
   });
 
   return (
@@ -805,7 +817,7 @@ export const NowPlayingModal: React.FC<Props> = ({
         <SafeAreaView style={styles.safe}>
           {/* Top Dismiss Bar (tap chevron or swipe down to minimize instantly onto Mini-Player) */}
           <View {...topBarPan.panHandlers} style={[styles.topBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <TouchableOpacity onPress={handleDismissAnimated} style={styles.closeBtn}>
+            <TouchableOpacity onPress={() => handleDismissAnimated()} style={styles.closeBtn}>
               <Text style={styles.closeTxt}>⌄</Text>
             </TouchableOpacity>
             <View style={[styles.switcher, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -1825,6 +1837,9 @@ export const NowPlayingModal: React.FC<Props> = ({
 const styles = StyleSheet.create({
   modalHost: {
     ...StyleSheet.absoluteFillObject,
+    borderRadius: 34,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
     zIndex: 9990,
     elevation: 50,
   },

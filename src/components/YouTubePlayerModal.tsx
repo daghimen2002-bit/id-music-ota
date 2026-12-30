@@ -98,17 +98,65 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [bottomTab, setBottomTab] = useState<'lyrics' | 'upnext'>('lyrics');
   const [showOffsetBar, setShowOffsetBar] = useState(false);
   const posterOpacity = useRef(new Animated.Value(1)).current;
+  const ytDragY = useRef(new Animated.Value(0)).current;
+  const ytCollapsingRef = useRef(false);
   const ytOnCollapseRef = useRef(onCollapse);
   ytOnCollapseRef.current = onCollapse;
+
+  const collapseYouTube = (vel = 0) => {
+    if (ytCollapsingRef.current) return;
+    ytCollapsingRef.current = true;
+    Animated.spring(ytDragY, {
+      toValue: Math.max(260, winH * 0.42),
+      velocity: Math.max(0.4, Math.min(3.5, Math.abs(vel))),
+      damping: 28,
+      stiffness: 320,
+      mass: 0.78,
+      overshootClamping: true,
+      restDisplacementThreshold: 0.5,
+      restSpeedThreshold: 0.5,
+      useNativeDriver: true,
+    }).start(() => {
+      ytDragY.setValue(0);
+      ytCollapsingRef.current = false;
+      ytOnCollapseRef.current();
+    });
+  };
+
+  useEffect(() => {
+    if (expanded) {
+      ytCollapsingRef.current = false;
+      ytDragY.setValue(0);
+    }
+  }, [expanded, ytDragY]);
+
   const ytHeaderPan = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) =>
-        g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+        g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+      onPanResponderMove: (_evt, g) => {
+        ytDragY.setValue(g.dy > 0 ? g.dy : g.dy * 0.12);
+      },
       onPanResponderRelease: (_evt, g) => {
-        if (g.dy > 48 || g.vy > 0.5) {
-          ytOnCollapseRef.current();
+        if (g.dy > 60 || g.vy > 0.48) {
+          collapseYouTube(g.vy);
+        } else {
+          Animated.spring(ytDragY, {
+            toValue: 0,
+            damping: 22,
+            stiffness: 280,
+            useNativeDriver: true,
+          }).start();
         }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(ytDragY, {
+          toValue: 0,
+          damping: 22,
+          stiffness: 280,
+          useNativeDriver: true,
+        }).start();
       },
     }),
   ).current;
@@ -346,11 +394,28 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const dockW = isWideDock ? Math.min(560, winW - 32) : winW - 32;
   const dockLeft = isWideDock ? Math.round((winW - dockW) / 2) : 16;
 
+  const ytDragScale = ytDragY.interpolate({
+    inputRange: [0, 340],
+    outputRange: [1, 0.78],
+    extrapolate: 'clamp',
+  });
+  const ytDragOpacity = ytDragY.interpolate({
+    inputRange: [0, 180, 360],
+    outputRange: [1, 0.94, 0.15],
+    extrapolate: 'clamp',
+  });
+
   return (
-    <View
+    <Animated.View
       style={[
         expanded
-          ? styles.rootFull
+          ? [
+              styles.rootFull,
+              {
+                opacity: ytDragOpacity,
+                transform: [{ translateY: ytDragY }, { scale: ytDragScale }],
+              },
+            ]
           : [
               styles.miniDock,
               {
@@ -387,7 +452,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
         <View
           {...ytHeaderPan.panHandlers}
           style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 10, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          <TouchableOpacity onPress={onCollapse} style={styles.circleBtn} accessibilityLabel="Minimize player">
+          <TouchableOpacity onPress={() => collapseYouTube()} style={styles.circleBtn} accessibilityLabel="Minimize player">
             <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -4 }}>⌄</Text>
           </TouchableOpacity>
           <View style={styles.ytBadge}>
@@ -794,13 +859,16 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           </TouchableOpacity>
         </View>
       )}
-    </View>
+    </Animated.View>
   );
 };
 
 const styles = StyleSheet.create({
   rootFull: {
     ...StyleSheet.absoluteFillObject,
+    borderRadius: 34,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
     backgroundColor: '#0A0A0E',
     zIndex: 80,
   },

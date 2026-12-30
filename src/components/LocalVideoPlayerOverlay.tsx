@@ -141,38 +141,52 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     };
   }, []);
 
+  const collapsingRef = useRef(false);
+  const collapseWithSpring = (vel = 0) => {
+    if (collapsingRef.current) return;
+    collapsingRef.current = true;
+    clearHideTimer();
+    Animated.spring(dragY, {
+      toValue: Math.max(260, winH * 0.42),
+      velocity: Math.max(0.4, Math.min(3.5, Math.abs(vel))),
+      damping: 28,
+      stiffness: 320,
+      mass: 0.78,
+      overshootClamping: true,
+      restDisplacementThreshold: 0.5,
+      restSpeedThreshold: 0.5,
+      useNativeDriver: true,
+    }).start(() => {
+      dragY.setValue(0);
+      collapsingRef.current = false;
+      onCollapseRef.current();
+    });
+  };
+
   // Swipe down in expanded mode -> minimize into mini-player (never close!)
   const fullPanResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) =>
-        expandedRef.current && g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+        expandedRef.current && g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
       onMoveShouldSetPanResponderCapture: (_evt, g) =>
-        expandedRef.current && g.dy > 14 && Math.abs(g.dy) > Math.abs(g.dx) * 1.25,
+        expandedRef.current && g.dy > 12 && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_evt, g) => {
         if (g.dy > 0) {
           dragY.setValue(g.dy);
         } else {
-          dragY.setValue(g.dy * 0.15);
+          dragY.setValue(g.dy * 0.12);
         }
       },
       onPanResponderRelease: (_evt, g) => {
-        if (g.dy > 85 || g.vy > 0.65) {
-          clearHideTimer();
-          Animated.timing(dragY, {
-            toValue: Math.max(240, winH * 0.42),
-            duration: 180,
-            useNativeDriver: true,
-          }).start(() => {
-            dragY.setValue(0);
-            onCollapseRef.current();
-          });
+        if (g.dy > 70 || g.vy > 0.5) {
+          collapseWithSpring(g.vy);
         } else {
           Animated.spring(dragY, {
             toValue: 0,
-            damping: 18,
-            stiffness: 220,
+            damping: 22,
+            stiffness: 280,
             useNativeDriver: true,
           }).start();
           if (!pausedRef.current) scheduleHideControls(2000);
@@ -181,8 +195,8 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       onPanResponderTerminate: () => {
         Animated.spring(dragY, {
           toValue: 0,
-          damping: 18,
-          stiffness: 220,
+          damping: 22,
+          stiffness: 280,
           useNativeDriver: true,
         }).start();
       },
@@ -209,13 +223,13 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
   const VideoView: any = IDVideoCoverNativeView;
 
   const dragScale = dragY.interpolate({
-    inputRange: [0, 360],
-    outputRange: [1, 0.86],
+    inputRange: [0, 340],
+    outputRange: [1, 0.78],
     extrapolate: 'clamp',
   });
   const dragOpacity = dragY.interpolate({
-    inputRange: [0, 340],
-    outputRange: [1, 0.6],
+    inputRange: [0, 180, 360],
+    outputRange: [1, 0.94, 0.15],
     extrapolate: 'clamp',
   });
 
@@ -314,7 +328,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
           <View style={styles.grabber} />
           <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity
-              onPress={onCollapse}
+              onPress={() => collapseWithSpring()}
               activeOpacity={0.78}
               style={styles.circleBtn}
               accessibilityLabel={isRTL ? 'تصغير للمشغل المصغر' : 'Minimize to mini player'}>
@@ -411,7 +425,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
               <Text style={styles.chipTxt}>PiP</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={onCollapse}
+              onPress={() => collapseWithSpring()}
               activeOpacity={0.78}
               style={styles.chipBtn}>
               <Text style={styles.chipTxt}>
@@ -459,6 +473,9 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
 const styles = StyleSheet.create({
   rootFull: {
     ...StyleSheet.absoluteFillObject,
+    borderRadius: 34,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
     zIndex: 9998,
     backgroundColor: '#050608',
     justifyContent: 'space-between',
