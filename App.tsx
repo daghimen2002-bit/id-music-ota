@@ -2458,6 +2458,12 @@ function AppInner() {
               ...prev,
               offlineTracks: [newTrack, ...prev.offlineTracks.filter((x) => x.id !== newTrack.id)],
             }));
+            try {
+              NativeHaptics?.notification?.('success');
+              setTimeout(() => {
+                try { NativeHaptics?.impact?.('medium'); } catch {}
+              }, 160);
+            } catch {}
             // Immediately enrich with high-res cover artwork and canonical artist/title in the background
             enrichLocalBatchRef.current?.([newTrack]);
             // Pre-fetch/link synced lyrics from YouTube/LRCLIB cache for immediate offline availability
