@@ -23,7 +23,9 @@ import { Artwork } from './Artwork';
 import { MiniShazamBars } from './MiniShazamBars';
 import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
+import { GeminiLyricsModal } from './GeminiLyricsModal';
 import { LyricsShareModal } from './LyricsShareModal';
+import { SparklesSvgIcon } from './SettingsIcons';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
@@ -86,6 +88,7 @@ interface Props {
   onSetSleep: (min: number) => void;
   sleepMinLeft: number;
   onOpenVideo?: (track: Track) => void;
+  onOpenGeminiSettings?: () => void;
 }
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
@@ -135,10 +138,12 @@ export const NowPlayingModal: React.FC<Props> = ({
   onSetSleep,
   sleepMinLeft,
   onOpenVideo,
+  onOpenGeminiSettings,
 }) => {
   const [panel, setPanel] = useState<'lyrics' | 'art' | 'queue'>('lyrics');
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [showShareLyrics, setShowShareLyrics] = useState(false);
+  const [showGeminiLyrics, setShowGeminiLyrics] = useState(false);
   const [showHapticPicker, setShowHapticPicker] = useState(false);
   const [draft, setDraft] = useState('');
   const [showLrcSearch, setShowLrcSearch] = useState(false);
@@ -1047,6 +1052,26 @@ export const NowPlayingModal: React.FC<Props> = ({
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
+                        onPress={() => {
+                          Keyboard.dismiss();
+                          setShowGeminiLyrics(true);
+                        }}
+                        style={[
+                          styles.pillBtn,
+                          {
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            borderWidth: 0.8,
+                            borderColor: 'rgba(255,255,255,0.22)',
+                          },
+                        ]}>
+                        <SparklesSvgIcon size={13} color="#FFFFFF" />
+                        <Text style={styles.pillTxt}>
+                          {isRTL ? 'Gemini' : 'Gemini'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
                         onPress={() => setShowLrcSearch((v) => !v)}
                         style={[
                           styles.pillBtn,
@@ -1372,6 +1397,26 @@ export const NowPlayingModal: React.FC<Props> = ({
                     style={[styles.pillBtn, { marginTop: 4, paddingHorizontal: 18, paddingVertical: 10 }]}>
                     <Text style={[styles.pillTxt, { fontSize: 13 }]}>
                       {isRTL ? '+ إضافة كلمات يدوياً' : '+ Add Lyrics Manually'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setShowGeminiLyrics(true)}
+                    style={[
+                      styles.pillBtn,
+                      {
+                        marginTop: 4,
+                        paddingHorizontal: 18,
+                        paddingVertical: 10,
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        borderWidth: 0.8,
+                        borderColor: 'rgba(255,255,255,0.24)',
+                      },
+                    ]}>
+                    <SparklesSvgIcon size={14} color="#FFFFFF" />
+                    <Text style={[styles.pillTxt, { fontSize: 13 }]}>
+                      {isRTL ? 'البحث عبر Gemini' : 'Search with Gemini'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1828,6 +1873,25 @@ export const NowPlayingModal: React.FC<Props> = ({
           accent={accent}
           isRTL={isRTL}
           onClose={() => setShowShareLyrics(false)}
+        />
+        <GeminiLyricsModal
+          visible={showGeminiLyrics}
+          track={track}
+          isRTL={isRTL}
+          onClose={() => setShowGeminiLyrics(false)}
+          onUseLyrics={(txt) => {
+            onSaveLyrics(txt);
+            setSyncedLines([]);
+            setPlainLyrics(txt);
+            setLyricsSource('custom');
+            setEditingLyrics(false);
+            setShowLrcSearch(false);
+          }}
+          onOpenSettings={() => {
+            setShowGeminiLyrics(false);
+            handleDismissAnimated();
+            onOpenGeminiSettings?.();
+          }}
         />
       </View>
     </Animated.View>

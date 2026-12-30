@@ -291,6 +291,48 @@ export const PaintPaletteSvgIcon: React.FC<IconProps> = ({ size = 20, color }) =
   </Svg>
 );
 
+/** SF Symbol: eye / eye.slash */
+export const EyeSvgIcon: React.FC<IconProps & { slashed?: boolean }> = ({
+  size = 19,
+  color,
+  slashed = false,
+}) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"
+      stroke={color}
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <Circle cx="12" cy="12" r="2.6" stroke={color} strokeWidth={1.6} />
+    {slashed ? (
+      <Line x1="4" y1="4" x2="20" y2="20" stroke={color} strokeWidth={1.65} strokeLinecap="round" />
+    ) : null}
+  </Svg>
+);
+
+/** SF Symbol: arrow.up.right.square */
+export const ExternalLinkSvgIcon: React.FC<IconProps> = ({ size = 16, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M14 4.5h5.5V10"
+      stroke={color}
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <Line x1="10.5" y1="13.5" x2="19.3" y2="4.7" stroke={color} strokeWidth={1.6} strokeLinecap="round" />
+    <Path
+      d="M18.5 13.5v4.2a2.1 2.1 0 0 1-2.1 2.1H6.3a2.1 2.1 0 0 1-2.1-2.1V7.6a2.1 2.1 0 0 1 2.1-2.1h4.2"
+      stroke={color}
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </Svg>
+);
+
 const styles = StyleSheet.create({
   badge: {
     alignItems: 'center',
