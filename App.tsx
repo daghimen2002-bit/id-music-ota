@@ -6952,6 +6952,68 @@ function AppInner() {
           accent={theme.accent}
           isRTL={isRTL}
           bottomOffset={MINI_BOTTOM_OFFSET}
+          hasPrev={Boolean(activeLocalVideo)}
+          hasNext={Boolean(activeLocalVideo)}
+          onPrev={() => {
+            if (!activeLocalVideo) return;
+            const list = state.offlineTracks || [];
+            const idx = list.findIndex(
+              (x) => x.id === activeLocalVideo.id || (activeLocalVideo.path && x.localPath?.replace(/^file:\/\//i, '') === activeLocalVideo.path.replace(/^file:\/\//i, '')),
+            );
+            if (idx >= 0 && list.length > 1) {
+              const target = list[(idx - 1 + list.length) % list.length];
+              const isVid =
+                target.genre === 'Video' ||
+                /\.(mp4|mov|m4v)(\?|$)/i.test(String(target.localPath || target.localFileName || ''));
+              if (isVid && target.localPath) {
+                openLocalVideoTrack(target);
+              } else {
+                setActiveLocalVideo(null);
+                setLocalVideoExpanded(false);
+                playTrack(target, list);
+              }
+              return;
+            }
+            try {
+              const raw = FastKV.getString('idmusic_gallery_videos_v1');
+              const vids: GalleryVideoItem[] = raw ? JSON.parse(raw) : [];
+              if (Array.isArray(vids) && vids.length > 1) {
+                const vi = vids.findIndex((v) => v.id === activeLocalVideo.id || v.path === activeLocalVideo.path);
+                const nextVid = vids[((vi >= 0 ? vi : 0) - 1 + vids.length) % vids.length];
+                if (nextVid) setActiveLocalVideo(nextVid);
+              }
+            } catch {}
+          }}
+          onNext={() => {
+            if (!activeLocalVideo) return;
+            const list = state.offlineTracks || [];
+            const idx = list.findIndex(
+              (x) => x.id === activeLocalVideo.id || (activeLocalVideo.path && x.localPath?.replace(/^file:\/\//i, '') === activeLocalVideo.path.replace(/^file:\/\//i, '')),
+            );
+            if (idx >= 0 && list.length > 1) {
+              const target = list[(idx + 1) % list.length];
+              const isVid =
+                target.genre === 'Video' ||
+                /\.(mp4|mov|m4v)(\?|$)/i.test(String(target.localPath || target.localFileName || ''));
+              if (isVid && target.localPath) {
+                openLocalVideoTrack(target);
+              } else {
+                setActiveLocalVideo(null);
+                setLocalVideoExpanded(false);
+                playTrack(target, list);
+              }
+              return;
+            }
+            try {
+              const raw = FastKV.getString('idmusic_gallery_videos_v1');
+              const vids: GalleryVideoItem[] = raw ? JSON.parse(raw) : [];
+              if (Array.isArray(vids) && vids.length > 1) {
+                const vi = vids.findIndex((v) => v.id === activeLocalVideo.id || v.path === activeLocalVideo.path);
+                const nextVid = vids[((vi >= 0 ? vi : 0) + 1) % vids.length];
+                if (nextVid) setActiveLocalVideo(nextVid);
+              }
+            } catch {}
+          }}
           onExpand={() => setLocalVideoExpanded(true)}
           onCollapse={() => setLocalVideoExpanded(false)}
           onClose={() => { setActiveLocalVideo(null); setLocalVideoExpanded(false); }}

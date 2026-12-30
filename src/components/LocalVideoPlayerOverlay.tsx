@@ -16,7 +16,7 @@ import { AudioEvents, NativeAudio } from '../services/native';
 import { IDVideoCoverNativeView, NativeAudioTools } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
 import { LiquidGlassLayer } from './LiquidGlass';
-import { PauseIcon, PlayIcon } from './PlayerIcons';
+import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from './PlayerIcons';
 import type { GalleryVideoItem } from './VideosTab';
 
 interface Props {
@@ -25,6 +25,10 @@ interface Props {
   accent: string;
   isRTL: boolean;
   bottomOffset?: number;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onPrev?: () => void;
+  onNext?: () => void;
   onExpand: () => void;
   onCollapse: () => void;
   onClose: () => void;
@@ -36,6 +40,10 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
   accent,
   isRTL,
   bottomOffset = 8,
+  hasPrev = true,
+  hasNext = true,
+  onPrev,
+  onNext,
   onExpand,
   onCollapse,
   onClose,
@@ -516,16 +524,44 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
               </Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              onPress={togglePlayPause}
-              activeOpacity={0.85}
-              style={[styles.mainPlayBtn, { backgroundColor: accent }]}>
-              {paused ? (
-                <PlayIcon size={24} color="#FFFFFF" />
-              ) : (
-                <PauseIcon size={24} color="#FFFFFF" />
-              )}
-            </TouchableOpacity>
+            <View style={styles.transportRow}>
+              <TouchableOpacity
+                disabled={!hasPrev || !onPrev}
+                onPress={() => {
+                  onPrev?.();
+                  scheduleHideControls(2000);
+                }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                activeOpacity={0.75}
+                accessibilityLabel={isRTL ? 'السابق' : 'Previous'}
+                style={[styles.skipBtn, (!hasPrev || !onPrev) && { opacity: 0.35 }]}>
+                <PrevIcon size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={togglePlayPause}
+                activeOpacity={0.85}
+                style={[styles.mainPlayBtn, { backgroundColor: accent }]}>
+                {paused ? (
+                  <PlayIcon size={24} color="#FFFFFF" />
+                ) : (
+                  <PauseIcon size={24} color="#FFFFFF" />
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={!hasNext || !onNext}
+                onPress={() => {
+                  onNext?.();
+                  scheduleHideControls(2000);
+                }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                activeOpacity={0.75}
+                accessibilityLabel={isRTL ? 'التالي' : 'Next'}
+                style={[styles.skipBtn, (!hasNext || !onNext) && { opacity: 0.35 }]}>
+                <NextIcon size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
 
             <TouchableOpacity
               onPress={() => {
@@ -722,7 +758,22 @@ const styles = StyleSheet.create({
   controlBar: {
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
+  },
+  transportRow: {
+    flexDirection: 'row',
+    direction: 'ltr',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 16,
+  },
+  skipBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   mainPlayBtn: {
     width: 64,
