@@ -4,10 +4,11 @@ import {
   Alert,
   Animated,
   Dimensions,
+  Easing,
   Image,
   InputAccessoryView,
   Keyboard,
-  Modal,
+  PanResponder,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -167,6 +168,89 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   const LYRICS_EDITOR_ACCESSORY_ID = 'idmusic_lyrics_editor_accessory';
   const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [mounted, setMounted] = useState(visible);
+  const sheetAnim = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const dragY = useRef(new Animated.Value(0)).current;
+  const closingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const winH = Dimensions.get('window').height || 844;
+
+  const handleDismissAnimated = () => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    Keyboard.dismiss();
+    Animated.timing(sheetAnim, {
+      toValue: 0,
+      duration: 210,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => {
+      dragY.setValue(0);
+      setMounted(false);
+      closingRef.current = false;
+      onCloseRef.current();
+    });
+  };
+
+  useEffect(() => {
+    if (visible) {
+      closingRef.current = false;
+      dragY.setValue(0);
+      setMounted(true);
+      sheetAnim.setValue(0);
+      Animated.timing(sheetAnim, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    } else if (mounted && !closingRef.current) {
+      closingRef.current = true;
+      Animated.timing(sheetAnim, {
+        toValue: 0,
+        duration: 190,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start(() => {
+        dragY.setValue(0);
+        setMounted(false);
+        closingRef.current = false;
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
+
+  const topBarPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
+      onPanResponderMove: (_evt, g) => {
+        dragY.setValue(g.dy > 0 ? g.dy : 0);
+      },
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dy > 75 || g.vy > 0.55) {
+          handleDismissAnimated();
+        } else {
+          Animated.spring(dragY, {
+            toValue: 0,
+            damping: 20,
+            stiffness: 260,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(dragY, {
+          toValue: 0,
+          damping: 20,
+          stiffness: 260,
+          useNativeDriver: true,
+        }).start();
+      },
+    }),
+  ).current;
 
   useEffect(() => {
     const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -667,10 +751,33 @@ export const NowPlayingModal: React.FC<Props> = ({
     }
   };
 
-  if (!visible) return null;
+  if (!mounted || !track) return null;
+
+  const overlayTranslateY = Animated.add(
+    sheetAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [winH * 0.85, 0],
+    }),
+    dragY,
+  );
+  const overlayScale = sheetAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.95, 1],
+  });
+  const overlayOpacity = sheetAnim.interpolate({
+    inputRange: [0, 0.25, 1],
+    outputRange: [0, 0.92, 1],
+  });
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+    <Animated.View
+      style={[
+        styles.modalHost,
+        {
+          opacity: overlayOpacity,
+          transform: [{ translateY: overlayTranslateY }, { scale: overlayScale }],
+        },
+      ]}>
       <View style={styles.root}>
         {/* Dynamic Cover-Art Ambient Background (Apple Music Style) */}
         {isCleanArtworkURL(track.artworkURL) && (
@@ -696,9 +803,9 @@ export const NowPlayingModal: React.FC<Props> = ({
         <View style={styles.scrim} pointerEvents="none" />
 
         <SafeAreaView style={styles.safe}>
-          {/* Top Dismiss Bar */}
-          <View style={[styles.topBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+          {/* Top Dismiss Bar (tap chevron or swipe down to minimize instantly onto Mini-Player) */}
+          <View {...topBarPan.panHandlers} style={[styles.topBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <TouchableOpacity onPress={handleDismissAnimated} style={styles.closeBtn}>
               <Text style={styles.closeTxt}>⌄</Text>
             </TouchableOpacity>
             <View style={[styles.switcher, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -1711,11 +1818,16 @@ export const NowPlayingModal: React.FC<Props> = ({
           onClose={() => setShowShareLyrics(false)}
         />
       </View>
-    </Modal>
+    </Animated.View>
   );
 };
 
 const styles = StyleSheet.create({
+  modalHost: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 9990,
+    elevation: 50,
+  },
   root: { flex: 1, backgroundColor: '#0A0A0E' },
   safe: { flex: 1, paddingHorizontal: 22, paddingBottom: 14 },
   scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(6,6,12,0.58)' },
