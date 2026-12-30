@@ -520,7 +520,7 @@ export const VideosTab: React.FC<Props> = ({
           contentContainerStyle={{
             paddingHorizontal: 16,
             paddingTop: 4,
-            paddingBottom: hasMiniPlayer ? 156 : 96,
+            paddingBottom: hasMiniPlayer ? 184 : 118,
           }}
         />
       )}

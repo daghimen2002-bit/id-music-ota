@@ -415,9 +415,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                 bottom: bottomOffset,
                 left: dockLeft,
                 width: dockW,
-                backgroundColor: colors.miniBg,
-                borderColor: colors.miniBorder,
-                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
+                shadowOpacity: isDark ? 0.34 : 0.11,
               },
             ],
         !expanded && { flexDirection: isRTL ? 'row-reverse' : 'row' },
@@ -431,13 +429,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       )}
 
       {!expanded && (
-        <>
-          <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
-          <View
-            pointerEvents="none"
-            style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 22 }]}
-          />
-        </>
+        <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
       )}
 
       {/* Slot 0: Header Bar (swipe down to minimize to mini-dock) */}

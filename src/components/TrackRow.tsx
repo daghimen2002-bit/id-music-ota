@@ -350,8 +350,28 @@ export const TrackRow: React.FC<Props> = React.memo(({
         <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={12} />}
           {!cardStyle && Boolean(badgeLabel) && (
-            <View style={[styles.badge, { backgroundColor: badgeColor + '2B' }]}>
-              <Text style={[styles.badgeTxt, { color: badgeColor }]}>{badgeLabel}</Text>
+            <View
+              style={[
+                styles.badge,
+                {
+                  backgroundColor:
+                    badgeLabel === 'FULL' || badgeLabel === 'LOCAL'
+                      ? (isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.07)')
+                      : badgeColor + '1A',
+                },
+              ]}>
+              <Text
+                style={[
+                  styles.badgeTxt,
+                  {
+                    color:
+                      badgeLabel === 'FULL' || badgeLabel === 'LOCAL'
+                        ? colors.textMuted
+                        : badgeColor,
+                  },
+                ]}>
+                {badgeLabel}
+              </Text>
             </View>
           )}
           <Text
@@ -573,6 +593,17 @@ export const TrackRow: React.FC<Props> = React.memo(({
         style={{ transform: [{ translateX }] }}>
         {rowContent}
       </Animated.View>
+      {!cardStyle && (
+        <View
+          pointerEvents="none"
+          style={{
+            height: StyleSheet.hairlineWidth,
+            backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(60,60,67,0.12)',
+            marginLeft: isRTL ? 16 : (indexNumber !== undefined ? 52 : 78),
+            marginRight: isRTL ? (indexNumber !== undefined ? 52 : 78) : 16,
+          }}
+        />
+      )}
       </View>
     </View>
   );
@@ -635,8 +666,9 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   badgeTxt: {
-    fontSize: 9,
-    fontWeight: '800',
+    fontSize: 9.5,
+    fontWeight: '600',
+    letterSpacing: 0.2,
   },
   artist: {
     fontSize: 12.5,

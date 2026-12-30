@@ -27,7 +27,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
-import { LiquidGlassLayer } from './src/components/LiquidGlass';
+import { LiquidGlassLayer, SpringPressable } from './src/components/LiquidGlass';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
@@ -577,6 +577,9 @@ function AppInner() {
     }
   }, [tab]);
 
+  const tabFadeAnim = useRef(new Animated.Value(1)).current;
+  const tabSlideAnim = useRef(new Animated.Value(0)).current;
+
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
       const sameTab = tab === targetTab;
@@ -611,10 +614,31 @@ function AppInner() {
       setActivePlaylist(null);
       setShowStats(false);
       if (!sameTab) {
+        const order = ['home', 'browse', 'library', 'search', 'settings'] as const;
+        const fromIdx = order.indexOf(tab);
+        const toIdx = order.indexOf(targetTab);
+        const rtlNow = stateRef.current?.language === 'ar';
+        const dir = (toIdx >= fromIdx ? 1 : -1) * (rtlNow ? -1 : 1);
+        tabFadeAnim.setValue(0.86);
+        tabSlideAnim.setValue(dir * 12);
         setTab(targetTab);
+        Animated.parallel([
+          Animated.timing(tabFadeAnim, {
+            toValue: 1,
+            duration: 170,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(tabSlideAnim, {
+            toValue: 0,
+            duration: 190,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]).start();
       }
     },
-    [tab],
+    [tab, tabFadeAnim, tabSlideAnim],
   );
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
@@ -4508,20 +4532,20 @@ function AppInner() {
 
   const renderShelf = (title: string, tracks: Track[]) => (
     <View style={styles.section}>
-      <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{title}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
+      <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{title}</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
         {tracks.map((t) => (
-          <TouchableOpacity
+          <SpringPressable
             key={t.id}
             onPress={() => playTrack(t, tracks)}
             style={{ width: 144 }}>
             <View style={{ position: 'relative' }}>
-              <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={144} radius={12} accent={theme.accent} iconSize={30} />
+              <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={144} radius={13} accent={theme.accent} iconSize={30} />
               <TouchableOpacity
                 onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
-                style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.48)', alignItems: 'center', justifyContent: 'center' }}>
                 <MoreDotsIcon size={14} color="#FFFFFF" />
               </TouchableOpacity>
               {isTrackDownloaded(t) && (
@@ -4532,7 +4556,7 @@ function AppInner() {
             </View>
             <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
             <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
-          </TouchableOpacity>
+          </SpringPressable>
         ))}
       </ScrollView>
     </View>
@@ -4540,6 +4564,7 @@ function AppInner() {
 
   const mb = (storageBytes / (1024 * 1024)).toFixed(1) + ' MB';
   const unreadCount = otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? 1 : 0;
+  const listBottomPad = (currentTrack || activeYTTrack || activeLocalVideo) ? 184 : 118;
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
@@ -4565,7 +4590,7 @@ function AppInner() {
                 }}>
                 <PlayIcon size={12} color={colors.accentContrast} />
               </View>
-              <Text style={[styles.headerTitle, { fontSize: 27, fontWeight: '900', letterSpacing: -0.6 }]}>
+              <Text style={[styles.headerTitle, { fontSize: 28, fontWeight: '700', letterSpacing: -0.5 }]}>
                 Music
               </Text>
             </View>
@@ -4579,7 +4604,7 @@ function AppInner() {
             </Text>
           )}
 
-          <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+          <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
             {tab === 'home' && (
               <TouchableOpacity
                 onPress={() => {
@@ -4587,11 +4612,23 @@ function AppInner() {
                   shouldFocusSearchRef.current = true;
                   handleTabPress('search');
                 }}
-                activeOpacity={0.7}
+                activeOpacity={0.75}
                 accessibilityLabel={s.tabSearch}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
-                <TabSearchIcon size={21} color={colors.text} active={false} />
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  overflow: 'hidden',
+                  shadowColor: '#000000',
+                  shadowOpacity: isDark ? 0.25 : 0.08,
+                  shadowRadius: 8,
+                  shadowOffset: { width: 0, height: 2 },
+                }}>
+                <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+                <TabSearchIcon size={18} color={colors.text} active={false} />
               </TouchableOpacity>
             )}
             <TouchableOpacity
@@ -4599,17 +4636,30 @@ function AppInner() {
                 setShowNotifications(true);
                 handleCheckOTA();
               }}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
               accessibilityLabel={isRTL ? 'الإشعارات' : 'Notifications'}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              style={{ padding: 6, alignItems: 'center', justifyContent: 'center' }}>
-              <NotificationBellIcon size={22} color={colors.text} />
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+                alignItems: 'center',
+                justifyContent: 'center',
+                shadowColor: '#000000',
+                shadowOpacity: isDark ? 0.25 : 0.08,
+                shadowRadius: 8,
+                shadowOffset: { width: 0, height: 2 },
+              }}>
+              <View style={[StyleSheet.absoluteFillObject, { borderRadius: 18, overflow: 'hidden' }]}>
+                <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+              </View>
+              <NotificationBellIcon size={19} color={colors.text} />
               {unreadCount > 0 && (
                 <View
                   style={{
                     position: 'absolute',
-                    top: 1,
-                    right: 1,
+                    top: -2,
+                    right: -2,
                     minWidth: 17,
                     height: 17,
                     borderRadius: 8.5,
@@ -4620,7 +4670,7 @@ function AppInner() {
                     borderWidth: 1.5,
                     borderColor: colors.bg,
                   }}>
-                  <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '900', lineHeight: 12 }}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '700', lineHeight: 12 }}>
                     {unreadCount}
                   </Text>
                 </View>
@@ -4632,7 +4682,7 @@ function AppInner() {
       </SafeAreaView>
 
       {/* Main Content (extends edge-to-edge to bottom: 0 behind floating bars) */}
-      <View style={{ flex: 1 }}>
+      <Animated.View style={{ flex: 1, opacity: tabFadeAnim, transform: [{ translateX: tabSlideAnim }] }}>
         <View style={{ flex: 1, display: tab === 'home' ? 'flex' : 'none' }}>
           <ScrollView
             ref={homeScrollRef}
@@ -4644,7 +4694,7 @@ function AppInner() {
                 colors={[theme.accent]}
               />
             }
-            contentContainerStyle={{ paddingBottom: currentTrack || activeYTTrack ? 176 : 104 }}>
+            contentContainerStyle={{ paddingBottom: listBottomPad }}>
             <SpeedDialGrid
               tracks={speedDialTracks}
               pinnedIds={pinnedIdSet}
@@ -4659,19 +4709,19 @@ function AppInner() {
             <View style={styles.section}>
               <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
               {state.recentlyPlayed.length > 0 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 12 }}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
                   {state.recentlyPlayed.slice(0, 12).map((t) => (
-                    <TouchableOpacity
+                    <SpringPressable
                       key={`rec-${t.id}`}
                       onPress={() => playTrack(t, state.recentlyPlayed)}
                       style={{ width: 142 }}>
                       <View style={{ position: 'relative' }}>
-                        <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={142} radius={12} accent={theme.accent} iconSize={30} />
+                        <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={142} radius={13} accent={theme.accent} iconSize={30} />
                         <TouchableOpacity
                           onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                           accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
-                          style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                          style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.48)', alignItems: 'center', justifyContent: 'center' }}>
                           <MoreDotsIcon size={14} color="#FFFFFF" />
                         </TouchableOpacity>
                         {isTrackDownloaded(t) && (
@@ -4682,11 +4732,11 @@ function AppInner() {
                       </View>
                       <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
                       <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
-                    </TouchableOpacity>
+                    </SpringPressable>
                   ))}
                 </ScrollView>
               ) : (
-                <Text style={{ color: '#888', fontSize: 13.5, paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }}>
+                <Text style={{ color: colors.textMuted, fontSize: 13.5, paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }}>
                   {isRTL
                     ? 'الأغاني التي تشغّلها ستظهر هنا فوراً للوصول السريع.'
                     : 'Songs you play will appear right here for quick access.'}
@@ -4696,10 +4746,10 @@ function AppInner() {
             {state.offlineTracks.length > 0 && renderShelf(s.downloadedShelf, state.offlineTracks.slice(0, 12))}
             {trendingTracks.length > 0 && (
               <View style={styles.section}>
-                <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.topPicks}</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 14 }}>
+                <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.topPicks}</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
                   {trendingTracks.slice(0, 8).map((t) => (
-                    <TouchableOpacity
+                    <SpringPressable
                       key={t.id}
                       onPress={() => playTrack(t, trendingTracks)}
                       style={styles.heroCard}>
@@ -4708,7 +4758,7 @@ function AppInner() {
                         onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                         accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
-                        style={{ position: 'absolute', top: 8, left: 8, width: 28, height: 24, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.52)', alignItems: 'center', justifyContent: 'center' }}>
+                        style={{ position: 'absolute', top: 8, left: 8, width: 28, height: 24, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.48)', alignItems: 'center', justifyContent: 'center' }}>
                         <MoreDotsIcon size={15} color="#FFFFFF" />
                       </TouchableOpacity>
                       {isTrackDownloaded(t) && (
@@ -4721,7 +4771,7 @@ function AppInner() {
                         <Text numberOfLines={2} style={styles.heroTitle}>{cleanTrackTitle(t.title)}</Text>
                         <Text numberOfLines={1} style={styles.heroArtist}>{t.artist}</Text>
                       </View>
-                    </TouchableOpacity>
+                    </SpringPressable>
                   ))}
                 </ScrollView>
               </View>
@@ -4730,14 +4780,14 @@ function AppInner() {
             {focusTracks.length > 0 && renderShelf(s.focus, focusTracks)}
             {trendingPlaylists.length > 0 && (
               <View style={styles.section}>
-                <Text style={[styles.secTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{s.featuredPlaylists}</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
+                <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.featuredPlaylists}</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
                   {trendingPlaylists.map((pl) => (
-                    <TouchableOpacity key={pl.id} onPress={() => openPlaylist(pl)} style={{ width: 150 }}>
-                      <Artwork uri={pl.artworkURL} size={150} radius={12} accent={theme.accent} iconSize={30} />
+                    <SpringPressable key={pl.id} onPress={() => openPlaylist(pl)} style={{ width: 150 }}>
+                      <Artwork uri={pl.artworkURL} size={150} radius={13} accent={theme.accent} iconSize={30} />
                       <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{pl.name}</Text>
                       <Text style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>Audius</Text>
-                    </TouchableOpacity>
+                    </SpringPressable>
                   ))}
                 </ScrollView>
               </View>
@@ -4796,7 +4846,7 @@ function AppInner() {
           <ScrollView
             ref={libraryScrollRef}
             contentContainerStyle={{
-              paddingBottom: currentTrack || activeYTTrack ? 176 : 104,
+              paddingBottom: listBottomPad,
               width: '100%',
               maxWidth: contentMaxW,
               alignSelf: 'center',
@@ -4838,8 +4888,8 @@ function AppInner() {
                       borderRadius: 999,
                       borderCurve: 'continuous',
                       shadowColor: active ? theme.accent : '#000000',
-                      shadowOpacity: active ? (isDark ? 0.38 : 0.22) : (isDark ? 0.28 : 0.08),
-                      shadowRadius: active ? 10 : 8,
+                      shadowOpacity: active ? (isDark ? 0.34 : 0.20) : (isDark ? 0.26 : 0.08),
+                      shadowRadius: active ? 12 : 8,
                       shadowOffset: { width: 0, height: 3 },
                       elevation: active ? 6 : 3,
                     }}>
@@ -4848,42 +4898,22 @@ function AppInner() {
                         borderRadius: 999,
                         borderCurve: 'continuous',
                         overflow: 'hidden',
-                        borderWidth: active ? 1.1 : StyleSheet.hairlineWidth,
-                        borderColor: active
-                          ? (isDark ? 'rgba(255,255,255,0.28)' : theme.accent + '66')
-                          : (isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.08)'),
                       }}>
-                      {IDBlurView ? (
-                        <IDBlurView
-                          blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
-                          blurAlpha={isDark ? 0.88 : 0.86}
-                          style={StyleSheet.absoluteFillObject}
-                        />
-                      ) : null}
-                      <View
-                        pointerEvents="none"
-                        style={[
-                          StyleSheet.absoluteFillObject,
-                          {
-                            backgroundColor: active
-                              ? (isDark ? theme.accent + 'D4' : theme.accent + '28')
-                              : (isDark ? 'rgba(20,22,28,0.66)' : 'rgba(248,250,252,0.78)'),
-                          },
-                        ]}
+                      <LiquidGlassLayer
+                        isDark={isDark}
+                        radius={999}
+                        variant="pill"
+                        tintColor={
+                          active
+                            ? (isDark ? theme.accent + 'CC' : theme.accent + '22')
+                            : undefined
+                        }
+                        borderColor={
+                          active
+                            ? (isDark ? 'rgba(255,255,255,0.28)' : theme.accent + '55')
+                            : undefined
+                        }
                       />
-                      {LinearGradient ? (
-                        <LinearGradient
-                          pointerEvents="none"
-                          colors={
-                            isDark
-                              ? ['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.01)']
-                              : ['rgba(255,255,255,0.62)', 'rgba(255,255,255,0.08)']
-                          }
-                          start={{ x: 0.5, y: 0 }}
-                          end={{ x: 0.5, y: 1 }}
-                          style={StyleSheet.absoluteFillObject}
-                        />
-                      ) : null}
                       <View
                         style={{
                           flexDirection: isRTL ? 'row-reverse' : 'row',
@@ -5332,12 +5362,12 @@ function AppInner() {
                     alignItems: 'center',
                     height: 46,
                     borderRadius: 23,
-                    backgroundColor: theme.card,
-                    borderWidth: 1,
-                    borderColor: colors.border,
+                    borderCurve: 'continuous',
+                    overflow: 'hidden',
                     paddingHorizontal: 10,
                     gap: 6,
                   }}>
+                  <LiquidGlassLayer isDark={isDark} radius={23} variant="pill" />
                   <TouchableOpacity
                     onPress={() => handleTabPress(prevTabRef.current === 'search' ? 'home' : prevTabRef.current)}
                     hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
@@ -5411,7 +5441,7 @@ function AppInner() {
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
                 contentContainerStyle={{
-                  paddingBottom: currentTrack || activeYTTrack ? 176 : 104,
+                  paddingBottom: listBottomPad,
                   width: '100%',
                   maxWidth: contentMaxW,
                   alignSelf: 'center',
@@ -5742,7 +5772,7 @@ function AppInner() {
             contentContainerStyle={{
               paddingHorizontal: isTablet ? 24 : 16,
               paddingTop: 6,
-              paddingBottom: currentTrack || activeYTTrack ? 176 : 104,
+              paddingBottom: listBottomPad,
               gap: 20,
               width: '100%',
               maxWidth: contentMaxW,
@@ -6694,10 +6724,23 @@ function AppInner() {
           </ScrollView>
 
         </View>
-      </View>
+      </Animated.View>
 
       {/* True Floating Bottom Overlay (absolute-locked layers so Modal dismiss never drops Mini-Player or hides Tab Bar) */}
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFillObject, { backgroundColor: 'transparent', zIndex: 30 }]}>
+        {LinearGradient ? (
+          <LinearGradient
+            pointerEvents="none"
+            colors={
+              isDark
+                ? ['rgba(0,0,0,0)', 'rgba(0,0,0,0.42)']
+                : ['rgba(242,242,247,0)', 'rgba(242,242,247,0.58)']
+            }
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 42 }}
+          />
+        ) : null}
         {/* Floating Batch Action Bar for Library Multi-Select (stacks above Mini-Player & Tab Bar) */}
         {tab === 'library' && librarySection !== 'menu' && librarySection !== 'playlists' && filesSelectMode && (() => {
           const disabled = selectedFileIds.length === 0;
@@ -6781,52 +6824,11 @@ function AppInner() {
                 bottom: MINI_BOTTOM_OFFSET,
                 left: isTablet ? Math.round((winW - Math.min(560, winW - 32)) / 2) : 16,
                 width: isTablet ? Math.min(560, winW - 32) : winW - 32,
-                shadowOpacity: isDark ? 0.36 : 0.12,
-                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
+                shadowOpacity: isDark ? 0.34 : 0.11,
               },
             ]}>
             <View style={styles.miniClip}>
-              {IDBlurView ? (
-                <IDBlurView
-                  blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
-                  blurAlpha={isDark ? 0.88 : 0.86}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(20,22,28,0.68)' : 'rgba(248,250,252,0.78)' },
-                ]}
-              />
-              {LinearGradient ? (
-                <LinearGradient
-                  pointerEvents="none"
-                  colors={
-                    isDark
-                      ? ['rgba(255,255,255,0.18)', 'rgba(255,255,255,0.02)', 'rgba(0,0,0,0.08)']
-                      : ['rgba(255,255,255,0.56)', 'rgba(255,255,255,0.10)', 'rgba(15,23,42,0.04)']
-                  }
-                  locations={[0, 0.45, 1]}
-                  start={{ x: 0.5, y: 0 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  {
-                    borderRadius: 28,
-                    borderCurve: 'continuous',
-                    borderWidth: 1,
-                    borderColor: isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.12)',
-                    borderTopColor: isDark ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.95)',
-                  },
-                ]}
-              />
+              <LiquidGlassLayer isDark={isDark} radius={28} variant="pill" />
               <View
                 {...miniPanResponder.panHandlers}
                 style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -7022,52 +7024,11 @@ function AppInner() {
               styles.tabBarOuter,
               isTablet && { maxWidth: 520, width: '100%', alignSelf: 'center' },
               {
-                shadowOpacity: isDark ? 0.36 : 0.12,
-                borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)',
+                shadowOpacity: isDark ? 0.34 : 0.11,
               },
             ]}>
             <View style={styles.tabBarClip}>
-              {IDBlurView ? (
-                <IDBlurView
-                  blurType={isDark ? 'ultraThinMaterialDark' : 'regular'}
-                  blurAlpha={isDark ? 0.88 : 0.86}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  { backgroundColor: isDark ? 'rgba(20,22,28,0.68)' : 'rgba(248,250,252,0.78)' },
-                ]}
-              />
-              {LinearGradient ? (
-                <LinearGradient
-                  pointerEvents="none"
-                  colors={
-                    isDark
-                      ? ['rgba(255,255,255,0.18)', 'rgba(255,255,255,0.02)', 'rgba(0,0,0,0.08)']
-                      : ['rgba(255,255,255,0.56)', 'rgba(255,255,255,0.10)', 'rgba(15,23,42,0.04)']
-                  }
-                  locations={[0, 0.45, 1]}
-                  start={{ x: 0.5, y: 0 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={StyleSheet.absoluteFillObject}
-                />
-              ) : null}
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  {
-                    borderRadius: 30,
-                    borderCurve: 'continuous',
-                    borderWidth: 1,
-                    borderColor: isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.12)',
-                    borderTopColor: isDark ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.95)',
-                  },
-                ]}
-              />
+              <LiquidGlassLayer isDark={isDark} radius={30} variant="pill" />
               <LiquidTabBar
                 activeTab={tab}
                 isDark={isDark}
@@ -7682,7 +7643,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   otaBtn: { backgroundColor: '#FFF', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 14 },
   otaBtnTxt: { fontWeight: '800', fontSize: 12.5 },
   header: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 },
-  headerTitle: { fontSize: 32, fontWeight: '800', color: colors.text },
+  headerTitle: { fontSize: 32, fontWeight: '700', letterSpacing: -0.5, color: colors.text },
   gearBtn: {
     width: 36,
     height: 36,
@@ -7693,17 +7654,18 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     borderColor: colors.border,
     borderTopColor: colors.borderStrong,
   },
-  section: { marginBottom: 24 },
-  secTitle: { fontSize: 21, fontWeight: '800', color: colors.text, paddingHorizontal: 16, marginBottom: 12 },
-  cardTitle: { color: colors.text, fontWeight: '600', fontSize: 13.5, marginTop: 6 },
-  cardSub: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
+  section: { marginBottom: 26 },
+  secTitle: { fontSize: 22, fontWeight: '700', letterSpacing: -0.4, color: colors.text, paddingHorizontal: 16, marginBottom: 12 },
+  cardTitle: { color: colors.text, fontWeight: '600', fontSize: 14.5, letterSpacing: -0.2, marginTop: 7 },
+  cardSub: { color: colors.textMuted, fontWeight: '400', fontSize: 13, marginTop: 2 },
   cardCheckBadge: { position: 'absolute', bottom: 6, right: 6 },
   heroCard: {
     width: 220,
     height: 240,
-    borderRadius: 20,
+    borderRadius: 16,
+    borderCurve: 'continuous',
     overflow: 'hidden',
-    borderWidth: 0.9,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   heroOverlay: {
@@ -7712,13 +7674,13 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     right: 0,
     bottom: 0,
     padding: 12,
-    backgroundColor: 'rgba(12,12,20,0.62)',
-    borderTopWidth: 0.6,
-    borderTopColor: 'rgba(255,255,255,0.24)',
+    backgroundColor: 'rgba(12,12,20,0.58)',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255,255,255,0.22)',
   },
-  heroGenre: { color: '#FFFFFFCC', fontSize: 10, fontWeight: '800' },
-  heroTitle: { color: '#FFF', fontSize: 16, fontWeight: '800', marginTop: 2 },
-  heroArtist: { color: 'rgba(255,255,255,0.82)', fontSize: 12.5 },
+  heroGenre: { color: 'rgba(255,255,255,0.80)', fontSize: 10, fontWeight: '700', letterSpacing: 0.4 },
+  heroTitle: { color: '#FFF', fontSize: 16, fontWeight: '700', letterSpacing: -0.3, marginTop: 2 },
+  heroArtist: { color: 'rgba(255,255,255,0.80)', fontSize: 12.5, fontWeight: '400' },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 10 },
   genreTile: {
     width: '48%',
@@ -7761,10 +7723,9 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     position: 'absolute',
     borderRadius: 28,
     borderCurve: 'continuous',
-    borderWidth: 0.5,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
-    shadowRadius: 18,
+    shadowRadius: 20,
     elevation: 12,
     zIndex: 35,
   },
@@ -7779,7 +7740,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     alignItems: 'center',
     gap: 10,
   },
-  miniTitle: { fontWeight: '700', fontSize: 14 },
+  miniTitle: { fontWeight: '600', fontSize: 14, letterSpacing: -0.2 },
   miniSub: { fontSize: 12, marginTop: 1 },
   miniIcon: { color: colors.text, fontSize: 20, paddingHorizontal: 4 },
   miniProgressTrack: {
@@ -7797,10 +7758,9 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
     height: 60,
     borderRadius: 30,
     borderCurve: 'continuous',
-    borderWidth: 0.5,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
-    shadowRadius: 18,
+    shadowRadius: 20,
     elevation: 10,
     flexShrink: 0,
   },

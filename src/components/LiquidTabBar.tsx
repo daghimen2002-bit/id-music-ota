@@ -15,10 +15,12 @@ import {
   TabSettingsIcon,
   TabVideosIcon,
 } from './PlayerIcons';
+import { useAppTheme } from '../theme/ThemeContext';
 import { triggerTapHaptic } from '../utils/tapHaptics';
 
 export type TabId = 'home' | 'browse' | 'library' | 'search' | 'settings';
 const TABS: TabId[] = ['home', 'browse', 'library', 'search', 'settings'];
+const ROW_PAD_H = 5;
 
 interface Props {
   activeTab: TabId;
@@ -30,9 +32,13 @@ interface Props {
 
 export const LiquidTabBar: React.FC<Props> = React.memo(
   ({ activeTab, isDark, isRTL, labels, onSelectTab }) => {
+    const { colors } = useAppTheme();
     const [rowW, setRowW] = useState(0);
     const [dragTab, setDragTab] = useState<TabId | null>(null);
+    const rowRef = useRef<View | null>(null);
     const rowWRef = useRef(0);
+    const rowPageXRef = useRef<number | null>(null);
+    const grantLocalXRef = useRef(0);
     const isRTLRef = useRef(isRTL);
     const activeTabRef = useRef<TabId>(activeTab);
     const lastDragTabRef = useRef<TabId | null>(null);
@@ -46,6 +52,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     const dropletX = useRef(new Animated.Value(0)).current;
     const dropletScaleX = useRef(new Animated.Value(1)).current;
     const dropletScaleY = useRef(new Animated.Value(1)).current;
+    const dropletLift = useRef(new Animated.Value(0)).current;
 
     const getVisualIndex = (id: TabId, rtl: boolean): number => {
       const idx = TABS.indexOf(id);
@@ -58,39 +65,63 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
       return rtl ? TABS[TABS.length - 1 - clamped] : TABS[clamped];
     };
 
+    const getInnerMetrics = (w: number) => {
+      const innerW = Math.max(0, w - ROW_PAD_H * 2);
+      const itemW = innerW / TABS.length;
+      return { innerW, itemW };
+    };
+
+    const measureRowPageX = () => {
+      try {
+        rowRef.current?.measureInWindow((x) => {
+          if (Number.isFinite(x)) rowPageXRef.current = x;
+        });
+      } catch {}
+    };
+
     const animateDropletTo = (targetTab: TabId, stretch = true) => {
       const w = rowWRef.current;
       if (w <= 0) return;
-      const itemW = w / TABS.length;
+      const { itemW } = getInnerMetrics(w);
       const targetX = getVisualIndex(targetTab, isRTLRef.current) * itemW;
 
       if (stretch) {
         Animated.sequence([
           Animated.parallel([
             Animated.timing(dropletScaleX, {
-              toValue: 1.18,
-              duration: 95,
+              toValue: 1.14,
+              duration: 85,
               useNativeDriver: true,
             }),
             Animated.timing(dropletScaleY, {
-              toValue: 1.07,
-              duration: 95,
+              toValue: 1.09,
+              duration: 85,
+              useNativeDriver: true,
+            }),
+            Animated.timing(dropletLift, {
+              toValue: 0.65,
+              duration: 85,
               useNativeDriver: true,
             }),
           ]),
           Animated.parallel([
             Animated.spring(dropletScaleX, {
               toValue: 1,
-              damping: 12,
-              stiffness: 220,
-              mass: 0.65,
+              damping: 18,
+              stiffness: 260,
+              mass: 0.68,
               useNativeDriver: true,
             }),
             Animated.spring(dropletScaleY, {
               toValue: 1,
-              damping: 12,
-              stiffness: 220,
-              mass: 0.65,
+              damping: 18,
+              stiffness: 260,
+              mass: 0.68,
+              useNativeDriver: true,
+            }),
+            Animated.timing(dropletLift, {
+              toValue: 0,
+              duration: 160,
               useNativeDriver: true,
             }),
           ]),
@@ -99,16 +130,21 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
         Animated.parallel([
           Animated.spring(dropletScaleX, {
             toValue: 1,
-            damping: 14,
-            stiffness: 220,
+            damping: 18,
+            stiffness: 260,
             mass: 0.7,
             useNativeDriver: true,
           }),
           Animated.spring(dropletScaleY, {
             toValue: 1,
-            damping: 14,
-            stiffness: 220,
+            damping: 18,
+            stiffness: 260,
             mass: 0.7,
+            useNativeDriver: true,
+          }),
+          Animated.timing(dropletLift, {
+            toValue: 0,
+            duration: 150,
             useNativeDriver: true,
           }),
         ]).start();
@@ -116,9 +152,9 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
 
       Animated.spring(dropletX, {
         toValue: targetX,
-        damping: 15,
-        stiffness: 195,
-        mass: 0.72,
+        damping: 18,
+        stiffness: 260,
+        mass: 0.7,
         useNativeDriver: true,
       }).start();
     };
@@ -133,50 +169,72 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_evt, g) =>
-          Math.abs(g.dx) > 5 && Math.abs(g.dx) > Math.abs(g.dy),
+          Math.abs(g.dx) > 4 && Math.abs(g.dx) > Math.abs(g.dy),
         onMoveShouldSetPanResponderCapture: (_evt, g) =>
-          Math.abs(g.dx) > 5 && Math.abs(g.dx) > Math.abs(g.dy),
+          Math.abs(g.dx) > 4 && Math.abs(g.dx) > Math.abs(g.dy),
         onPanResponderTerminationRequest: () => false,
         onShouldBlockNativeResponder: () => true,
-        onPanResponderGrant: (evt) => {
+        onPanResponderGrant: (evt, g) => {
           const w = rowWRef.current;
           if (w <= 0) return;
+          measureRowPageX();
           draggingRef.current = true;
-          const itemW = w / TABS.length;
-          const touchX = Math.max(0, Math.min(w, evt.nativeEvent.locationX));
-          const x = Math.max(0, Math.min(w - itemW, touchX - itemW / 2));
+          const { innerW, itemW } = getInnerMetrics(w);
+          const baseCenter =
+            getVisualIndex(activeTabRef.current, isRTLRef.current) * itemW + itemW / 2;
+          const pageX = evt.nativeEvent.pageX;
+          const touchInnerX =
+            rowPageXRef.current !== null && Number.isFinite(pageX)
+              ? Math.max(0, Math.min(innerW, pageX - rowPageXRef.current - ROW_PAD_H))
+              : Math.max(0, Math.min(innerW, baseCenter + g.dx));
+          grantLocalXRef.current = touchInnerX - g.dx;
+
+          const x = Math.max(0, Math.min(innerW - itemW, touchInnerX - itemW / 2));
           dropletX.setValue(x);
+
           Animated.parallel([
             Animated.spring(dropletScaleX, {
-              toValue: 1.2,
-              damping: 14,
-              stiffness: 280,
+              toValue: 1.09,
+              damping: 16,
+              stiffness: 300,
               useNativeDriver: true,
             }),
             Animated.spring(dropletScaleY, {
-              toValue: 1.1,
-              damping: 14,
-              stiffness: 280,
+              toValue: 1.15,
+              damping: 16,
+              stiffness: 300,
+              useNativeDriver: true,
+            }),
+            Animated.timing(dropletLift, {
+              toValue: 1,
+              duration: 110,
               useNativeDriver: true,
             }),
           ]).start();
-          const vIdx = Math.floor(touchX / itemW);
+
+          const vIdx = Math.max(0, Math.min(TABS.length - 1, Math.floor(touchInnerX / itemW)));
           const hovered = getTabFromVisualIndex(vIdx, isRTLRef.current);
           lastDragTabRef.current = hovered;
           setDragTab(hovered);
         },
-        onPanResponderMove: (evt, g) => {
+        onPanResponderMove: (_evt, g) => {
           const w = rowWRef.current;
           if (w <= 0) return;
-          const itemW = w / TABS.length;
-          // Use pageX delta anchored cleanly relative to initial grant
-          const locX = evt.nativeEvent.locationX;
-          const safeX = Number.isFinite(locX)
-            ? Math.max(0, Math.min(w, locX))
-            : getVisualIndex(activeTabRef.current, isRTLRef.current) * itemW + itemW / 2 + g.dx;
-          const targetX = Math.max(0, Math.min(w - itemW, safeX - itemW / 2));
+          const { innerW, itemW } = getInnerMetrics(w);
+          const safeInnerX =
+            rowPageXRef.current !== null && Number.isFinite(g.moveX) && g.moveX > 0
+              ? Math.max(0, Math.min(innerW, g.moveX - rowPageXRef.current - ROW_PAD_H))
+              : Math.max(0, Math.min(innerW, grantLocalXRef.current + g.dx));
+
+          const targetX = Math.max(0, Math.min(innerW - itemW, safeInnerX - itemW / 2));
           dropletX.setValue(targetX);
-          const vIdx = Math.max(0, Math.min(TABS.length - 1, Math.floor(safeX / itemW)));
+
+          // Squash & stretch physics driven by horizontal drag velocity
+          const speed = Math.min(1, Math.abs(g.vx) / 2.2);
+          dropletScaleX.setValue(1.08 + speed * 0.10);
+          dropletScaleY.setValue(1.15 - speed * 0.04);
+
+          const vIdx = Math.max(0, Math.min(TABS.length - 1, Math.floor(safeInnerX / itemW)));
           const hovered = getTabFromVisualIndex(vIdx, isRTLRef.current);
           if (hovered !== lastDragTabRef.current) {
             lastDragTabRef.current = hovered;
@@ -204,17 +262,20 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     ).current;
 
     const highlightedTab = dragTab || activeTab;
-    const itemW = rowW > 0 ? rowW / TABS.length : 0;
+    const { itemW } = getInnerMetrics(rowW);
 
     return (
       <View
+        ref={rowRef}
         {...panResponder.panHandlers}
         onLayout={(e) => {
           const w = e.nativeEvent.layout.width;
+          measureRowPageX();
           if (w > 0 && Math.abs(w - rowWRef.current) > 1) {
             rowWRef.current = w;
             setRowW(w);
-            const initX = getVisualIndex(activeTabRef.current, isRTLRef.current) * (w / TABS.length);
+            const { itemW: nextItemW } = getInnerMetrics(w);
+            const initX = getVisualIndex(activeTabRef.current, isRTLRef.current) * nextItemW;
             dropletX.setValue(initX);
           }
         }}
@@ -222,7 +283,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           styles.row,
           { flexDirection: isRTL ? 'row-reverse' : 'row' },
         ]}>
-        {/* Liquid Glass Water Droplet Indicator */}
+        {/* Liquid Glass Water Droplet Lens */}
         {itemW > 0 && (
           <Animated.View
             pointerEvents="none"
@@ -242,26 +303,44 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
                 styles.dropletInner,
                 {
                   backgroundColor: isDark
-                    ? 'rgba(255,255,255,0.20)'
-                    : 'rgba(6,95,44,0.14)',
+                    ? 'rgba(255,255,255,0.16)'
+                    : 'rgba(255,255,255,0.72)',
                   borderColor: isDark
-                    ? 'rgba(255,255,255,0.34)'
-                    : 'rgba(255,255,255,0.92)',
-                  shadowOpacity: isDark ? 0.35 : 0.14,
+                    ? 'rgba(255,255,255,0.28)'
+                    : 'rgba(15,23,42,0.08)',
+                  borderTopColor: isDark
+                    ? 'rgba(255,255,255,0.42)'
+                    : 'rgba(255,255,255,0.96)',
+                  shadowOpacity: isDark ? 0.34 : 0.12,
                 },
               ]}>
               {LinearGradient ? (
                 <LinearGradient
                   colors={
                     isDark
-                      ? ['rgba(255,255,255,0.26)', 'rgba(255,255,255,0.04)', 'rgba(255,255,255,0.08)']
-                      : ['rgba(255,255,255,0.72)', 'rgba(255,255,255,0.18)', 'rgba(6,95,44,0.06)']
+                      ? ['rgba(255,255,255,0.22)', 'rgba(255,255,255,0.03)', 'rgba(255,255,255,0.07)']
+                      : ['rgba(255,255,255,0.88)', 'rgba(255,255,255,0.34)', 'rgba(226,232,240,0.28)']
                   }
                   start={{ x: 0.5, y: 0 }}
                   end={{ x: 0.5, y: 1 }}
                   style={StyleSheet.absoluteFillObject}
                 />
               ) : null}
+              {/* Brighter specular lens sheen when lifted/dragging */}
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFillObject,
+                  {
+                    opacity: dropletLift,
+                    borderRadius: 26,
+                    borderCurve: 'continuous',
+                    borderWidth: 1,
+                    borderColor: isDark ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.98)',
+                    backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.26)',
+                  },
+                ]}
+              />
             </View>
           </Animated.View>
         )}
@@ -269,9 +348,10 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
         {TABS.map((id) => {
           const active = highlightedTab === id;
           const iconColor = active
-            ? (isDark ? '#FFFFFF' : '#054E24')
-            : (isDark ? 'rgba(255,255,255,0.88)' : '#0A0A0D');
+            ? colors.tabIconActive
+            : (isDark ? 'rgba(255,255,255,0.84)' : 'rgba(15,15,20,0.82)');
           const label = labels[id];
+          const cutBg = isDark ? '#24252B' : '#F4F6F9';
           return (
             <TouchableOpacity
               key={id}
@@ -280,11 +360,11 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
               activeOpacity={0.78}
               accessibilityLabel={label}
               style={styles.tabItem}>
-              {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-              {id === 'browse' && <TabVideosIcon size={21} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-              {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+              {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
+              {id === 'browse' && <TabVideosIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
+              {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
               {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
-              {id === 'settings' && <TabSettingsIcon size={21} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
+              {id === 'settings' && <TabSettingsIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
               <Text
                 numberOfLines={1}
                 style={{
@@ -310,11 +390,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     height: '100%',
-    paddingHorizontal: 5,
+    paddingHorizontal: ROW_PAD_H,
   },
   droplet: {
     position: 'absolute',
-    left: 5,
+    left: ROW_PAD_H,
     top: 4,
     bottom: 4,
     paddingHorizontal: 2,
@@ -325,9 +405,10 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     borderCurve: 'continuous',
     overflow: 'hidden',
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: 0.75,
     shadowColor: '#000000',
-    shadowRadius: 8,
+    shadowRadius: 10,
     shadowOffset: { width: 0, height: 2 },
   },
   tabItem: {

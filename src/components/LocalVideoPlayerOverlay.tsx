@@ -387,9 +387,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
                 width: dockW,
                 opacity: miniAnim,
                 transform: [{ translateY: miniTranslateY }],
-                backgroundColor: colors.miniBg,
-                borderColor: colors.miniBorder,
-                borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
+                shadowOpacity: isDark ? 0.34 : 0.11,
                 flexDirection: isRTL ? 'row-reverse' : 'row',
               },
             ],
@@ -397,13 +395,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       {expanded ? (
         <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: '#050608' }]} />
       ) : (
-        <>
-          <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
-          <View
-            pointerEvents="none"
-            style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 22 }]}
-          />
-        </>
+        <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
       )}
 
       {/* Persistent Native Video Surface (Full edge-to-edge when expanded, never unmounts between Full <-> Mini!) */}
