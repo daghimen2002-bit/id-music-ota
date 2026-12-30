@@ -19,6 +19,7 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './Artwork';
+import { MiniShazamBars } from './MiniShazamBars';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { LyricsShareModal } from './LyricsShareModal';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
@@ -729,6 +730,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                   {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
                 </Text>
               </View>
+              <MiniShazamBars active={isPlaying} color="#FFFFFF" />
               {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
                 <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
                   <Text style={styles.circleIcon}>↓</Text>
@@ -1296,6 +1298,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                     {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
                   </Text>
                 </View>
+                <MiniShazamBars active={isPlaying} color="#FFFFFF" />
                 {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
                   <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
                     <Text style={styles.circleIcon}>↓</Text>
