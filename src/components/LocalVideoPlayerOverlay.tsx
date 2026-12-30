@@ -311,7 +311,13 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
         {expanded && (
           <TouchableOpacity
             activeOpacity={1}
-            onPress={() => revealControls(true)}
+            onPress={() => {
+              if (controlsVisible) {
+                hideControls();
+              } else {
+                revealControls(true);
+              }
+            }}
             style={StyleSheet.absoluteFillObject}
           />
         )}
