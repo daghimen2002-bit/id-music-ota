@@ -84,6 +84,7 @@ interface Props {
   onSaveIdentifiedTrack?: (track: Track, info: { title: string; artist: string; coverUrl?: string | null }) => void;
   onSetSleep: (min: number) => void;
   sleepMinLeft: number;
+  onOpenVideo?: (track: Track) => void;
 }
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
@@ -132,6 +133,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   onSaveIdentifiedTrack,
   onSetSleep,
   sleepMinLeft,
+  onOpenVideo,
 }) => {
   const [panel, setPanel] = useState<'lyrics' | 'art' | 'queue'>('lyrics');
   const [editingLyrics, setEditingLyrics] = useState(false);
@@ -286,6 +288,11 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   const openVideoFullScreen = () => {
     if (!track) return;
+    if (onOpenVideo) {
+      hapticTap('medium');
+      onOpenVideo(track);
+      return;
+    }
     const url = track.localPath || track.streamURL;
     if (!url || !NativeVideoCover?.presentFullScreenVideo) return;
     hapticTap('medium');

@@ -506,6 +506,31 @@ function AppInner() {
   const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
   const [localVideoExpanded, setLocalVideoExpanded] = useState(false);
 
+  const openLocalVideoTrack = useCallback((t: Track) => {
+    const raw = String(t.localPath || t.streamURL || '');
+    if (!raw) return;
+    const isFile = raw.startsWith('/') || raw.startsWith('file://');
+    const path = isFile ? raw.replace(/^file:\/\//i, '') : raw;
+    const uri = isFile ? (raw.startsWith('file://') ? raw : `file://${path}`) : raw;
+    const fileName = String(t.localFileName || path.split('/').pop() || `${t.title || 'video'}.mp4`);
+    try { NativeAudio.pause(); } catch {}
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    setActiveYTTrack(null);
+    setYtExpanded(false);
+    setShowNowPlaying(false);
+    setActiveLocalVideo({
+      id: t.id || `vid-${Date.now()}`,
+      fileName,
+      title: cleanTrackTitle(t.title || fileName),
+      path,
+      uri,
+      duration: Number(t.duration || 0),
+      addedAt: Number(t.addedAt || Date.now()),
+    });
+    setLocalVideoExpanded(true);
+  }, []);
+
   // Downloads & Storage
   const [dlProgress, setDlProgress] = useState<Record<string, number>>({});
   const [activeDownloadsMeta, setActiveDownloadsMeta] = useState<Record<string, ActiveDownloadMeta>>({});
@@ -1159,10 +1184,9 @@ function AppInner() {
       !options?.forceOriginal &&
       fresh.source === 'local' &&
       (fresh.genre === 'Video' || /\.(mp4|mov|m4v)(\?|$)/i.test(fresh.localPath || fresh.localFileName || '')) &&
-      NativeVideoCover?.presentFullScreenVideo &&
       fresh.localPath
     ) {
-      NativeVideoCover.presentFullScreenVideo(fresh.localPath, {}, cleanTrackTitle(fresh.title)).catch(() => {});
+      openLocalVideoTrack(fresh);
       return;
     }
 
@@ -6980,6 +7004,7 @@ function AppInner() {
         accent={theme.accent}
         isRTL={isRTL}
         s={s}
+        onOpenVideo={openLocalVideoTrack}
         onClose={() => setShowNowPlaying(false)}
         onTogglePlay={togglePlay}
         onNext={playNext}
