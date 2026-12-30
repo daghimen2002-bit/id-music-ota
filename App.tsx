@@ -5687,11 +5687,10 @@ function AppInner() {
             }}>
             {/* 1. Profile / iD Music Account Hero Card */}
             <View>
-              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
-                {isRTL ? 'الحساب السحابي' : 'ID MUSIC ACCOUNT'}
+              <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'الحساب' : 'Account'}
               </Text>
-              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 16, gap: 14 }]}>
-                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+              <View style={[styles.setCard, { overflow: 'hidden', padding: 16, gap: 14 }]}>
                 {cloudSession ? (
                   <>
                     <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 13 }}>
@@ -5844,7 +5843,7 @@ function AppInner() {
 
             {/* 2. Appearance & Colors (iOS Segmented Toggle + Accent Row) */}
             <View>
-              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
+              <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
                 {isRTL ? 'المظهر والألوان' : 'APPEARANCE'}
               </Text>
               <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
@@ -5939,11 +5938,10 @@ function AppInner() {
 
             {/* 3. Language */}
             <View>
-              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
-                {s.language.toUpperCase()}
+              <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
+                {s.language}
               </Text>
-              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
-                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+              <View style={[styles.setCard, { overflow: 'hidden', padding: 0, gap: 0 }]}>
                 {(['ar', 'en'] as AppLang[]).map((l, idx) => {
                   const selected = state.language === l;
                   return (
@@ -5988,11 +5986,10 @@ function AppInner() {
 
             {/* 4. Storage & Downloads */}
             <View>
-              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
-                {s.storage.toUpperCase()}
+              <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
+                {s.storage}
               </Text>
-              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
-                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+              <View style={[styles.setCard, { overflow: 'hidden', padding: 0, gap: 0 }]}>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
                   <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>
                     <HardDriveIcon size={16} color={isDark ? '#60A5FA' : '#2563EB'} />
@@ -6096,7 +6093,7 @@ function AppInner() {
             {/* 5. Power Tools (v3) */}
             {(NativeWifiTransfer || NativeYouTubeAuth || NativeSystem) ? (
               <View>
-                <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
+                <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
                   {isRTL ? 'أدوات متقدمة' : 'POWER TOOLS'}
                 </Text>
                 <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
@@ -6575,11 +6572,10 @@ function AppInner() {
 
             {/* 6. Contact Us */}
             <View>
-              <Text style={[styles.setHead, { paddingHorizontal: 14, marginBottom: 7, letterSpacing: 0.8, fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }]}>
-                {isRTL ? 'تواصل معنا' : 'CONTACT US'}
+              <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
+                {isRTL ? 'تواصل معنا' : 'Stay in touch'}
               </Text>
-              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 14 }]}>
-                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
+              <View style={[styles.setCard, { overflow: 'hidden', padding: 14 }]}>
                 <TouchableOpacity
                   activeOpacity={0.75}
                   onPress={() => {
