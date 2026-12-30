@@ -30,6 +30,7 @@ import { Artwork } from './src/components/Artwork';
 import { LiquidGlassLayer } from './src/components/LiquidGlass';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
+import { LiquidTabBar } from './src/components/LiquidTabBar';
 import {
   ArchiveIcon,
   CheckIcon,
@@ -6894,53 +6895,19 @@ function AppInner() {
                   },
                 ]}
               />
-              <View style={[styles.tabBarRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                {(['home', 'browse', 'library', 'search', 'settings'] as const).map((id) => {
-                  const active = tab === id;
-                  const iconColor = active
-                    ? (isDark ? '#FFFFFF' : '#054E24')
-                    : (isDark ? 'rgba(255,255,255,0.92)' : '#0A0A0D');
-                  const activeBg = isDark ? 'rgba(255,255,255,0.18)' : 'rgba(6,95,44,0.14)';
-                  const label =
-                    id === 'home'
-                      ? s.tabHome
-                      : id === 'browse'
-                        ? (isRTL ? 'الفيديوهات' : 'Videos')
-                        : id === 'library'
-                          ? s.tabLibrary
-                          : id === 'search'
-                            ? s.tabSearch
-                            : s.settings;
-                  return (
-                    <TouchableOpacity
-                      key={id}
-                      onPress={() => handleTabPress(id)}
-                      activeOpacity={0.72}
-                      accessibilityLabel={label}
-                      style={[
-                        styles.tabItem,
-                        { flexDirection: 'column', gap: 2, paddingVertical: 4 },
-                        active && { backgroundColor: activeBg },
-                      ]}>
-                      {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-                      {id === 'browse' && <TabVideosIcon size={21} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-                      {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-                      {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
-                      {id === 'settings' && <TabSettingsIcon size={21} color={iconColor} active={active} bgColor={isDark ? '#1E2028' : '#EBF2EE'} />}
-                      <Text
-                        numberOfLines={1}
-                        style={{
-                          fontSize: 9.5,
-                          fontWeight: active ? '700' : '600',
-                          color: iconColor,
-                          letterSpacing: -0.1,
-                        }}>
-                        {label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
+              <LiquidTabBar
+                activeTab={tab}
+                isDark={isDark}
+                isRTL={isRTL}
+                labels={{
+                  home: s.tabHome,
+                  browse: isRTL ? 'الفيديوهات' : 'Videos',
+                  library: s.tabLibrary,
+                  search: s.tabSearch,
+                  settings: s.settings,
+                }}
+                onSelectTab={handleTabPress}
+              />
             </View>
           </View>
         </SafeAreaView>
