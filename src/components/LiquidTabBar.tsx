@@ -275,6 +275,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           return (
             <TouchableOpacity
               key={id}
+              onPressIn={() => triggerTapHaptic()}
               onPress={() => onSelectTab(id)}
               activeOpacity={0.78}
               accessibilityLabel={label}

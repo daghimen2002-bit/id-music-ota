@@ -190,6 +190,9 @@ export const TrackRow: React.FC<Props> = React.memo(({
   const rowContent = (
     <TouchableOpacity
       activeOpacity={0.72}
+      onPressIn={() => {
+        if (!swipeOpenRef.current) triggerTapHaptic();
+      }}
       onPress={() => {
         if (didSwipeRef.current) return;
         if (swipeOpenRef.current) {
@@ -200,7 +203,6 @@ export const TrackRow: React.FC<Props> = React.memo(({
           activeSwipeClose();
           return;
         }
-        triggerTapHaptic();
         onPress();
       }}
       style={[

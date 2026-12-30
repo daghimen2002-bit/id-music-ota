@@ -533,7 +533,6 @@ function AppInner() {
 
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
-      triggerTapHaptic();
       const sameTab = tab === targetTab;
       if (!sameTab && targetTab === 'search' && tab !== 'search') {
         prevTabRef.current = tab;
@@ -6759,6 +6758,7 @@ function AppInner() {
                 style={[styles.mini, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <TouchableOpacity
                   activeOpacity={0.9}
+                  onPressIn={() => triggerTapHaptic()}
                   onPress={() => setShowNowPlaying(true)}
                   style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 11, overflow: 'hidden' }}>
                   <Animated.View
@@ -6792,6 +6792,7 @@ function AppInner() {
                 />
                 <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
                   <TouchableOpacity
+                    onPressIn={() => triggerTapHaptic()}
                     onPress={togglePlay}
                     hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
                     style={{ padding: 8 }}>
@@ -6800,6 +6801,7 @@ function AppInner() {
                       : <PlayIcon size={20} color={isDark ? '#FFFFFF' : '#111827'} />}
                   </TouchableOpacity>
                   <TouchableOpacity
+                    onPressIn={() => triggerTapHaptic()}
                     onPress={playNext}
                     hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
                     style={{ padding: 8 }}>

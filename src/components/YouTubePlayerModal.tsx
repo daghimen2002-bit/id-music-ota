@@ -750,7 +750,8 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       ) : (
         <View style={[styles.miniControls, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity
-            onPress={() => { triggerTapHaptic(); onExpand(); }}
+            onPressIn={() => triggerTapHaptic()}
+            onPress={onExpand}
             activeOpacity={0.75}
             style={{ flex: 1, justifyContent: 'center', alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
             <Text numberOfLines={1} style={[styles.miniTitle, { color: colors.text }]}>{cleanTrackTitle(track.title)}</Text>
@@ -759,7 +760,11 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             </Text>
           </TouchableOpacity>
           <MiniShazamBars active={isYTPlaying} color={accent} />
-          <TouchableOpacity onPress={() => { triggerTapHaptic(); togglePlayPause(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <TouchableOpacity
+            onPressIn={() => triggerTapHaptic()}
+            onPress={togglePlayPause}
+            hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+            style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
             {isYTPlaying ? <PauseIcon size={17} color={colors.text} /> : <PlayIcon size={17} color={colors.text} />}
           </TouchableOpacity>
           <TouchableOpacity onPress={handleCloseStop} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
