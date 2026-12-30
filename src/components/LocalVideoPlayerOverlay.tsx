@@ -47,17 +47,60 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
   const [loop, setLoop] = useState(false);
   const [pip, setPip] = useState(false);
   const [resizeMode, setResizeMode] = useState<'contain' | 'cover'>('contain');
-  const [showBadge, setShowBadge] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
 
-  const badgeTimerRef = useRef<any>(null);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const controlsOpacity = useRef(new Animated.Value(1)).current;
   const dragY = useRef(new Animated.Value(0)).current;
   const onCollapseRef = useRef(onCollapse);
   const onExpandRef = useRef(onExpand);
   const expandedRef = useRef(expanded);
+  const pausedRef = useRef(paused);
 
   onCollapseRef.current = onCollapse;
   onExpandRef.current = onExpand;
   expandedRef.current = expanded;
+  pausedRef.current = paused;
+
+  const clearHideTimer = () => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  };
+
+  const hideControls = () => {
+    clearHideTimer();
+    setControlsVisible(false);
+    Animated.timing(controlsOpacity, {
+      toValue: 0,
+      duration: 220,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const scheduleHideControls = (delayMs = 2000) => {
+    clearHideTimer();
+    if (!expandedRef.current || pausedRef.current) return;
+    hideTimerRef.current = setTimeout(() => {
+      if (expandedRef.current && !pausedRef.current) {
+        hideControls();
+      }
+    }, delayMs);
+  };
+
+  const revealControls = (autoHide = true) => {
+    clearHideTimer();
+    setControlsVisible(true);
+    Animated.timing(controlsOpacity, {
+      toValue: 1,
+      duration: 160,
+      useNativeDriver: true,
+    }).start();
+    if (autoHide && expandedRef.current && !pausedRef.current) {
+      scheduleHideControls(2000);
+    }
+  };
 
   useEffect(() => {
     if (video?.id) {
@@ -65,24 +108,38 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       setMuted(false);
       setPip(false);
       dragY.setValue(0);
+      pausedRef.current = false;
+      revealControls(true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [video?.id, dragY]);
 
   useEffect(() => {
     dragY.setValue(0);
+    if (expanded) {
+      revealControls(!pausedRef.current);
+    } else {
+      clearHideTimer();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, dragY]);
 
   useEffect(() => {
+    if (!expanded) return;
+    if (paused) {
+      clearHideTimer();
+      revealControls(false);
+    } else {
+      scheduleHideControls(2000);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paused, expanded]);
+
+  useEffect(() => {
     return () => {
-      if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
+      clearHideTimer();
     };
   }, []);
-
-  const flashBadge = () => {
-    setShowBadge(true);
-    if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
-    badgeTimerRef.current = setTimeout(() => setShowBadge(false), 650);
-  };
 
   // Swipe down in expanded mode -> minimize into mini-player (never close!)
   const fullPanResponder = useRef(
@@ -102,6 +159,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       },
       onPanResponderRelease: (_evt, g) => {
         if (g.dy > 85 || g.vy > 0.65) {
+          clearHideTimer();
           Animated.timing(dragY, {
             toValue: Math.max(240, winH * 0.42),
             duration: 180,
@@ -117,6 +175,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             stiffness: 220,
             useNativeDriver: true,
           }).start();
+          if (!pausedRef.current) scheduleHideControls(2000);
         }
       },
       onPanResponderTerminate: () => {
@@ -161,8 +220,16 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
   });
 
   const togglePlayPause = () => {
-    setPaused((p) => !p);
-    flashBadge();
+    setPaused((p) => {
+      const next = !p;
+      pausedRef.current = next;
+      if (next) {
+        revealControls(false);
+      } else {
+        revealControls(true);
+      }
+      return next;
+    });
   };
 
   return (
@@ -203,9 +270,44 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
         </>
       )}
 
-      {/* Expanded Header Bar */}
+      {/* Persistent Native Video Surface (Full edge-to-edge when expanded, never unmounts between Full <-> Mini!) */}
+      <View style={expanded ? styles.videoStageFull : styles.videoThumbMini}>
+        {VideoView ? (
+          <VideoView
+            source={{ uri: videoUri }}
+            paused={paused}
+            muted={muted}
+            loop={loop}
+            rate={1}
+            resizeMode={expanded ? resizeMode : 'cover'}
+            pictureInPicture={pip}
+            style={StyleSheet.absoluteFillObject}
+          />
+        ) : (
+          <View style={[StyleSheet.absoluteFillObject, styles.fallbackBox]}>
+            <Text style={{ color: 'rgba(255,255,255,0.7)', fontSize: 13 }}>
+              {isRTL ? 'مشغّل الفيديو غير متاح' : 'Video player unavailable'}
+            </Text>
+          </View>
+        )}
+
+        {expanded && (
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={() => revealControls(true)}
+            style={StyleSheet.absoluteFillObject}
+          />
+        )}
+      </View>
+
+      {/* Expanded Header Bar (Auto-hides after 2s of no touch while playing) */}
       {expanded && (
-        <View style={[styles.topBar, { paddingTop: safeTopPad }]}>
+        <Animated.View
+          pointerEvents={controlsVisible ? 'auto' : 'none'}
+          style={[
+            styles.topBarOverlay,
+            { paddingTop: safeTopPad, opacity: controlsOpacity },
+          ]}>
           <View style={styles.grabber} />
           <View style={[styles.headerRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity
@@ -234,56 +336,23 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
               <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -1 }}>×</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </Animated.View>
       )}
 
-      {/* Persistent Native Video Surface (Never unmounts between Full <-> Mini!) */}
-      <View style={expanded ? styles.videoStageFull : styles.videoThumbMini}>
-        {VideoView ? (
-          <VideoView
-            source={{ uri: videoUri }}
-            paused={paused}
-            muted={muted}
-            loop={loop}
-            rate={1}
-            resizeMode={expanded ? resizeMode : 'cover'}
-            pictureInPicture={pip}
-            style={StyleSheet.absoluteFillObject}
-          />
-        ) : (
-          <View style={[StyleSheet.absoluteFillObject, styles.fallbackBox]}>
-            <Text style={{ color: 'rgba(255,255,255,0.7)', fontSize: 13 }}>
-              {isRTL ? 'مشغّل الفيديو غير متاح' : 'Video player unavailable'}
-            </Text>
-          </View>
-        )}
-
-        {expanded && (
-          <TouchableOpacity
-            activeOpacity={1}
-            onPress={togglePlayPause}
-            style={StyleSheet.absoluteFillObject}>
-            {(showBadge || paused) && (
-              <View style={styles.centerPlayWrap}>
-                <View style={styles.centerPlayCircle}>
-                  {paused ? (
-                    <PlayIcon size={28} color="#FFFFFF" />
-                  ) : (
-                    <PauseIcon size={28} color="#FFFFFF" />
-                  )}
-                </View>
-              </View>
-            )}
-          </TouchableOpacity>
-        )}
-      </View>
-
-      {/* Expanded Bottom Controls */}
+      {/* Expanded Bottom Controls (Auto-hides after 2s of no touch while playing) */}
       {expanded ? (
-        <View style={[styles.bottomControls, { paddingBottom: Platform.OS === 'ios' ? 40 : 24 }]}>
+        <Animated.View
+          pointerEvents={controlsVisible ? 'auto' : 'none'}
+          style={[
+            styles.bottomControlsOverlay,
+            { paddingBottom: Platform.OS === 'ios' ? 40 : 24, opacity: controlsOpacity },
+          ]}>
           <View style={[styles.controlBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity
-              onPress={() => setMuted((m) => !m)}
+              onPress={() => {
+                setMuted((m) => !m);
+                scheduleHideControls(2000);
+              }}
               activeOpacity={0.78}
               style={[styles.pillAction, muted && { backgroundColor: 'rgba(239,68,68,0.28)' }]}>
               <Text style={styles.pillActionTxt}>
@@ -303,7 +372,10 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             </TouchableOpacity>
 
             <TouchableOpacity
-              onPress={() => setResizeMode((r) => (r === 'contain' ? 'cover' : 'contain'))}
+              onPress={() => {
+                setResizeMode((r) => (r === 'contain' ? 'cover' : 'contain'));
+                scheduleHideControls(2000);
+              }}
               activeOpacity={0.78}
               style={styles.pillAction}>
               <Text style={styles.pillActionTxt}>
@@ -316,7 +388,10 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
 
           <View style={[styles.secondaryRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity
-              onPress={() => setLoop((l) => !l)}
+              onPress={() => {
+                setLoop((l) => !l);
+                scheduleHideControls(2000);
+              }}
               activeOpacity={0.78}
               style={[styles.chipBtn, loop && { borderColor: accent, backgroundColor: accent + '30' }]}>
               <Text style={[styles.chipTxt, loop && { color: '#FFFFFF' }]}>
@@ -324,7 +399,10 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={() => setPip((p) => !p)}
+              onPress={() => {
+                setPip((p) => !p);
+                scheduleHideControls(2000);
+              }}
               activeOpacity={0.78}
               style={styles.chipBtn}>
               <Text style={styles.chipTxt}>PiP</Text>
@@ -338,7 +416,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
               </Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </Animated.View>
       ) : (
         /* Minimized Dock Controls */
         <View style={[styles.miniControls, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -382,9 +460,14 @@ const styles = StyleSheet.create({
     backgroundColor: '#050608',
     justifyContent: 'space-between',
   },
-  topBar: {
+  topBarOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
     paddingHorizontal: 14,
-    paddingBottom: 10,
+    paddingBottom: 14,
+    backgroundColor: 'rgba(0,0,0,0.42)',
     alignItems: 'center',
     zIndex: 10,
   },
@@ -445,10 +528,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#111318',
   },
-  bottomControls: {
+  bottomControlsOverlay: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
     paddingHorizontal: 20,
     paddingTop: 18,
+    backgroundColor: 'rgba(0,0,0,0.42)',
     gap: 14,
+    zIndex: 10,
   },
   controlBar: {
     alignItems: 'center',
