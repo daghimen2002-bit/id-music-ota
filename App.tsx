@@ -45,7 +45,6 @@ import {
   RefreshIcon,
   SettingsIconBadge,
   SparklesSvgIcon,
-  SpotlightSvgIcon,
   TrashSvgIcon,
   WaveformSvgIcon,
   WifiSvgIcon,
@@ -53,14 +52,10 @@ import {
 } from './src/components/SettingsIcons';
 import {
   clearGeminiApiKey,
-  fetchGeminiModels,
-  getAutoSyncEnabled,
-  getSavedGeminiModel,
   loadGeminiApiKey,
   saveGeminiApiKey,
-  saveGeminiModel,
-  setAutoSyncEnabled,
 } from './src/services/geminiLyrics';
+import { clearTrackNotFound, startBackgroundLyricsIndexer } from './src/services/lyrics';
 import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
@@ -832,15 +827,16 @@ function AppInner() {
   });
   const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
   const [geminiKeyVisible, setGeminiKeyVisible] = useState(false);
-  const [geminiModel, setGeminiModel] = useState(() => getSavedGeminiModel());
-  const [autoSyncEnabled, setAutoSyncEnabledState] = useState(() => getAutoSyncEnabled());
-  const [geminiModelsList, setGeminiModelsList] = useState<string[]>([]);
-  const [geminiTesting, setGeminiTesting] = useState(false);
-  const [geminiStatusMsg, setGeminiStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [geminiKeySaved, setGeminiKeySaved] = useState(false);
+  const [geminiSavedFlash, setGeminiSavedFlash] = useState(false);
+  const geminiSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [lyricsIndexRev, setLyricsIndexRev] = useState(0);
   useEffect(() => {
     loadGeminiApiKey()
       .then((k) => {
-        if (k) setGeminiKeyDraft(k);
+        if (k) {
+          setGeminiKeySaved(true);
+        }
       })
       .catch(() => {});
   }, []);
@@ -2326,8 +2322,12 @@ function AppInner() {
               setOutputLatency(lat);
             }
           }
-          const activelyPlaying = ev.tcs === 'playing' || (playing && !buff && reason === '');
-          const nextDebug = activelyPlaying && !isHardStop ? '' : reason;
+          const isGenuineAudioErr =
+            Boolean(reason) &&
+            !isHardStop &&
+            !/^(?:tcsPaused|paused|stopped|userPaused|idle|ended|buffering|ready|playing)/i.test(reason) &&
+            /(?:err|fail|missing|unavailable|cannot|corrupt|not\s*found)/i.test(reason);
+          const nextDebug = isGenuineAudioErr ? reason : '';
           setAudioDebug((prev) => (prev === nextDebug ? prev : nextDebug));
 
           if (typeof ev.currentTime === 'number') {
@@ -2821,6 +2821,18 @@ function AppInner() {
     }, 2500);
     return () => clearTimeout(timer);
   }, [state.offlineTracks.length]);
+
+  // v3: Background free-provider lyrics indexer for downloaded tracks (never calls Gemini)
+  useEffect(() => {
+    if (!hydrated || isOffline || state.offlineTracks.length === 0) return;
+    return startBackgroundLyricsIndexer(state.offlineTracks, {
+      customLyrics: state.customLyrics,
+      isOffline: () => isOffline,
+      onTrackLyricsFound: () => {
+        setLyricsIndexRev((n) => n + 1);
+      },
+    });
+  }, [hydrated, isOffline, state.offlineTracks.length]);
 
   // Lightweight local listening time tracker (completely separate from Cloud Sync)
   useEffect(() => {
@@ -6438,46 +6450,6 @@ function AppInner() {
                     </>
                   ) : null}
 
-                  {NativeSystem?.indexTracksInSpotlight ? (
-                    <>
-                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                      <TouchableOpacity
-                        activeOpacity={0.72}
-                        onPress={async () => {
-                          try {
-                            const items = state.offlineTracks.slice(0, 200).map((t) => ({
-                              id: t.id,
-                              title: cleanTrackTitle(t.title),
-                              artist: t.artist || '',
-                              album: t.album || 'ID Music',
-                              artworkUrl: t.artworkURL || '',
-                            }));
-                            await NativeSystem.indexTracksInSpotlight(items);
-                            showToast(
-                              isRTL
-                                ? `تمت فهرسة ${items.length} مقطع في Spotlight`
-                                : `Indexed ${items.length} tracks in Spotlight`,
-                            );
-                          } catch {}
-                        }}
-                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                        <SettingsIconBadge size={24}>
-                          <SpotlightSvgIcon size={20} color={colors.textSecondary} />
-                        </SettingsIconBadge>
-                        <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                          {isRTL ? 'فهرسة البحث في iOS Spotlight' : 'Re-index iOS Spotlight'}
-                        </Text>
-                        {isOffline ? (
-                          <Text style={{ color: colors.textMuted, fontSize: 12.5, fontWeight: '500' }}>
-                            {isRTL ? 'بدون نت' : 'Offline'}
-                          </Text>
-                        ) : (
-                          <CheckIcon size={17} color={colors.textMuted} />
-                        )}
-                      </TouchableOpacity>
-                    </>
-                  ) : null}
-
                   {NativeDevice?.authenticateBiometrics ? (
                     <>
                       <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
@@ -6610,7 +6582,7 @@ function AppInner() {
                           {isRTL ? 'كلمات الأغاني بالذكاء الاصطناعي (Gemini)' : 'AI Lyrics (Gemini)'}
                         </Text>
                         <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
-                          {isRTL ? 'مفتاح Gemini API للبحث عن الكلمات عبر بحث Google' : 'Gemini API key for Google Search lyrics lookup'}
+                          {isRTL ? 'مفتاح API لمزامنة الكلمات تلقائياً' : 'API key for automatic lyrics sync'}
                         </Text>
                       </View>
                     </View>
@@ -6618,14 +6590,15 @@ function AppInner() {
                     <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
                       <TextInput
                         value={geminiKeyDraft}
-                        onChangeText={(t) => {
-                          setGeminiKeyDraft(t);
-                          setGeminiStatusMsg(null);
-                        }}
+                        onChangeText={setGeminiKeyDraft}
                         secureTextEntry={!geminiKeyVisible}
                         autoCapitalize="none"
                         autoCorrect={false}
-                        placeholder={isRTL ? 'الصق مفتاح Gemini API هنا...' : 'Paste Gemini API key...'}
+                        placeholder={
+                          geminiKeySaved
+                            ? (isRTL ? 'المفتاح محفوظ' : 'API key saved')
+                            : (isRTL ? 'الصق مفتاح Gemini API هنا...' : 'Paste Gemini API key...')
+                        }
                         placeholderTextColor={colors.placeholder}
                         style={{
                           flex: 1,
@@ -6661,219 +6634,58 @@ function AppInner() {
                       </TouchableOpacity>
                     </View>
 
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, flexWrap: 'wrap' }}>
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
                       <TouchableOpacity
                         activeOpacity={0.8}
                         onPress={async () => {
+                          Keyboard.dismiss();
                           const clean = geminiKeyDraft.trim();
+                          if (!clean) return;
                           await saveGeminiApiKey(clean);
-                          setGeminiKeyDraft(clean);
-                          setGeminiStatusMsg({
-                            ok: Boolean(clean),
-                            text: clean
-                              ? (isRTL ? 'تم حفظ المفتاح بأمان في Keychain ✓' : 'Key saved securely in Keychain ✓')
-                              : (isRTL ? 'تم مسح المفتاح' : 'Key cleared'),
-                          });
+                          setGeminiKeyDraft('');
+                          setGeminiKeySaved(true);
+                          setGeminiSavedFlash(true);
+                          if (geminiSaveTimerRef.current) clearTimeout(geminiSaveTimerRef.current);
+                          geminiSaveTimerRef.current = setTimeout(() => {
+                            setGeminiSavedFlash(false);
+                          }, 1500);
                         }}
                         style={{
-                          paddingHorizontal: 14,
+                          paddingHorizontal: 16,
                           paddingVertical: 8,
                           borderRadius: 11,
                           borderCurve: 'continuous',
                           backgroundColor: theme.accent,
                         }}>
-                        <Text style={{ color: colors.accentContrast, fontSize: 13, fontWeight: '600' }}>
-                          {isRTL ? 'حفظ' : 'Save'}
+                        <Text style={{ color: colors.accentContrast, fontSize: 13.5, fontWeight: '600' }}>
+                          {geminiSavedFlash ? (isRTL ? 'تم الحفظ ✓' : 'Saved ✓') : (isRTL ? 'حفظ' : 'Save')}
                         </Text>
                       </TouchableOpacity>
 
-                      <TouchableOpacity
-                        disabled={geminiTesting || !geminiKeyDraft.trim()}
-                        activeOpacity={0.8}
-                        onPress={async () => {
-                          const clean = geminiKeyDraft.trim();
-                          if (!clean) return;
-                          setGeminiTesting(true);
-                          setGeminiStatusMsg(null);
-                          try {
-                            await saveGeminiApiKey(clean);
-                            const res = await fetchGeminiModels(clean);
-                            if (res.ok) {
-                              setGeminiModelsList(res.models);
-                              const chosen =
-                                geminiModel && res.models.includes(geminiModel)
-                                  ? geminiModel
-                                  : res.recommendedModel;
-                              if (chosen) {
-                                setGeminiModel(chosen);
-                                saveGeminiModel(chosen);
-                              }
-                              setGeminiStatusMsg({
-                                ok: true,
-                                text: isRTL
-                                  ? `المفتاح صالح ✓ (${chosen || res.models[0]})`
-                                  : `Valid key ✓ (${chosen || res.models[0]})`,
-                              });
-                            } else {
-                              setGeminiStatusMsg({
-                                ok: false,
-                                text: res.error || (isRTL ? 'مفتاح غير صالح أو تعذّر الاتصال' : 'Invalid key or request failed'),
-                              });
-                            }
-                          } finally {
-                            setGeminiTesting(false);
-                          }
-                        }}
-                        style={{
-                          paddingHorizontal: 14,
-                          paddingVertical: 8,
-                          borderRadius: 11,
-                          borderCurve: 'continuous',
-                          backgroundColor: colors.chipBg,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: colors.border,
-                          opacity: geminiTesting || !geminiKeyDraft.trim() ? 0.55 : 1,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 6,
-                        }}>
-                        {geminiTesting ? <ActivityIndicator size="small" color={colors.textSecondary} /> : null}
-                        <Text style={{ color: colors.text, fontSize: 13, fontWeight: '500' }}>
-                          {isRTL ? 'فحص المفتاح وجلب النماذج' : 'Fetch Models / Test Key'}
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        activeOpacity={0.8}
-                        onPress={async () => {
-                          await clearGeminiApiKey();
-                          setGeminiKeyDraft('');
-                          setGeminiModelsList([]);
-                          setGeminiStatusMsg({
-                            ok: true,
-                            text: isRTL ? 'تم مسح المفتاح من الجهاز' : 'API key cleared from device',
-                          });
-                        }}
-                        style={{
-                          paddingHorizontal: 12,
-                          paddingVertical: 8,
-                          borderRadius: 11,
-                          borderCurve: 'continuous',
-                          backgroundColor: colors.chipBg,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: colors.border,
-                        }}>
-                        <Text style={{ color: isDark ? '#FF453A' : '#FF3B30', fontSize: 13, fontWeight: '500' }}>
-                          {isRTL ? 'مسح' : 'Clear'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    {geminiStatusMsg ? (
-                      <Text
-                        style={{
-                          color: geminiStatusMsg.ok
-                            ? (isDark ? '#4ADE80' : '#16A34A')
-                            : (isDark ? '#FF453A' : '#FF3B30'),
-                          fontSize: 12.5,
-                          fontWeight: '500',
-                          textAlign: isRTL ? 'right' : 'left',
-                        }}>
-                        {geminiStatusMsg.text}
-                      </Text>
-                    ) : null}
-
-                    {geminiModelsList.length > 0 && (
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
-                        {geminiModelsList.slice(0, 12).map((m) => {
-                          const active = geminiModel === m;
-                          return (
-                            <TouchableOpacity
-                              key={m}
-                              activeOpacity={0.78}
-                              onPress={() => {
-                                setGeminiModel(m);
-                                saveGeminiModel(m);
-                              }}
-                              style={{
-                                paddingHorizontal: 10,
-                                paddingVertical: 6,
-                                borderRadius: 10,
-                                borderCurve: 'continuous',
-                                backgroundColor: active ? theme.accent : colors.chipBg,
-                                borderWidth: StyleSheet.hairlineWidth,
-                                borderColor: active ? theme.accent : colors.border,
-                              }}>
-                              <Text
-                                style={{
-                                  color: active ? colors.accentContrast : colors.textSecondary,
-                                  fontSize: 12,
-                                  fontWeight: active ? '600' : '400',
-                                }}>
-                                {m}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </ScrollView>
-                    )}
-
-                    <TextInput
-                      value={geminiModel}
-                      onChangeText={(m) => {
-                        setGeminiModel(m);
-                        saveGeminiModel(m);
-                      }}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      placeholder={isRTL ? 'النموذج (يُختار تلقائياً بعد الفحص)' : 'Model ID (auto-selected on Fetch Models)'}
-                      placeholderTextColor={colors.placeholder}
-                      style={{
-                        height: 36,
-                        borderRadius: 10,
-                        borderCurve: 'continuous',
-                        paddingHorizontal: 10,
-                        fontSize: 13,
-                        color: colors.text,
-                        backgroundColor: colors.inputBg,
-                        borderWidth: StyleSheet.hairlineWidth,
-                        borderColor: colors.border,
-                        textAlign: 'left',
-                        writingDirection: 'ltr',
-                      }}
-                    />
-
-                    <Text style={{ color: colors.textMuted, fontSize: 11.5, lineHeight: 16, textAlign: isRTL ? 'right' : 'left' }}>
-                      {isRTL
-                        ? 'يبقى المفتاح محفوظاً محلياً على جهازك فقط ويُرسل مباشرة إلى Gemini API من Google.'
-                        : 'Your key stays on your device only and is sent directly to Google’s Gemini API.'}
-                    </Text>
-
-                    <View
-                      style={{
-                        flexDirection: isRTL ? 'row-reverse' : 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        paddingTop: 4,
-                        borderTopWidth: StyleSheet.hairlineWidth,
-                        borderTopColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
-                      }}>
-                      <Text style={{ flex: 1, color: colors.text, fontSize: 14, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                        {isRTL ? 'مزامنة تلقائية فور لصق الكلمات' : 'Auto-sync plain lyrics after pasting'}
-                      </Text>
-                      <Switch
-                        value={autoSyncEnabled}
-                        trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
-                        ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
-                        onValueChange={(on) => {
-                          setAutoSyncEnabledState(on);
-                          setAutoSyncEnabled(on);
-                        }}
-                      />
+                      {geminiKeySaved ? (
+                        <TouchableOpacity
+                          activeOpacity={0.8}
+                          onPress={async () => {
+                            Keyboard.dismiss();
+                            await clearGeminiApiKey();
+                            setGeminiKeyDraft('');
+                            setGeminiKeySaved(false);
+                            setGeminiSavedFlash(false);
+                          }}
+                          style={{
+                            paddingHorizontal: 14,
+                            paddingVertical: 8,
+                            borderRadius: 11,
+                            borderCurve: 'continuous',
+                            backgroundColor: colors.chipBg,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: colors.border,
+                          }}>
+                          <Text style={{ color: isDark ? '#FF453A' : '#FF3B30', fontSize: 13.5, fontWeight: '500' }}>
+                            {isRTL ? 'مسح' : 'Clear'}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
                     </View>
                   </View>
                 </View>
@@ -7358,9 +7170,11 @@ function AppInner() {
         onClearQueue={() => currentTrack && setQueue([currentTrack])}
         onMoveQueueItem={handleMoveQueueItem}
         onRemoveQueueItem={handleRemoveQueueItem}
+        lyricsIndexRev={lyricsIndexRev}
         onSaveLyrics={(txt, targetTrackId) => {
           const tid = targetTrackId || currentTrack?.id;
           if (!tid) return;
+          clearTrackNotFound(tid);
           markTrackManuallyEdited(tid).catch(() => {});
           persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [tid]: txt } }));
         }}

@@ -1297,63 +1297,205 @@ export async function autoFetchLyricsCascade(
   }
 
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
-  const cooldownKey = `idmusic_lrc_miss_${sig}`;
 
-  if (!opts?.forceRetry && sig !== '|') {
-    try {
-      const lastMissRaw = FastKV.getString(cooldownKey);
-      const lastMissTs = lastMissRaw ? Number(lastMissRaw) : 0;
-      if (lastMissTs > 0 && Date.now() - lastMissTs < CASCADE_MISS_COOLDOWN_MS) {
-        return { synced: [], plain: '', source: 'none', status: 'no_match' };
-      }
-    } catch {}
-  }
-
-  let sawTransientError = false;
-  const runOnce = () =>
-    fetchSyncedLyrics(track, undefined, {
-      isRTL: opts?.isRTL,
-      onProgress: opts?.onProgress,
-      isCancelled: opts?.isCancelled,
-      onTransientError: () => {
-        sawTransientError = true;
-      },
-    });
-
-  let res = await runOnce();
-  if (opts?.isCancelled?.()) {
+  if (!opts?.forceRetry && isTrackMarkedNotFound(track)) {
     return { synced: [], plain: '', source: 'none', status: 'no_match' };
   }
 
-  if (res.source === 'none' && sawTransientError) {
-    opts?.onProgress?.(
-      opts?.isRTL ? 'إعادة محاولة البحث عن الكلمات...' : 'Retrying lyrics search...',
-    );
-    await new Promise((r) => setTimeout(r, 1800));
+  const flightKey = `${track.id}|${sig}`;
+  const existing = !opts?.forceRetry ? inFlightCascadeMap.get(flightKey) : undefined;
+  if (existing) {
+    return existing;
+  }
+
+  const run = (async (): Promise<LyricsCascadeResult> => {
+    let sawTransientError = false;
+    const runOnce = () =>
+      fetchSyncedLyrics(track, undefined, {
+        isRTL: opts?.isRTL,
+        onProgress: opts?.onProgress,
+        isCancelled: opts?.isCancelled,
+        onTransientError: () => {
+          sawTransientError = true;
+        },
+      });
+
+    let res = await runOnce();
     if (opts?.isCancelled?.()) {
       return { synced: [], plain: '', source: 'none', status: 'no_match' };
     }
-    sawTransientError = false;
-    res = await runOnce();
-  }
 
-  if (res.synced.length > 0) {
-    try { FastKV.delete(cooldownKey); } catch {}
-    return { ...res, status: 'synced' };
-  }
-  if (res.plain && res.plain.trim().length > 0) {
-    try { FastKV.delete(cooldownKey); } catch {}
-    return { ...res, status: 'plain' };
-  }
+    if (res.source === 'none' && sawTransientError) {
+      opts?.onProgress?.(
+        opts?.isRTL ? 'إعادة محاولة البحث عن الكلمات...' : 'Retrying lyrics search...',
+      );
+      await new Promise((r) => setTimeout(r, 1800));
+      if (opts?.isCancelled?.()) {
+        return { synced: [], plain: '', source: 'none', status: 'no_match' };
+      }
+      sawTransientError = false;
+      res = await runOnce();
+    }
 
-  if (sawTransientError) {
-    return { ...res, status: 'retryable_error' };
-  }
+    if (res.synced.length > 0) {
+      clearTrackNotFound(track.id);
+      return { ...res, status: 'synced' };
+    }
+    if (res.plain && res.plain.trim().length > 0) {
+      clearTrackNotFound(track.id);
+      return { ...res, status: 'plain' };
+    }
 
+    if (sawTransientError) {
+      return { ...res, status: 'retryable_error' };
+    }
+
+    markTrackNotFound(track);
+    return { ...res, status: 'no_match' };
+  })();
+
+  inFlightCascadeMap.set(flightKey, run);
   try {
-    if (sig !== '|') FastKV.set(cooldownKey, String(Date.now()));
+    return await run;
+  } finally {
+    if (inFlightCascadeMap.get(flightKey) === run) {
+      inFlightCascadeMap.delete(flightKey);
+    }
+  }
+}
+
+const NOT_FOUND_MAP_KEY = 'idmusic_lrc_not_found_v1';
+let memNotFoundMap: Record<string, string> | null = null;
+const inFlightCascadeMap = new Map<string, Promise<LyricsCascadeResult>>();
+
+function loadNotFoundMap(): Record<string, string> {
+  if (memNotFoundMap) return memNotFoundMap;
+  try {
+    const raw = FastKV.getString(NOT_FOUND_MAP_KEY);
+    memNotFoundMap = raw ? JSON.parse(raw) : {};
+  } catch {
+    memNotFoundMap = {};
+  }
+  return memNotFoundMap || {};
+}
+
+function saveNotFoundMap(map: Record<string, string>): void {
+  memNotFoundMap = map;
+  try {
+    const entries = Object.entries(map);
+    const trimmed = entries.length > 800 ? Object.fromEntries(entries.slice(-800)) : map;
+    memNotFoundMap = trimmed;
+    FastKV.set(NOT_FOUND_MAP_KEY, JSON.stringify(trimmed));
   } catch {}
-  return { ...res, status: 'no_match' };
+}
+
+export function isTrackMarkedNotFound(track: Pick<Track, 'id' | 'title' | 'artist'>): boolean {
+  if (!track?.id) return false;
+  const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
+  if (sig === '|') return false;
+  const map = loadNotFoundMap();
+  return map[track.id] === sig;
+}
+
+export function markTrackNotFound(track: Pick<Track, 'id' | 'title' | 'artist'>): void {
+  if (!track?.id) return;
+  const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
+  if (sig === '|') return;
+  const map = loadNotFoundMap();
+  if (map[track.id] === sig) return;
+  saveNotFoundMap({ ...map, [track.id]: sig });
+}
+
+export function clearTrackNotFound(trackId: string): void {
+  if (!trackId) return;
+  const map = loadNotFoundMap();
+  if (!(trackId in map)) return;
+  const next = { ...map };
+  delete next[trackId];
+  saveNotFoundMap(next);
+}
+
+export interface BackgroundIndexerOptions {
+  customLyrics?: Record<string, string>;
+  isOffline?: () => boolean;
+  onTrackLyricsFound?: (trackId: string, result: LyricsCascadeResult) => void;
+}
+
+let bgIndexerRunId = 0;
+
+/**
+ * Sequentially pre-indexes lyrics for all downloaded (offline) tracks using FREE providers only.
+ * Never calls Gemini. Pauses cleanly when offline and skips tracks that already have saved lyrics
+ * or are marked `not_found` for their current `(title, artist)` signature.
+ */
+export function startBackgroundLyricsIndexer(
+  tracks: Track[],
+  opts: BackgroundIndexerOptions = {},
+): () => void {
+  const runId = ++bgIndexerRunId;
+  let cancelled = false;
+  const timer = setTimeout(async () => {
+    if (cancelled || bgIndexerRunId !== runId) return;
+    const cache = await loadCache();
+    for (const t of tracks) {
+      if (cancelled || bgIndexerRunId !== runId) break;
+      if (opts.isOffline?.()) break;
+      if (!t.localPath && !t.localFileName) continue;
+
+      const existingCustom = opts.customLyrics?.[t.id];
+      if (existingCustom && !isJunkSavedLyrics(existingCustom)) continue;
+
+      const sig = `${normText(t.title || '')}|${normText(t.artist || '')}`;
+      const cacheKeys = getLyricsCacheKeys(t);
+      const alreadyCached = cacheKeys.some((ck) => {
+        const hit = cache[ck];
+        return Boolean(
+          hit &&
+            (ck !== t.id || hit.sig === sig) &&
+            ((hit.rawSynced && hit.rawSynced.trim().length > 20) ||
+              (hit.plain && hit.plain.trim().length > 15)),
+        );
+      });
+      if (alreadyCached) continue;
+      if (isTrackMarkedNotFound(t)) continue;
+
+      try {
+        const res = await autoFetchLyricsCascade(t, {
+          isCancelled: () => cancelled || bgIndexerRunId !== runId || Boolean(opts.isOffline?.()),
+        });
+        if (!cancelled && bgIndexerRunId === runId && (res.synced.length > 0 || res.plain.trim().length > 0)) {
+          opts.onTrackLyricsFound?.(t.id, res);
+        }
+      } catch {}
+
+      if (cancelled || bgIndexerRunId !== runId) break;
+      await new Promise((r) => setTimeout(r, 650));
+    }
+  }, 2600);
+
+  return () => {
+    cancelled = true;
+    clearTimeout(timer);
+  };
+}
+
+export async function enqueueSingleDownloadedLyricsIndex(
+  track: Track,
+  opts: BackgroundIndexerOptions = {},
+): Promise<void> {
+  if (!track || (!track.localPath && !track.localFileName)) return;
+  if (opts.isOffline?.()) return;
+  const existingCustom = opts.customLyrics?.[track.id];
+  if (existingCustom && !isJunkSavedLyrics(existingCustom)) return;
+  if (isTrackMarkedNotFound(track)) return;
+  try {
+    const res = await autoFetchLyricsCascade(track, {
+      isCancelled: () => Boolean(opts.isOffline?.()),
+    });
+    if (res.synced.length > 0 || res.plain.trim().length > 0) {
+      opts.onTrackLyricsFound?.(track.id, res);
+    }
+  } catch {}
 }
 
 function isPlaceholderFallbackArtistEarly(rawArtist: string): boolean {

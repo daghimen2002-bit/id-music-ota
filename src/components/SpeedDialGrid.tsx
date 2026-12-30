@@ -1,7 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef } from 'react';
 import {
-  Alert,
-  FlatList,
+  Animated,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -29,6 +28,8 @@ interface Props {
 
 const ITEMS_PER_PAGE = 9;
 const MAX_PAGES = 3;
+const DOT_STEP = 14;
+const PILL_W = 16;
 
 export const SpeedDialGrid: React.FC<Props> = React.memo(({
   tracks,
@@ -43,7 +44,7 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
 }) => {
   const { width: winW, height: winH } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
-  const [activePage, setActivePage] = useState(0);
+  const scrollX = useRef(new Animated.Value(0)).current;
 
   const isTablet = winW >= 768;
   const isLandscape = winW > winH;
@@ -59,6 +60,39 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
     }
     return chunks;
   }, [tracks, itemsPerPage]);
+
+  const safeWinW = Math.max(1, winW);
+  const { pillTranslateX, pillScaleX } = useMemo(() => {
+    if (pages.length <= 1) {
+      return { pillTranslateX: 0, pillScaleX: 1 };
+    }
+    const txInput: number[] = [];
+    const txOutput: number[] = [];
+    const sxInput: number[] = [];
+    const sxOutput: number[] = [];
+    for (let i = 0; i < pages.length; i++) {
+      txInput.push(i * safeWinW);
+      txOutput.push(i * DOT_STEP);
+      sxInput.push(i * safeWinW);
+      sxOutput.push(1);
+      if (i < pages.length - 1) {
+        sxInput.push((i + 0.5) * safeWinW);
+        sxOutput.push(1.32);
+      }
+    }
+    return {
+      pillTranslateX: scrollX.interpolate({
+        inputRange: txInput,
+        outputRange: txOutput,
+        extrapolate: 'clamp',
+      }),
+      pillScaleX: scrollX.interpolate({
+        inputRange: sxInput,
+        outputRange: sxOutput,
+        extrapolate: 'clamp',
+      }),
+    };
+  }, [pages.length, safeWinW, scrollX]);
 
   if (pages.length === 0) return null;
 
@@ -78,16 +112,17 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
       </View>
 
       {/* Horizontal Paging 3x3 Square Grid */}
-      <FlatList
+      <Animated.FlatList
         data={pages}
         keyExtractor={(_, idx) => `sd-page-${idx}`}
         horizontal
         pagingEnabled
         showsHorizontalScrollIndicator={false}
-        onMomentumScrollEnd={(e) => {
-          const idx = Math.round(e.nativeEvent.contentOffset.x / Math.max(1, winW));
-          setActivePage(Math.max(0, Math.min(pages.length - 1, idx)));
-        }}
+        scrollEventThrottle={16}
+        onScroll={Animated.event(
+          [{ nativeEvent: { contentOffset: { x: scrollX } } }],
+          { useNativeDriver: true },
+        )}
         renderItem={({ item: pageTracks }) => (
           <View style={[styles.page, { width: winW, paddingHorizontal: hPad }]}>
             <View style={[styles.grid, { gap }]}>
@@ -164,20 +199,39 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
         )}
       />
 
-      {/* Pagination Dots */}
+      {/* Live Scroll-Synced Pagination Dots */}
       {pages.length > 1 && (
-        <View style={styles.dotsRow}>
-          {pages.map((_, idx) => (
-            <View
-              key={`dot-${idx}`}
+        <View style={styles.dotsWrap}>
+          <View style={[styles.dotsRow, { width: pages.length * DOT_STEP }]}>
+            {pages.map((_, idx) => (
+              <View key={`dot-${idx}`} style={styles.dotSlot}>
+                <View
+                  style={[
+                    styles.dot,
+                    {
+                      backgroundColor: isDark ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.20)',
+                      width: 6,
+                    },
+                  ]}
+                />
+              </View>
+            ))}
+            <Animated.View
+              pointerEvents="none"
               style={[
-                styles.dot,
-                idx === activePage
-                  ? { backgroundColor: accent, width: 16 }
-                  : { backgroundColor: isDark ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.20)', width: 6 },
+                styles.activePill,
+                {
+                  backgroundColor: accent,
+                  width: PILL_W,
+                  left: (DOT_STEP - PILL_W) / 2,
+                  transform: [
+                    { translateX: pillTranslateX as any },
+                    { scaleX: pillScaleX as any },
+                  ],
+                },
               ]}
             />
-          ))}
+          </View>
         </View>
       )}
     </View>
@@ -269,14 +323,30 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 5,
   },
-  dotsRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
+  dotsWrap: {
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
     marginTop: 12,
   },
+  dotsRow: {
+    flexDirection: 'row',
+    direction: 'ltr',
+    alignItems: 'center',
+    position: 'relative',
+    height: 8,
+  },
+  dotSlot: {
+    width: DOT_STEP,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   dot: {
+    height: 6,
+    borderRadius: 3,
+  },
+  activePill: {
+    position: 'absolute',
+    top: 1,
     height: 6,
     borderRadius: 3,
   },

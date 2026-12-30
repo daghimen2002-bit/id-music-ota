@@ -30,7 +30,7 @@ import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Ico
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
 import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
-import { autoFetchLyricsCascade, cleanLyricsText, fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { autoFetchLyricsCascade, cleanLyricsText, findActiveLyricIndex, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getContrastTextColor } from '../theme/ThemeContext';
 import LinearGradient from 'react-native-linear-gradient';
@@ -91,6 +91,7 @@ interface Props {
   sleepMinLeft: number;
   onOpenVideo?: (track: Track) => void;
   onOpenGeminiSettings?: () => void;
+  lyricsIndexRev?: number;
 }
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
@@ -141,8 +142,9 @@ export const NowPlayingModal: React.FC<Props> = ({
   sleepMinLeft,
   onOpenVideo,
   onOpenGeminiSettings,
+  lyricsIndexRev = 0,
 }) => {
-  const [panel, setPanel] = useState<'lyrics' | 'art' | 'queue'>('lyrics');
+  const [panel, setPanel] = useState<'lyrics' | 'art' | 'queue'>('art');
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [showShareLyrics, setShowShareLyrics] = useState(false);
   const [showGeminiLyrics, setShowGeminiLyrics] = useState(false);
@@ -739,10 +741,16 @@ export const NowPlayingModal: React.FC<Props> = ({
   const userScrolling = useRef<boolean>(false);
   const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Open straight onto Lyrics whenever a new song starts!
+  // Default to Cover (artwork) whenever a new song starts or modal opens
+  useEffect(() => {
+    if (visible) {
+      setPanel('art');
+    }
+  }, [visible]);
+
   useEffect(() => {
     if (!track) return;
-    setPanel('lyrics');
+    setPanel('art');
     setEditingLyrics(false);
     setShowLrcSearch(false);
     setListenStatusMsg('');
@@ -759,13 +767,21 @@ export const NowPlayingModal: React.FC<Props> = ({
     if (!track) return;
     let alive = true;
     const targetTrack = track;
-    setLoadingLyrics(true);
     setCascadeStatusText(null);
     setSyncedLines([]);
     setPlainLyrics('');
     setLyricsSource('none');
     lineLayouts.current = {};
     lastScrolledIdx.current = -1;
+
+    if (!lyrics && cascadeRetryNonce === 0 && isTrackMarkedNotFound(targetTrack)) {
+      setLoadingLyrics(false);
+      return () => {
+        alive = false;
+      };
+    }
+
+    setLoadingLyrics(true);
 
     autoFetchLyricsCascade(targetTrack, {
       customText: lyrics,
@@ -799,7 +815,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     return () => {
       alive = false;
     };
-  }, [track?.id, track?.title, track?.artist, lyrics, cascadeRetryNonce]);
+  }, [track?.id, track?.title, track?.artist, lyrics, cascadeRetryNonce, lyricsIndexRev]);
 
   const [doubleTapSide, setDoubleTapSide] = useState<'left' | 'right' | null>(null);
   const lastTapRef = useRef<{ side: 'left' | 'right'; at: number }>({ side: 'left', at: 0 });
@@ -1608,69 +1624,8 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={styles.centerEmpty}>
                   <Text style={{ fontSize: 38, color: 'rgba(255,255,255,0.28)' }}>❞</Text>
                   <Text style={styles.emptyTxt}>
-                    {listeningAudio
-                      ? isRTL ? 'جاري التعرّف عبر Shazam...' : 'Recognizing with Shazam...'
-                      : isRTL ? 'لم يتم العثور على كلمات تلقائياً — جرب بحث Google' : "Couldn't find matching lyrics automatically"}
+                    {isRTL ? 'لم يتم العثور على كلمات تلقائياً' : "Couldn't find matching lyrics automatically"}
                   </Text>
-                  {listenStatusMsg ? (
-                    <Text style={{ color: identifiedTrack ? '#FFFFFFDD' : '#FFBF69', fontSize: 12.5, textAlign: 'center', paddingHorizontal: 14 }}>
-                      {listenStatusMsg}
-                    </Text>
-                  ) : null}
-                  {identifiedTrack ? (
-                    <TouchableOpacity
-                      onPress={() => openLyricsEditor(lyrics || '', identifiedTrack)}
-                      style={[
-                        styles.pillBtn,
-                        {
-                          marginTop: 6,
-                          paddingHorizontal: 18,
-                          paddingVertical: 10,
-                          backgroundColor: accent,
-                          borderColor: accent,
-                        },
-                      ]}>
-                      <Text style={[styles.pillTxt, { fontSize: 13, color: getContrastTextColor(accent) }]}>
-                        {isRTL ? 'ابحث في LRCLIB عن هذه الأغنية' : 'Search LRCLIB for this song'}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : null}
-                  <TouchableOpacity
-                    onPress={handleListenForLyrics}
-                    disabled={listeningAudio}
-                    style={[
-                      styles.pillBtn,
-                      {
-                        marginTop: 8,
-                        paddingHorizontal: 20,
-                        paddingVertical: 11,
-                        backgroundColor: identifiedTrack ? 'rgba(255,255,255,0.12)' : accent,
-                        borderColor: accent,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 8,
-                      },
-                    ]}>
-                    {listeningAudio ? (
-                      <ActivityIndicator size="small" color={getContrastTextColor(accent)} />
-                    ) : null}
-                    <Text
-                      style={[
-                        styles.pillTxt,
-                        { fontSize: 13.5, color: identifiedTrack ? '#FFFFFF' : getContrastTextColor(accent) },
-                      ]}>
-                      {listeningAudio
-                        ? isRTL ? 'جاري التعرّف عبر Shazam...' : 'Recognizing with Shazam...'
-                        : isRTL ? 'اسمع الأغنية وجيب الكلمات' : 'Listen & Get Lyrics'}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => openLyricsEditor(lyrics || '')}
-                    style={[styles.pillBtn, { marginTop: 4, paddingHorizontal: 18, paddingVertical: 10 }]}>
-                    <Text style={[styles.pillTxt, { fontSize: 13 }]}>
-                      {isRTL ? '+ إضافة كلمات يدوياً' : '+ Add Lyrics Manually'}
-                    </Text>
-                  </TouchableOpacity>
                   <TouchableOpacity
                     onPress={() => {
                       Keyboard.dismiss();
@@ -1679,39 +1634,20 @@ export const NowPlayingModal: React.FC<Props> = ({
                     style={[
                       styles.pillBtn,
                       {
-                        marginTop: 4,
-                        paddingHorizontal: 18,
-                        paddingVertical: 10,
+                        marginTop: 8,
+                        paddingHorizontal: 20,
+                        paddingVertical: 11,
                         flexDirection: isRTL ? 'row-reverse' : 'row',
                         alignItems: 'center',
-                        gap: 6,
+                        gap: 7,
+                        backgroundColor: 'rgba(255,255,255,0.14)',
                         borderWidth: 0.8,
-                        borderColor: 'rgba(255,255,255,0.24)',
+                        borderColor: 'rgba(255,255,255,0.26)',
                       },
                     ]}>
-                    <GlobeSvgIcon size={14} color="#FFFFFF" />
-                    <Text style={[styles.pillTxt, { fontSize: 13 }]}>
+                    <GlobeSvgIcon size={15} color="#FFFFFF" />
+                    <Text style={[styles.pillTxt, { fontSize: 13.5, fontWeight: '600' }]}>
                       {isRTL ? 'بحث جوجل' : 'Search Google'}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => {
-                      Keyboard.dismiss();
-                      setCascadeRetryNonce((n) => n + 1);
-                    }}
-                    style={[
-                      styles.pillBtn,
-                      {
-                        marginTop: 2,
-                        paddingHorizontal: 16,
-                        paddingVertical: 8,
-                        backgroundColor: 'rgba(255,255,255,0.06)',
-                        borderWidth: 0.6,
-                        borderColor: 'rgba(255,255,255,0.16)',
-                      },
-                    ]}>
-                    <Text style={[styles.pillTxt, { fontSize: 12.5, color: 'rgba(255,255,255,0.78)' }]}>
-                      {isRTL ? 'إعادة البحث التلقائي' : 'Retry Auto Search'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1885,11 +1821,6 @@ export const NowPlayingModal: React.FC<Props> = ({
               </Text>
               <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - shownTime))}</Text>
             </View>
-            {Boolean(audioDebug) && (
-              <Text numberOfLines={1} style={styles.debugPill}>
-                {audioDebug}
-              </Text>
-            )}
           </View>
 
           {/* Clean Transport Controls (strict LTR: Shuffle | Prev | Play/Pause | Next | Repeat) */}

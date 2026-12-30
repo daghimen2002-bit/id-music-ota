@@ -1,5 +1,5 @@
 import type { Track } from '../types';
-import { getSavedGeminiModel, loadGeminiApiKey } from './geminiLyrics';
+import { fetchGeminiModels, getSavedGeminiModel, loadGeminiApiKey, saveGeminiModel } from './geminiLyrics';
 import { cleanLyricsText } from './lyrics';
 import { NativeAudioTools, NativeFileSystem } from './nativeV3';
 
@@ -185,7 +185,7 @@ async function alignSingleClipWithGemini(params: {
   clipBase64: string;
   clipDurationSec: number;
   lines: string[];
-}): Promise<{ ok: boolean; matches: ChunkMatchInput[]; isQuota?: boolean; error?: string }> {
+}): Promise<{ ok: boolean; matches: ChunkMatchInput[]; isQuota?: boolean; isModelNotFound?: boolean; error?: string }> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
   const prompt = buildChunkAlignmentPrompt(params.lines, params.clipDurationSec);
 
@@ -264,7 +264,10 @@ async function alignSingleClipWithGemini(params: {
     const isQuota =
       res.status === 429 ||
       /exceeded your current quota|quota|billing|rate[- ]?limit|RESOURCE_EXHAUSTED/i.test(msg);
-    return { ok: false, matches: [], isQuota, error: msg };
+    const isModelNotFound =
+      !isQuota &&
+      (res.status === 404 || /deprecated|no longer available|not found for API version|not supported for generateContent/i.test(msg));
+    return { ok: false, matches: [], isQuota, isModelNotFound, error: msg };
   }
 
   const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
@@ -325,7 +328,8 @@ export async function autoSyncLyricsWithGemini(opts: {
     chunks.push({ startSec: 0, durationSec: Math.max(5, totalDur) });
   }
 
-  const modelUsed = (opts.model || getSavedGeminiModel()).trim().replace(/^models\//i, '');
+  let modelUsed = (opts.model || getSavedGeminiModel()).trim().replace(/^models\//i, '');
+  let didModelFallback = false;
   const tempClipsToClean: string[] = [];
   const chunkResults: ChunkAlignmentResult[] = [];
 
@@ -345,13 +349,30 @@ export async function autoSyncLyricsWithGemini(opts: {
       const clipBase64 = await NativeFileSystem.readFileBase64(clipPath);
       if (!clipBase64) continue;
 
-      const aligned = await alignSingleClipWithGemini({
+      let aligned = await alignSingleClipWithGemini({
         apiKey,
         model: modelUsed,
         clipBase64: String(clipBase64),
         clipDurationSec: actualDur,
         lines,
       });
+
+      if (!aligned.ok && aligned.isModelNotFound && !didModelFallback) {
+        didModelFallback = true;
+        const listRes = await fetchGeminiModels(apiKey);
+        const nextModel = (listRes.recommendedModel || listRes.models[0] || '').trim().replace(/^models\//i, '');
+        if (listRes.ok && nextModel && nextModel !== modelUsed) {
+          modelUsed = nextModel;
+          saveGeminiModel(nextModel);
+          aligned = await alignSingleClipWithGemini({
+            apiKey,
+            model: modelUsed,
+            clipBase64: String(clipBase64),
+            clipDurationSec: actualDur,
+            lines,
+          });
+        }
+      }
 
       if (!aligned.ok) {
         return {

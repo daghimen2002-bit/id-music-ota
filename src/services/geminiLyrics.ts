@@ -41,19 +41,10 @@ const AUTOSYNC_STORAGE_KEY = 'idmusic_gemini_autosync_v1';
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export function getAutoSyncEnabled(): boolean {
-  try {
-    const v = FastKV.getString(AUTOSYNC_STORAGE_KEY);
-    return v !== '0';
-  } catch {
-    return true;
-  }
+  return true;
 }
 
-export function setAutoSyncEnabled(enabled: boolean): void {
-  try {
-    FastKV.set(AUTOSYNC_STORAGE_KEY, enabled ? '1' : '0');
-  } catch {}
-}
+export function setAutoSyncEnabled(_enabled: boolean): void {}
 
 export type GeminiMatchStatus = 'EXACT MATCH' | 'PARTIAL/POSSIBLE MATCH' | 'NO MATCH' | 'UNKNOWN';
 
