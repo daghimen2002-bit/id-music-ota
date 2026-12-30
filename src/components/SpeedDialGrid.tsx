@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { cleanTrackTitle, getTrackVideoThumbUri, type Track } from '../types';
 import { Artwork } from './Artwork';
-import { DownloadedCheckBadge, MoreDotsIcon } from './PlayerIcons';
+import { DownloadedCheckBadge, MoreDotsIcon, PinVectorIcon } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
@@ -175,7 +175,7 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                     {/* Top-right Pin badge alone when pinned */}
                     {isPinned && (
                       <View style={styles.pinBadge} pointerEvents="none">
-                        <Text style={styles.pinIcon}>📌</Text>
+                        <PinVectorIcon size={11} color="#FFFFFF" filled />
                       </View>
                     )}
                     {/* Bottom row: 1-line title + bare green checkmark strictly on visual right */}

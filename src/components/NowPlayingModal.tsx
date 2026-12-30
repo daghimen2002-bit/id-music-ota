@@ -1922,18 +1922,6 @@ export const NowPlayingModal: React.FC<Props> = ({
                 )}
               </TouchableOpacity>
 
-              {NativeAudioEngine ? (
-                <TouchableOpacity
-                  onPress={() => { toggleToolsBar(false); hapticTap('selection'); setShowEQ(true); }}
-                  activeOpacity={0.78}
-                  accessibilityLabel={isRTL ? 'معادل الصوت' : 'EQ'}
-                  style={[styles.toolPillIcon, eqEnabled && { backgroundColor: accent + '40', borderColor: accent }]}>
-                  <Text style={{ color: eqEnabled ? accent : 'rgba(255,255,255,0.88)', fontSize: 12, fontWeight: '900' }}>
-                    EQ
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
-
               {IDRoutePickerView ? (
                 <View style={styles.toolPillIcon}>
                   <IDRoutePickerView style={{ width: 24, height: 24 }} tintColor="#FFFFFFDD" activeTintColor={accent} />

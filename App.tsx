@@ -64,7 +64,6 @@ import { AcrylicBackdrop } from './src/components/AcrylicBackdrop';
 import { MediaFetcherSection, resolveYouTubeDirectStream, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
 import { getStrings } from './src/i18n';
 import {
-  fetchArchiveAlbums,
   fetchArchiveAlbumTracks,
   fetchAudiusPlaylistTracks,
   fetchTrendingPlaylists,
@@ -482,7 +481,6 @@ function AppInner() {
   const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
   const [trendingPlaylists, setTrendingPlaylists] = useState<Playlist[]>([]);
   const [focusTracks, setFocusTracks] = useState<Track[]>([]);
-  const [archiveAlbums, setArchiveAlbums] = useState<Playlist[]>([]);
   const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
   const [genreTracks, setGenreTracks] = useState<Track[]>([]);
   const [loadingGenre, setLoadingGenre] = useState(false);
@@ -536,6 +534,10 @@ function AppInner() {
     const path = isFile ? raw.replace(/^file:\/\//i, '') : raw;
     const uri = isFile ? (raw.startsWith('file://') ? raw : `file://${path}`) : raw;
     const fileName = String(t.localFileName || path.split('/').pop() || `${t.title || 'video'}.mp4`);
+    if (playCountTimerRef.current) {
+      clearTimeout(playCountTimerRef.current);
+      playCountTimerRef.current = null;
+    }
     try { NativeAudio.pause(); } catch {}
     isPlayingRef.current = false;
     setIsPlaying(false);
@@ -1209,7 +1211,9 @@ function AppInner() {
       };
       stateRef.current = mergedSnapshot;
       setState(mergedSnapshot);
-      NativeStorage.setItem(STORE_KEY, JSON.stringify(mergedSnapshot));
+      const rawMerged = JSON.stringify(mergedSnapshot);
+      try { FastKV.set(STORE_KEY, rawMerged); } catch {}
+      NativeStorage.setItem(STORE_KEY, rawMerged);
       // Pull cross-device YouTube Music personal tracks from iD Music Cloud (for iPad / devices without direct YT login)
       const cloudYtm = Array.isArray(pulled.ytmPersonalTracks) ? pulled.ytmPersonalTracks : [];
       if (cloudYtm.length > 0 && (!ytmConnected || ytmPersonalRef.current.length === 0)) {
@@ -1233,6 +1237,9 @@ function AppInner() {
 
     return { session: activeSes, queuedCount: 0 };
   }, [buildCloudSyncPayload, isLocalOnlyTrack, isRTL, stripLocalFields, ytmConnected]);
+
+  const reconcileCloudRef = useRef(reconcileAndSyncCloud);
+  reconcileCloudRef.current = reconcileAndSyncCloud;
 
   const downloadsDirRef = useRef('');
 
@@ -1439,10 +1446,35 @@ function AppInner() {
     }
   }, []);
 
+  const shuffleRef = useRef(isShuffle);
+  shuffleRef.current = isShuffle;
+  const shuffledPlayedRef = useRef<Set<number>>(new Set());
+
   const playNext = useCallback(() => {
     triggerTapHaptic();
     const q = queueRef.current;
     if (!q.length) return;
+    if (shuffleRef.current && q.length > 1) {
+      shuffledPlayedRef.current.add(idxRef.current);
+      let candidates: number[] = [];
+      for (let i = 0; i < q.length; i++) {
+        if (i !== idxRef.current && !shuffledPlayedRef.current.has(i)) {
+          candidates.push(i);
+        }
+      }
+      if (candidates.length === 0) {
+        shuffledPlayedRef.current.clear();
+        shuffledPlayedRef.current.add(idxRef.current);
+        for (let i = 0; i < q.length; i++) {
+          if (i !== idxRef.current) candidates.push(i);
+        }
+      }
+      const ni = candidates[Math.floor(Math.random() * candidates.length)] ?? 0;
+      shuffledPlayedRef.current.add(ni);
+      setCurrentIndex(ni);
+      playTrack(q[ni], undefined, { silent: true });
+      return;
+    }
     if (idxRef.current + 1 < q.length) {
       const ni = idxRef.current + 1;
       setCurrentIndex(ni);
@@ -1680,7 +1712,7 @@ function AppInner() {
                 try {
                   const fresh = (await refreshSession(ses)) || ses;
                   if (!cancelled && fresh !== ses) setCloudSession(fresh);
-                  await reconcileAndSyncCloud(fresh, true);
+                  await reconcileCloudRef.current?.(fresh, true);
                 } catch {}
               })();
             }
@@ -1691,7 +1723,8 @@ function AppInner() {
     return () => {
       cancelled = true;
     };
-  }, [reconcileAndSyncCloud]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const completeGoogleCodeLogin = useCallback(
     async (rawCode: string) => {
@@ -2114,6 +2147,24 @@ function AppInner() {
         }, 350);
         return;
       }
+      // Handle idmusic://spotlight/<encodedTrackId>
+      const spotMatch = rawUrl.match(/^idmusic:\/\/spotlight\/([^/?#]+)/i);
+      if (spotMatch?.[1]) {
+        let tid = spotMatch[1];
+        try { tid = decodeURIComponent(tid); } catch {}
+        const st = stateRef.current;
+        const allPool = [
+          ...st.offlineTracks,
+          ...st.favorites,
+          ...st.recentlyPlayed,
+          ...st.playlists.flatMap((pl) => pl.tracks),
+        ];
+        const found = allPool.find((t) => t.id === tid);
+        if (found) {
+          playTrackRef.current?.(found, st.offlineTracks.length > 0 ? st.offlineTracks : [found]);
+        }
+        return;
+      }
       // Handle idmusic://pair?code=XXXXXX, idmusic://auth?code=XXXXXX, idmusic://login?code=XXXXXX, /pair/XXXXXX
       const codeMatch = rawUrl.match(/[?&](?:code|pair_code)=(\d{6})\b|\/(?:pair|auth|login)\/(\d{6})\b/i);
       const code = codeMatch?.[1] || codeMatch?.[2] || '';
@@ -2216,16 +2267,14 @@ function AppInner() {
   const loadHome = useCallback(async () => {
     if (trendingTracksRef.current.length === 0) setLoadingHome(true);
     try {
-      const [tr, pls, foc, arch] = await Promise.all([
+      const [tr, pls, foc] = await Promise.all([
         fetchTrendingTracks(20).catch(() => [] as Track[]),
         fetchTrendingPlaylists(10).catch(() => [] as Playlist[]),
         searchAudius('lofi study', 12).catch(() => [] as Track[]),
-        fetchArchiveAlbums(undefined, 8).catch(() => [] as Playlist[]),
       ]);
       if (tr.length > 0) setTrendingTracks((prev) => (sameIdList(prev, tr) ? prev : tr));
       if (pls.length > 0) setTrendingPlaylists((prev) => (sameIdList(prev, pls) ? prev : pls));
       if (foc.length > 0) setFocusTracks((prev) => (sameIdList(prev, foc) ? prev : foc));
-      if (arch.length > 0) setArchiveAlbums((prev) => (sameIdList(prev, arch) ? prev : arch));
     } finally {
       setLoadingHome(false);
     }
@@ -2402,8 +2451,9 @@ function AppInner() {
             const delta = Number(ev?.interval || 10);
             const cur = getPlaybackTime();
             const target = Math.max(0, cur + (cmd === 'skipForward' ? delta : -delta));
+            lastTimeValRef.current = target;
+            lastTimeEmitRef.current = Date.now();
             emitPlaybackTime(target);
-            NativeAudio.seek(target);
             return;
           }
           if (cmd === 'like' && currentTrackRef.current) {
@@ -2815,6 +2865,10 @@ function AppInner() {
           artist: t.artist || '',
           album: t.album || 'ID Music',
           artworkUrl: t.artworkURL || '',
+          artworkPath:
+            t.artworkURL && /^file:\/\//i.test(t.artworkURL)
+              ? t.artworkURL.replace(/^file:\/\//i, '')
+              : '',
         }));
         NativeSystem.indexTracksInSpotlight(items).catch(() => {});
       } catch {}
@@ -2822,11 +2876,14 @@ function AppInner() {
     return () => clearTimeout(timer);
   }, [state.offlineTracks.length]);
 
+  const customLyricsRef = useRef(state.customLyrics);
+  customLyricsRef.current = state.customLyrics;
+
   // v3: Background free-provider lyrics indexer for downloaded tracks (never calls Gemini)
   useEffect(() => {
     if (!hydrated || isOffline || state.offlineTracks.length === 0) return;
     return startBackgroundLyricsIndexer(state.offlineTracks, {
-      customLyrics: state.customLyrics,
+      customLyrics: customLyricsRef.current,
       isOffline: () => isOffline,
       onTrackLyricsFound: () => {
         setLyricsIndexRev((n) => n + 1);
@@ -3099,11 +3156,33 @@ function AppInner() {
               }
             } catch {}
           }
+          let embTitle = typeof f?.title === 'string' ? f.title.trim() : '';
+          let embArtist = typeof f?.artist === 'string' ? f.artist.trim() : '';
+          let embAlbum = typeof f?.album === 'string' ? f.album.trim() : '';
+          let embDur = Number(f?.duration || 0);
+          let embArtwork = '';
+          if (NativeAudioTools?.extractAudioMetadata) {
+            try {
+              const meta: any = await NativeAudioTools.extractAudioMetadata(finalPath);
+              if (meta) {
+                if (typeof meta.title === 'string' && meta.title.trim()) embTitle = meta.title.trim();
+                if (typeof meta.artist === 'string' && meta.artist.trim()) embArtist = meta.artist.trim();
+                if (typeof meta.album === 'string' && meta.album.trim()) embAlbum = meta.album.trim();
+                if (Number(meta.duration) > 0) embDur = Number(meta.duration);
+                if (typeof meta.artworkPath === 'string' && meta.artworkPath.trim()) {
+                  const ap = meta.artworkPath.trim();
+                  embArtwork = ap.startsWith('file://') ? ap : `file://${ap}`;
+                }
+              }
+            } catch {}
+          }
           imported.push({
             id: f?.id || `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            title: String(f?.title || finalName.replace(/\.[^.]+$/, '')),
-            artist: String(f?.artist || ''),
-            duration: Number(f?.duration || 0),
+            title: embTitle || finalName.replace(/\.[^.]+$/, ''),
+            artist: embArtist,
+            album: embAlbum || 'Imported',
+            duration: embDur,
+            artworkURL: embArtwork || undefined,
             localFileName: finalPath.split('/').pop() || finalName,
             localPath: finalPath,
           });
@@ -3122,8 +3201,9 @@ function AppInner() {
           id: x.id,
           title: cleaned.title || x.title,
           artist: cleaned.artist || (isPlaceholderArtist(x.artist) ? '' : x.artist),
-          album: 'Imported',
+          album: x.album || 'Imported',
           duration: Number(x.duration || 0),
+          artworkURL: x.artworkURL || undefined,
           genre: 'Local',
           isDownloadable: false,
           source: 'local',
@@ -3265,12 +3345,26 @@ function AppInner() {
           style: 'destructive',
           onPress: async () => {
             if (tr.localFileName) await NativeStorage.deleteFile(tr.localFileName);
+            const cleanOrStrip = (list: Track[]) =>
+              list
+                .map((x) => {
+                  const match = x.id === tr.id || (tr.localFileName && x.localFileName === tr.localFileName);
+                  if (!match) return x;
+                  const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
+                  return hasOnline ? { ...x, localPath: undefined, localFileName: undefined, isOffline: false } : null;
+                })
+                .filter((x): x is Track => Boolean(x));
             persist((prev) => ({
               ...prev,
               offlineTracks: prev.offlineTracks.filter(
                 (x) => x.id !== tr.id && (!tr.localFileName || x.localFileName !== tr.localFileName),
               ),
+              recentlyPlayed: cleanOrStrip(prev.recentlyPlayed),
+              favorites: cleanOrStrip(prev.favorites),
+              recentSearchTracks: cleanOrStrip(prev.recentSearchTracks || []),
+              playlists: prev.playlists.map((pl) => ({ ...pl, tracks: cleanOrStrip(pl.tracks) })),
             }));
+            setSpeedDialTracks((prev) => cleanOrStrip(prev));
             if (currentTrackRef.current?.id === tr.id) {
               if (queueRef.current.length > 1) {
                 playNextRef.current?.();
@@ -3468,7 +3562,7 @@ function AppInner() {
       if (cleanDir) downloadsDirRef.current = cleanDir;
     }
 
-    const fileEntries: Array<{ path: string; url: string; title: string; artist: string }> = [];
+    const fileEntries: Array<{ track: Track; path: string; url: string; title: string; artist: string }> = [];
     for (const tr of targets) {
       let rawLocalPath = tr.localPath || '';
       if (tr.localFileName && cleanDir) {
@@ -3478,6 +3572,7 @@ function AppInner() {
       const stripped = rawLocalPath.replace(/^file:\/\//i, '');
       const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
       fileEntries.push({
+        track: tr,
         path: normalized,
         url: `file://${encodeURI(normalized)}`,
         title: cleanTrackTitle(tr.title),
@@ -3499,17 +3594,15 @@ function AppInner() {
       try { NativeHaptics?.selection?.(); } catch {}
       try {
         if (NativeAudioTools?.writeAudioMetadata) {
-          for (const tr of targets) {
-            const entry = fileEntries.find((e) => e.title === cleanTrackTitle(tr.title));
-            if (!entry) continue;
+          for (const entry of fileEntries) {
             try {
-              const artPath = tr.artworkURL?.startsWith('file://')
-                ? tr.artworkURL.replace(/^file:\/\//i, '')
+              const artPath = entry.track.artworkURL?.startsWith('file://')
+                ? entry.track.artworkURL.replace(/^file:\/\//i, '')
                 : undefined;
               await NativeAudioTools.writeAudioMetadata(entry.path, {
                 title: entry.title,
                 artist: entry.artist,
-                album: tr.album || '',
+                album: entry.track.album || '',
                 artworkPath: artPath,
               });
             } catch {}
@@ -3613,10 +3706,25 @@ function AppInner() {
               emitPlaybackTime(0);
               setDuration(0);
             }
+            const deletedFileNames = new Set(targets.map((t) => t.localFileName).filter(Boolean) as string[]);
+            const cleanOrStripBatch = (list: Track[]) =>
+              list
+                .map((x) => {
+                  const match = idSet.has(x.id) || (x.localFileName && deletedFileNames.has(x.localFileName));
+                  if (!match) return x;
+                  const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
+                  return hasOnline ? { ...x, localPath: undefined, localFileName: undefined, isOffline: false } : null;
+                })
+                .filter((x): x is Track => Boolean(x));
             persist((prev) => ({
               ...prev,
               offlineTracks: prev.offlineTracks.filter((x) => !idSet.has(x.id)),
+              recentlyPlayed: cleanOrStripBatch(prev.recentlyPlayed),
+              favorites: cleanOrStripBatch(prev.favorites),
+              recentSearchTracks: cleanOrStripBatch(prev.recentSearchTracks || []),
+              playlists: prev.playlists.map((pl) => ({ ...pl, tracks: cleanOrStripBatch(pl.tracks) })),
             }));
+            setSpeedDialTracks((prev) => cleanOrStripBatch(prev));
             setStorageBytes(await NativeStorage.getStorageUsage());
             setFilesSelectMode(false);
             setSelectedFileIds([]);
@@ -3706,6 +3814,22 @@ function AppInner() {
         duration: merged.duration,
         artworkURL: merged.artworkURL || '',
       });
+    }
+    clearTrackNotFound(trackId);
+    setLyricsIndexRev((n) => n + 1);
+    const editedLocal = stateRef.current.offlineTracks.find((x) => x.id === trackId);
+    if (editedLocal?.localPath && NativeAudioTools?.writeAudioMetadata) {
+      const localPath = editedLocal.localPath.replace(/^file:\/\//i, '');
+      const artCandidate = patch.artworkURL || editedLocal.artworkURL || '';
+      const artworkPath = /^file:\/\//i.test(artCandidate)
+        ? artCandidate.replace(/^file:\/\//i, '')
+        : undefined;
+      NativeAudioTools.writeAudioMetadata(localPath, {
+        title: cleanTrackTitle(patch.title),
+        artist: patch.artist || '',
+        album: editedLocal.album || '',
+        artworkPath,
+      }).catch(() => {});
     }
     triedEnrichRef.current.delete(trackId);
     clearEnrichAttemptedId(trackId).then(() => {
@@ -4011,7 +4135,7 @@ function AppInner() {
         handleSaveEditedTrack(resolved.id, {
           title: cleanT,
           artist: editArtistDraft.trim(),
-          artworkURL: /^https?:\/\//i.test(cleanArt) ? cleanArt : undefined,
+          artworkURL: /^(https?|file):\/\//i.test(cleanArt) ? cleanArt : undefined,
         });
         closeContextMenu();
       };
@@ -4250,7 +4374,7 @@ function AppInner() {
           const targetId = (offlineMatch || resolved).id;
           setContextMenuTrack(null);
           if (tab !== 'library') setTab('library');
-          if (librarySection !== 'fetcher') setLibrarySection('fetcher');
+          if (librarySection !== 'downloaded') setLibrarySection('downloaded');
           setFilesSelectMode(true);
           setSelectedFileIds([targetId]);
         },
@@ -4613,21 +4737,7 @@ function AppInner() {
   const listBottomPad = (currentTrack || activeYTTrack || activeLocalVideo) ? 184 : 118;
 
   return (
-    <View
-      onStartShouldSetResponderCapture={(e) => {
-        if (keyboardVisibleRef.current) {
-          try {
-            const focused = (TextInput as any).State?.currentlyFocusedInput?.();
-            if (!focused || e.target !== focused) {
-              Keyboard.dismiss();
-            }
-          } catch {
-            Keyboard.dismiss();
-          }
-        }
-        return false;
-      }}
-      style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <AcrylicBackdrop themeStyle={state.themeStyle} accent={theme.accent} />
       <SafeAreaView style={{ backgroundColor: 'transparent' }}>
         <StatusBar barStyle={colors.statusBar} />
@@ -4874,6 +4984,10 @@ function AppInner() {
             hasMiniPlayer={Boolean(currentTrack || activeYTTrack || activeLocalVideo)}
             onToast={showToast}
             onPlayVideo={(item) => {
+              if (playCountTimerRef.current) {
+                clearTimeout(playCountTimerRef.current);
+                playCountTimerRef.current = null;
+              }
               try { NativeAudio.pause(); } catch {}
               setIsPlaying(false);
               if (activeYTTrack) {
@@ -5224,10 +5338,36 @@ function AppInner() {
                   if (track.localFileName) {
                     await NativeStorage.deleteFile(track.localFileName);
                   }
+                  const cleanOrStrip = (list: Track[]) =>
+                    list
+                      .map((x) => {
+                        const match = x.id === track.id || (track.localFileName && x.localFileName === track.localFileName);
+                        if (!match) return x;
+                        const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
+                        return hasOnline ? { ...x, localPath: undefined, localFileName: undefined, isOffline: false } : null;
+                      })
+                      .filter((x): x is Track => Boolean(x));
+                  if (currentTrackRef.current?.id === track.id) {
+                    if (queueRef.current.length > 1) {
+                      playNextRef.current?.();
+                    } else {
+                      NativeAudio.pause();
+                      isPlayingRef.current = false;
+                      setIsPlaying(false);
+                      currentTrackRef.current = null;
+                      setCurrentTrack(null);
+                      setShowNowPlaying(false);
+                    }
+                  }
                   persist((prev) => ({
                     ...prev,
                     offlineTracks: prev.offlineTracks.filter((x) => x.id !== track.id),
+                    recentlyPlayed: cleanOrStrip(prev.recentlyPlayed),
+                    favorites: cleanOrStrip(prev.favorites),
+                    recentSearchTracks: cleanOrStrip(prev.recentSearchTracks || []),
+                    playlists: prev.playlists.map((pl) => ({ ...pl, tracks: cleanOrStrip(pl.tracks) })),
                   }));
+                  setSpeedDialTracks((prev) => cleanOrStrip(prev));
                   setStorageBytes(await NativeStorage.getStorageUsage());
                 }}
               />
@@ -6135,10 +6275,52 @@ function AppInner() {
                 <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                 <TouchableOpacity
                   activeOpacity={0.72}
-                  onPress={async () => {
-                    await NativeStorage.deleteAllDownloads();
-                    persist((prev) => ({ ...prev, offlineTracks: prev.offlineTracks.filter((x) => Boolean(x.streamURL)) }));
-                    setStorageBytes(0);
+                  onPress={() => {
+                    Alert.alert(
+                      isRTL ? 'حذف جميع التنزيلات؟' : 'Delete All Downloads?',
+                      isRTL
+                        ? 'سيتم حذف جميع الأغاني المحمّلة نهائياً من هذا الجهاز.'
+                        : 'All downloaded audio files will be permanently deleted from this device.',
+                      [
+                        { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
+                        {
+                          text: isRTL ? 'حذف الكل' : 'Delete All',
+                          style: 'destructive',
+                          onPress: async () => {
+                            const cur = currentTrackRef.current;
+                            if (cur && (cur.localPath || cur.localFileName || cur.isOffline)) {
+                              try { NativeAudio.pause(); } catch {}
+                              isPlayingRef.current = false;
+                              setIsPlaying(false);
+                              currentTrackRef.current = null;
+                              setCurrentTrack(null);
+                              setShowNowPlaying(false);
+                              emitPlaybackTime(0);
+                              setDuration(0);
+                            }
+                            await NativeStorage.deleteAllDownloads();
+                            const keepOnlineOrStrip = (list: Track[]): Track[] =>
+                              list
+                                .map((x): Track | null => {
+                                  const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
+                                  if (!hasOnline) return null;
+                                  return { ...x, localPath: undefined, localFileName: undefined, isOffline: false };
+                                })
+                                .filter((x): x is Track => Boolean(x));
+                            persist((prev) => ({
+                              ...prev,
+                              offlineTracks: prev.offlineTracks.filter((x) => Boolean(x.streamURL && !x.streamURL.startsWith('file://'))),
+                              recentlyPlayed: keepOnlineOrStrip(prev.recentlyPlayed),
+                              favorites: keepOnlineOrStrip(prev.favorites),
+                              recentSearchTracks: keepOnlineOrStrip(prev.recentSearchTracks || []),
+                              playlists: prev.playlists.map((pl) => ({ ...pl, tracks: keepOnlineOrStrip(pl.tracks) })),
+                            }));
+                            setSpeedDialTracks((prev) => keepOnlineOrStrip(prev));
+                            setStorageBytes(0);
+                          },
+                        },
+                      ],
+                    );
                   }}
                   style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
                   <SettingsIconBadge size={24}>
@@ -6862,7 +7044,7 @@ function AppInner() {
         })()}
 
         {/* Floating Liquid Glass Mini-Player Capsule (Exact Match to Tab Bar) */}
-        {currentTrack && !activeYTTrack && (
+        {currentTrack && !activeYTTrack && !activeLocalVideo && (
           <View
             style={[
               styles.miniOuter,
@@ -7109,7 +7291,7 @@ function AppInner() {
         repeatMode={repeatMode}
         playbackSpeed={playbackSpeed}
         isFavorite={currentTrack ? isFav(currentTrack.id) : false}
-        isDownloaded={currentTrack ? isDl(currentTrack.id) : false}
+        isDownloaded={currentTrack ? isTrackDownloaded(currentTrack) : false}
         hapticsEnabled={state.hapticsEnabled}
         hapticsIntensity={state.hapticsIntensity}
         onChangeHapticsIntensity={(lv) => {

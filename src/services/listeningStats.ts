@@ -190,7 +190,13 @@ export function getTopArtists(stats: ListeningStats, limit = 5): ArtistStatEntry
 }
 
 export async function resetListeningStats(): Promise<ListeningStats> {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
   memStats = { totalSeconds: 0, totalPlays: 0, tracks: {}, artists: {} };
-  await NativeStorage.setItem(STATS_KEY, JSON.stringify(memStats)).catch(() => {});
+  const raw = JSON.stringify(memStats);
+  try { FastKV.set(STATS_KEY, raw); } catch {}
+  await NativeStorage.setItem(STATS_KEY, raw).catch(() => {});
   return memStats;
 }
