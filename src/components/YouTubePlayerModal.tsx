@@ -17,6 +17,7 @@ import {
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { LiquidGlassLayer } from './LiquidGlass';
+import { MiniShazamBars } from './MiniShazamBars';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
@@ -756,6 +757,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               {track.artist} · {fmtTime(currentTime)}
             </Text>
           </TouchableOpacity>
+          <MiniShazamBars active={isYTPlaying} color={accent} />
           <TouchableOpacity onPress={togglePlayPause} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
             {isYTPlaying ? <PauseIcon size={17} color={colors.text} /> : <PlayIcon size={17} color={colors.text} />}
           </TouchableOpacity>
