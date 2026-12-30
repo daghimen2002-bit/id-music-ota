@@ -4742,6 +4742,18 @@ function AppInner() {
               setActiveLocalVideo(item);
               setLocalVideoExpanded(true);
             }}
+            onAddToDownloads={(track) => {
+              persist((prev) => ({
+                ...prev,
+                offlineTracks: [
+                  track,
+                  ...prev.offlineTracks.filter(
+                    (x) => x.id !== track.id && (!track.localPath || x.localPath !== track.localPath),
+                  ),
+                ],
+              }));
+              NativeStorage.getStorageUsage().then(setStorageBytes).catch(() => {});
+            }}
             onAudioExtracted={(track) => {
               persist((prev) => ({
                 ...prev,

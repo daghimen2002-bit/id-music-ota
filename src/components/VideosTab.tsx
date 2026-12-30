@@ -45,6 +45,7 @@ interface Props {
   hasMiniPlayer: boolean;
   onToast: (msg: string) => void;
   onAudioExtracted: (track: Track) => void;
+  onAddToDownloads?: (track: Track) => void;
   onPlayVideo?: (item: GalleryVideoItem) => void;
 }
 
@@ -74,6 +75,7 @@ export const VideosTab: React.FC<Props> = ({
   hasMiniPlayer,
   onToast,
   onAudioExtracted,
+  onAddToDownloads,
   onPlayVideo,
 }) => {
   const { colors, isDark } = useAppTheme();
@@ -257,6 +259,38 @@ export const VideosTab: React.FC<Props> = ({
       }
     },
     [isRTL, onAudioExtracted, onToast],
+  );
+
+  const handleAddToDownloads = useCallback(
+    (item: GalleryVideoItem) => {
+      setMenuItem(null);
+      const rawPath = String(item.path || item.uri || '').replace(/^file:\/\//i, '');
+      if (!rawPath) {
+        onToast(isRTL ? 'مسار الفيديو غير صالح' : 'Invalid video path');
+        return;
+      }
+      const track: Track = {
+        id: `offline-vidfile-${item.id}`,
+        title: item.title,
+        artist: isRTL ? 'فيديو محفوظ' : 'Saved Video',
+        album: 'Downloads',
+        duration: Number(item.duration || 0),
+        genre: 'Video',
+        isDownloadable: false,
+        source: 'local',
+        localFileName: String(item.fileName || rawPath.split('/').pop() || `${item.title}.mp4`),
+        localPath: rawPath.startsWith('file://') ? rawPath : `file://${rawPath}`,
+        isOffline: true,
+        addedAt: Date.now(),
+      };
+      if (onAddToDownloads) {
+        onAddToDownloads(track);
+      } else {
+        onAudioExtracted(track);
+      }
+      onToast(isRTL ? 'تمت إضافة الفيديو إلى التنزيلات ✓' : 'Added video to Downloads ✓');
+    },
+    [isRTL, onAddToDownloads, onAudioExtracted, onToast],
   );
 
   const handleShareVideo = useCallback(
@@ -521,6 +555,13 @@ export const VideosTab: React.FC<Props> = ({
                   style={styles.menuRow}>
                   <Text style={[styles.menuRowTxt, { color: colors.text }]}>
                     {isRTL ? '▶ تشغيل بملء الشاشة' : '▶ Play Full Screen'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleAddToDownloads(menuItem)}
+                  style={styles.menuRow}>
+                  <Text style={[styles.menuRowTxt, { color: accent }]}>
+                    {isRTL ? '↓ إضافة إلى التنزيلات' : '↓ Add to Downloads'}
                   </Text>
                 </TouchableOpacity>
                 {NativeAudioTools?.extractAudioFromVideo && (
