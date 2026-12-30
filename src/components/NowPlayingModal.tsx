@@ -25,7 +25,7 @@ import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { LyricsShareModal } from './LyricsShareModal';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
-import { cleanTrackTitle, fmtTime, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
+import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getContrastTextColor } from '../theme/ThemeContext';
@@ -855,7 +855,7 @@ export const NowPlayingModal: React.FC<Props> = ({
             <TouchableOpacity
               onPress={() => setPanel('art')}
               style={[styles.compactHead, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Artwork uri={track.artworkURL} size={50} radius={10} accent={accent} iconSize={22} />
+              <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={50} radius={10} accent={accent} iconSize={22} />
               <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                 <Text numberOfLines={1} style={styles.compactTitle}>
                   {cleanTrackTitle(track.title)}
@@ -1384,7 +1384,7 @@ export const NowPlayingModal: React.FC<Props> = ({
             <>
               <View style={[styles.artWrap, { direction: 'ltr' }]}>
                 <View style={{ transform: [{ scale: isPlaying ? 1 : 0.90 }] }}>
-                  <Artwork uri={track.artworkURL} size={artSize} radius={20} accent={accent} iconSize={72} />
+                  <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={artSize} radius={20} accent={accent} iconSize={72} />
                 </View>
                 {/* Physical LEFT double-tap zone (-10s even in RTL) */}
                 <TouchableOpacity
@@ -1473,7 +1473,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                     <TouchableOpacity
                       onPress={() => onSelectTrack(item)}
                       style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
-                      <Artwork uri={item.artworkURL} size={44} radius={8} accent={accent} iconSize={16} />
+                      <Artwork uri={item.artworkURL} videoUri={getTrackVideoThumbUri(item)} size={44} radius={8} accent={accent} iconSize={16} />
                       <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                         <Text
                           numberOfLines={1}

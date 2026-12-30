@@ -260,9 +260,10 @@ export const TrackRow: React.FC<Props> = React.memo(({
             const artRadius = cardStyle ? 15 : 8;
             const isVideoTrack =
               track.genre === 'Video' ||
+              Boolean(track.sourceVideoPath) ||
               /\.(mp4|mov|m4v)(\?|$)/i.test(String(track.localPath || track.localFileName || ''));
             const hasLocalCustomArt = Boolean(track.artworkURL && /^file:\/\//i.test(track.artworkURL));
-            const rawVidPath = String(track.localPath || '');
+            const rawVidPath = String(track.sourceVideoPath || track.localPath || '');
             const vidUri = rawVidPath
               ? rawVidPath.startsWith('file://')
                 ? rawVidPath

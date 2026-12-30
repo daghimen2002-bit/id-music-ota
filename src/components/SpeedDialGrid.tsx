@@ -8,7 +8,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { cleanTrackTitle, type Track } from '../types';
+import { cleanTrackTitle, getTrackVideoThumbUri, type Track } from '../types';
 import { Artwork } from './Artwork';
 import { DownloadedCheckBadge, MoreDotsIcon } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
@@ -109,6 +109,7 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                     style={[styles.tile, { width: tileSize, height: tileSize, backgroundColor: colors.card }]}>
                     <Artwork
                       uri={t.artworkURL}
+                      videoUri={getTrackVideoThumbUri(t)}
                       size={tileSize}
                       radius={12}
                       accent={accent}

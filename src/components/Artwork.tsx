@@ -10,9 +10,11 @@ import {
   queueArtworkCache,
   subscribeArtworkCached,
 } from '../services/artworkCache';
+import { IDVideoCoverNativeView } from '../services/nativeV3';
 
 interface Props {
   uri?: string;
+  videoUri?: string;
   size?: number;
   width?: number;
   height?: number;
@@ -23,6 +25,7 @@ interface Props {
 
 export const Artwork: React.FC<Props> = React.memo(({
   uri,
+  videoUri,
   size = 50,
   width,
   height,
@@ -60,6 +63,8 @@ export const Artwork: React.FC<Props> = React.memo(({
   const activeUri = localUri || uri;
   const isLocalFile = Boolean(activeUri?.startsWith('file://'));
   const valid = !failed && isCleanArtworkURL(activeUri);
+  const showVideoFrame = Boolean(videoUri && IDVideoCoverNativeView && !isLocalFile);
+  const VideoThumb: any = IDVideoCoverNativeView;
 
   return (
     <View
@@ -67,7 +72,16 @@ export const Artwork: React.FC<Props> = React.memo(({
         styles.box,
         { width: w, height: h, borderRadius: radius, backgroundColor: colors.card },
       ]}>
-      {valid && activeUri ? (
+      {showVideoFrame && videoUri ? (
+        <VideoThumb
+          source={{ uri: videoUri }}
+          paused={true}
+          muted={true}
+          loop={false}
+          resizeMode="cover"
+          style={{ width: w, height: h }}
+        />
+      ) : valid && activeUri ? (
         isLocalFile ? (
           <Image
             source={{ uri: activeUri }}

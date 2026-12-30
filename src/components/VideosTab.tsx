@@ -247,6 +247,7 @@ export const VideosTab: React.FC<Props> = ({
             source: 'local',
             localFileName: String(res.fileName || outPath.split('/').pop() || `${item.title}.m4a`),
             localPath: `file://${outPath}`,
+            sourceVideoPath: item.path,
             isOffline: true,
             addedAt: Date.now(),
           };

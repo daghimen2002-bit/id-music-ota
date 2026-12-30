@@ -24,6 +24,7 @@ export interface Track {
   localFileName?: string;
   localPath?: string;
   filePath?: string;
+  sourceVideoPath?: string;
   isOffline?: boolean;
   folderId?: string;
   addedAt?: number;
@@ -161,4 +162,23 @@ export function isCleanArtworkURL(url?: string): boolean {
   if (l.includes('archive.org/services/img/')) return false;
   if (l.includes('waveform') || l.includes('spectrogram')) return false;
   return true;
+}
+
+export function isVideoOrExtractedTrack(track?: Track | null): boolean {
+  if (!track) return false;
+  if (track.genre === 'Video' || Boolean(track.sourceVideoPath)) return true;
+  return /\.(mp4|mov|m4v)(\?|$)/i.test(String(track.localPath || track.localFileName || ''));
+}
+
+export function getTrackVideoThumbUri(track?: Track | null): string | undefined {
+  if (!track) return undefined;
+  const candidate = track.sourceVideoPath
+    ? String(track.sourceVideoPath)
+    : isVideoOrExtractedTrack(track)
+    ? String(track.localPath || '')
+    : '';
+  if (!candidate) return undefined;
+  if (candidate.startsWith('file://') || /^https?:\/\//i.test(candidate)) return candidate;
+  if (candidate.startsWith('/')) return `file://${candidate}`;
+  return candidate;
 }

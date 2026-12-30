@@ -160,6 +160,8 @@ import {
   type SearchFilter,
   type ThemeStyle,
   type Track,
+  getTrackVideoThumbUri,
+  isVideoOrExtractedTrack,
 } from './src/types';
 
 const STORE_KEY = 'idmusic_state_v2';
@@ -1142,15 +1144,6 @@ function AppInner() {
           setYtmPersonalTracks(cleanCloudYtm);
           setYtmSyncCount(cleanCloudYtm.length);
           setYtmDiagReason(isRTL ? 'مزامنة سحابية من iPhone' : 'Synced via iD Cloud');
-          const rpSeed = cleanCloudYtm.slice(0, 15);
-          const mergedRp = [
-            ...rpSeed.filter((yt) => !mergedSnapshot.recentlyPlayed.some((rp) => rp.id === yt.id)),
-            ...mergedSnapshot.recentlyPlayed,
-          ].slice(0, 60);
-          mergedSnapshot = { ...mergedSnapshot, recentlyPlayed: mergedRp };
-          stateRef.current = mergedSnapshot;
-          setState(mergedSnapshot);
-          NativeStorage.setItem(STORE_KEY, JSON.stringify(mergedSnapshot));
         }
       }
     }
@@ -1205,7 +1198,15 @@ function AppInner() {
       (fresh.genre === 'Video' || /\.(mp4|mov|m4v)(\?|$)/i.test(fresh.localPath || fresh.localFileName || '')) &&
       fresh.localPath
     ) {
-      openLocalVideoTrack(fresh);
+      const cleanVid: Track = {
+        ...fresh,
+        artworkURL: fresh.artworkURL && /^file:\/\//i.test(fresh.artworkURL) ? fresh.artworkURL : undefined,
+      };
+      persist((prev) => ({
+        ...prev,
+        recentlyPlayed: [cleanVid, ...prev.recentlyPlayed.filter((x) => x.id !== cleanVid.id)].slice(0, 60),
+      }));
+      openLocalVideoTrack(cleanVid);
       return;
     }
 
@@ -1463,12 +1464,23 @@ function AppInner() {
         try {
           const parsed = JSON.parse(raw);
           const mergedInit: PersistedState = { ...DEFAULT_STATE, ...parsed };
+          const stripVideoRemoteArt = (t: Track): Track => {
+            if (isVideoOrExtractedTrack(t) && t.artworkURL && /^https?:\/\//i.test(t.artworkURL)) {
+              const { artworkURL: _badArt, ...clean } = t;
+              return clean;
+            }
+            return t;
+          };
           if (cleanDlDir) {
             const rehydrateOffline = (t: Track): Track =>
-              t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}`, isOffline: true } : t;
+              stripVideoRemoteArt(
+                t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}`, isOffline: true } : t,
+              );
             if (Array.isArray(mergedInit.offlineTracks)) {
               mergedInit.offlineTracks = mergedInit.offlineTracks.map(rehydrateOffline);
             }
+          } else if (Array.isArray(mergedInit.offlineTracks)) {
+            mergedInit.offlineTracks = mergedInit.offlineTracks.map(stripVideoRemoteArt);
           }
           const localMap = new Map<string, Track>();
           for (const lt of mergedInit.offlineTracks || []) {
@@ -1478,10 +1490,16 @@ function AppInner() {
             const localCopy = t?.id ? localMap.get(t.id) : undefined;
             if (localCopy) {
               const { filePath: _fp, ...rest } = t as Track & { filePath?: string };
-              return { ...rest, localPath: localCopy.localPath, localFileName: localCopy.localFileName, isOffline: true };
+              return stripVideoRemoteArt({
+                ...rest,
+                localPath: localCopy.localPath,
+                localFileName: localCopy.localFileName,
+                sourceVideoPath: rest.sourceVideoPath || localCopy.sourceVideoPath,
+                isOffline: true,
+              });
             }
             const { localPath: _lp, localFileName: _lf, filePath: _fp, ...rest } = t as Track & { filePath?: string };
-            return { ...rest, isOffline: false };
+            return stripVideoRemoteArt({ ...rest, isOffline: false });
           };
           const keepHydrated = (t: Track): boolean =>
             !isLocalOnlyTrack(t) || Boolean(t?.id && localMap.has(t.id));
@@ -2688,14 +2706,6 @@ function AppInner() {
               if (combined.length > 0) {
                 setYtmPersonalTracks(combined);
                 setYtmSyncCount(historyCount || combined.length);
-                const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
-                persist((prev) => ({
-                  ...prev,
-                  recentlyPlayed: [
-                    ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
-                    ...prev.recentlyPlayed,
-                  ].slice(0, 40),
-                }));
               }
             })
             .catch(() => {});
@@ -4262,7 +4272,7 @@ function AppInner() {
                 borderWidth: StyleSheet.hairlineWidth,
                 borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.08)',
               }}>
-              <Artwork uri={resolved.artworkURL} size={50} radius={12} accent={theme.accent} iconSize={20} />
+              <Artwork uri={resolved.artworkURL} videoUri={getTrackVideoThumbUri(resolved)} size={50} radius={12} accent={theme.accent} iconSize={20} />
             </View>
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
               <Text
@@ -4506,7 +4516,7 @@ function AppInner() {
             onPress={() => playTrack(t, tracks)}
             style={{ width: 144 }}>
             <View style={{ position: 'relative' }}>
-              <Artwork uri={t.artworkURL} size={144} radius={12} accent={theme.accent} iconSize={30} />
+              <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={144} radius={12} accent={theme.accent} iconSize={30} />
               <TouchableOpacity
                 onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -4656,7 +4666,7 @@ function AppInner() {
                       onPress={() => playTrack(t, state.recentlyPlayed)}
                       style={{ width: 142 }}>
                       <View style={{ position: 'relative' }}>
-                        <Artwork uri={t.artworkURL} size={142} radius={12} accent={theme.accent} iconSize={30} />
+                        <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={142} radius={12} accent={theme.accent} iconSize={30} />
                         <TouchableOpacity
                           onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -4693,7 +4703,7 @@ function AppInner() {
                       key={t.id}
                       onPress={() => playTrack(t, trendingTracks)}
                       style={styles.heroCard}>
-                      <Artwork uri={t.artworkURL} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
+                      <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
                       <TouchableOpacity
                         onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -5152,7 +5162,7 @@ function AppInner() {
                 </View>
                 {state.playlists.map((pl) => (
                   <TouchableOpacity key={pl.id} onPress={() => openPlaylist(pl)} style={[styles.libRow, { borderBottomColor: theme.border, paddingHorizontal: 0, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                    <Artwork uri={pl.tracks[0]?.artworkURL} size={50} radius={10} accent={theme.accent} iconSize={20} />
+                    <Artwork uri={pl.tracks[0]?.artworkURL} videoUri={getTrackVideoThumbUri(pl.tracks[0])} size={50} radius={10} accent={theme.accent} iconSize={20} />
                     <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                       <Text style={styles.libLabel}>{pl.name}</Text>
                       <Text style={{ color: '#888', fontSize: 12 }}>{pl.tracks.length} tracks</Text>
@@ -5523,7 +5533,7 @@ function AppInner() {
                             onPress={() => playTrack(t, state.recentSearchTracks || [])}
                             style={{ width: 110 }}>
                             <View style={{ position: 'relative' }}>
-                              <Artwork uri={t.artworkURL} size={110} radius={10} accent={theme.accent} iconSize={26} />
+                              <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={110} radius={10} accent={theme.accent} iconSize={26} />
                               <TouchableOpacity
                                 onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -6244,14 +6254,6 @@ function AppInner() {
                                     if (combined.length > 0) {
                                       setYtmPersonalTracks(combined);
                                       setYtmSyncCount(historyCount || combined.length);
-                                      const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
-                                      persist((prev) => ({
-                                        ...prev,
-                                        recentlyPlayed: [
-                                          ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
-                                          ...prev.recentlyPlayed,
-                                        ].slice(0, 40),
-                                      }));
                                       showToast(
                                         isRTL
                                           ? `تم جلب ${combined.length} أغنية من سجل YouTube Music`
@@ -6371,14 +6373,6 @@ function AppInner() {
                                     if (combined.length > 0) {
                                       setYtmPersonalTracks(combined);
                                       setYtmSyncCount(historyCount || combined.length);
-                                      const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
-                                      persist((prev) => ({
-                                        ...prev,
-                                        recentlyPlayed: [
-                                          ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
-                                          ...prev.recentlyPlayed,
-                                        ].slice(0, 40),
-                                      }));
                                     }
                                   }
                                 } catch {}
@@ -6424,14 +6418,6 @@ function AppInner() {
                                   }
                                   setYtmPersonalTracks(combined);
                                   setYtmSyncCount(historyCount || combined.length);
-                                  const histSlice = (history.length > 0 ? history : combined).slice(0, 15);
-                                  persist((prev) => ({
-                                    ...prev,
-                                    recentlyPlayed: [
-                                      ...histSlice.filter((yt) => !prev.recentlyPlayed.some((rp) => rp.id === yt.id)),
-                                      ...prev.recentlyPlayed,
-                                    ].slice(0, 40),
-                                  }));
                                   if (cloudSession && combined.length > 0) {
                                     pushLibraryToCloud(cloudSession, buildCloudSyncPayload(stateRef.current), combined)
                                       .then((pushed) => {
@@ -6859,7 +6845,7 @@ function AppInner() {
                       transform: [{ translateX: miniSwipeX }],
                     }}>
                     <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
-                      <Artwork uri={currentTrack.artworkURL} size={42} radius={11} accent={theme.accent} iconSize={18} />
+                      <Artwork uri={currentTrack.artworkURL} videoUri={getTrackVideoThumbUri(currentTrack)} size={42} radius={11} accent={theme.accent} iconSize={18} />
                     </View>
                     <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                       <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#000000', fontWeight: '700' }]}>
@@ -7240,7 +7226,7 @@ function AppInner() {
           </View>
           <ScrollView contentContainerStyle={{ paddingBottom: 60 }}>
             <View style={{ alignItems: 'center', padding: 20, gap: 12 }}>
-              <Artwork uri={activePlaylist?.artworkURL || activePlaylistTracks[0]?.artworkURL} size={200} radius={16} accent={theme.accent} iconSize={52} />
+              <Artwork uri={activePlaylist?.artworkURL || activePlaylistTracks[0]?.artworkURL} videoUri={!activePlaylist?.artworkURL ? getTrackVideoThumbUri(activePlaylistTracks[0]) : undefined} size={200} radius={16} accent={theme.accent} iconSize={52} />
               <Text style={{ color: colors.text, fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{activePlaylist?.name}</Text>
               <TouchableOpacity
                 onPress={() => activePlaylistTracks[0] && playTrack(activePlaylistTracks[0], activePlaylistTracks)}

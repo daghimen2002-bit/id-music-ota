@@ -125,6 +125,7 @@ export async function shouldAuditTrack(track: Track, now: number, force = false)
   const st = await getTrackAuditState(track.id);
   const isVideoFile =
     track.genre === 'Video' ||
+    Boolean(track.sourceVideoPath) ||
     /\.(mp4|mov|m4v)(\?|$)/i.test(String(track.localPath || track.localFileName || ''));
   if (isVideoFile) {
     return { needed: false, needsName: false, needsCover: false, needsLyricsOrSync: false, st };
