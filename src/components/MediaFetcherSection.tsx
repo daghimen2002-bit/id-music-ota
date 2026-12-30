@@ -977,48 +977,41 @@ export const MediaFetcherSection: React.FC<Props> = ({
         </View>
       </View>
 
-      {/* 2. External Link Music Downloader (Native In-App Browser) */}
-      <View style={glassCard}>
-        <TouchableOpacity
-          activeOpacity={0.85}
-          onPress={() => {
-            if (NativeBrowser.isAvailable) {
-              NativeBrowser.openBrowser('https://app.ytsave.to/en4/');
-            } else {
-              Alert.alert(
-                'iD Music',
-                isRTL
-                  ? 'يتطلب المتصفح المدمج تثبيت نسخة التطبيق v2.5.6.'
-                  : 'The built-in browser requires app version v2.5.6.',
-              );
-            }
-          }}
-          style={{
-            backgroundColor: accent,
-            paddingVertical: 14,
-            paddingHorizontal: 16,
-            borderRadius: 14,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}>
-          <Text style={{ color: colors.text, fontSize: 15, fontWeight: '800' }}>
-            {isRTL ? '⬇ تحميل ملف موسيقى عبر رابط خارجي' : '⬇ Download Music via External Link'}
-          </Text>
-        </TouchableOpacity>
-
-        <Text
-          style={{
-            color: colors.textSecondary,
-            fontSize: 12,
-            lineHeight: 18,
-            marginTop: 10,
-            textAlign: isRTL ? 'right' : 'left',
-          }}>
-          {isRTL
-            ? 'الصق رابط الفيديو في الموقع، تجاوز التحقق إن ظهر، ثم اضغط Save file ليُحفظ تلقائياً في ملفاتك بدون إنترنت.'
-            : 'Paste the video link on the site, pass any check if shown, then tap Save file to save it automatically to your offline files.'}
+      {/* 2. External Link Music Downloader (Shazam-style Capsule Button) */}
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={() => {
+          if (NativeBrowser.isAvailable) {
+            NativeBrowser.openBrowser('https://app.ytsave.to/en4/');
+          } else {
+            Alert.alert(
+              'iD Music',
+              isRTL
+                ? 'يتطلب المتصفح المدمج تثبيت نسخة التطبيق v2.5.6.'
+                : 'The built-in browser requires app version v2.5.6.',
+            );
+          }
+        }}
+        style={{
+          height: 52,
+          borderRadius: 999,
+          borderCurve: 'continuous',
+          backgroundColor: accent,
+          flexDirection: isRTL ? 'row-reverse' : 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 8,
+          marginHorizontal: 2,
+          shadowColor: accent,
+          shadowOpacity: 0.28,
+          shadowRadius: 12,
+          shadowOffset: { width: 0, height: 5 },
+          elevation: 3,
+        }}>
+        <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: -0.2 }}>
+          {isRTL ? '↓ تحميل' : '↓ Download'}
         </Text>
-      </View>
+      </TouchableOpacity>
 
       {/* 3. Active Download Manager (Live Progress Bars + Speed) */}
       {activeIds.length > 0 && (

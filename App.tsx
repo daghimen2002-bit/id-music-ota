@@ -4102,6 +4102,47 @@ function AppInner() {
       labelColor?: string;
     }> = [
       {
+        key: 'download_ext',
+        label: isRTL ? 'تحميل' : 'Download',
+        badgeBg: isDark ? 'rgba(34,197,94,0.22)' : 'rgba(22,163,74,0.13)',
+        icon: <Text style={{ fontSize: 15, fontWeight: '800', color: isDark ? '#4ADE80' : '#16A34A' }}>↓</Text>,
+        onPress: () => {
+          const sourceUrl = getCopyableSourceUrl(resolved);
+          if (sourceUrl) {
+            try {
+              Clipboard.setString(sourceUrl);
+            } catch {}
+            const ytId = extractYTIdFromTrack(resolved);
+            pendingExternalDownloadRef.current = {
+              youtubeVideoId: ytId || undefined,
+              externalURL: sourceUrl,
+              title: resolved.title,
+              artist: resolved.artist,
+              artworkURL: resolved.artworkURL,
+              duration: resolved.duration || 0,
+              at: Date.now(),
+            };
+          }
+          setContextMenuTrack(null);
+          if (NativeBrowser?.isAvailable) {
+            setTimeout(() => {
+              NativeBrowser.openBrowser('https://app.ytsave.to/en4/');
+            }, 220);
+            showToast(
+              sourceUrl
+                ? (isRTL ? 'تم نسخ الرابط — الصقه في الموقع لتحميل الأغنية' : 'Link copied — paste it on the site to download')
+                : (isRTL ? 'تم فتح موقع التحميل' : 'Opened download site'),
+            );
+          } else {
+            showToast(
+              isRTL
+                ? 'تم نسخ الرابط — يتطلب المتصفح المدمج نسخة v2.5.6.'
+                : 'Link copied — built-in browser requires v2.5.6.',
+            );
+          }
+        },
+      },
+      {
         key: 'play_next',
         label: isRTL ? 'تشغيل التالي' : 'Play Next',
         badgeBg: isDark ? 'rgba(10,132,255,0.22)' : 'rgba(10,132,255,0.12)',
