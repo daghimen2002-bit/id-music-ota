@@ -51,6 +51,8 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
   const [pip, setPip] = useState(false);
   const [resizeMode, setResizeMode] = useState<'contain' | 'cover'>('contain');
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
 
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controlsOpacity = useRef(new Animated.Value(1)).current;
@@ -110,6 +112,8 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       setPaused(false);
       setMuted(false);
       setPip(false);
+      setCurrentTime(0);
+      setDuration(Number(video.duration || 0));
       dragY.setValue(0);
       pausedRef.current = false;
       revealControls(true);
@@ -145,10 +149,16 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [video?.id, dragY]);
 
-  // Keep video overlay Play/Pause synced with Lock Screen / Control Center remote commands
+  // Keep video overlay Play/Pause & live timeline synced with IDAudioModule
   useEffect(() => {
     if (!video?.id || !AudioEvents) return;
     const sub = AudioEvents.addListener('onPlaybackState', (ev: any) => {
+      if (typeof ev?.currentTime === 'number' && Number.isFinite(ev.currentTime) && ev.currentTime >= 0) {
+        setCurrentTime(ev.currentTime);
+      }
+      if (typeof ev?.duration === 'number' && Number.isFinite(ev.duration) && ev.duration > 0) {
+        setDuration(ev.duration);
+      }
       const playing = Boolean(ev?.isPlaying);
       const reason = typeof ev?.debugReason === 'string' ? ev.debugReason : '';
       if (!playing && /^(?:remote|interruption|route)/.test(reason)) {
@@ -468,6 +478,27 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             styles.bottomControlsOverlay,
             { paddingBottom: Platform.OS === 'ios' ? 40 : 24, opacity: controlsOpacity },
           ]}>
+          {/* Live Video Timeline / Progress Bar (read-only until native seek is added to IDVideoCoverView) */}
+          {(() => {
+            const totalDur = duration > 0 ? duration : Number(video.duration || 0);
+            const pct = totalDur > 0 ? Math.max(0, Math.min(1, currentTime / totalDur)) : 0;
+            return (
+              <View style={styles.timelineWrap}>
+                <View style={styles.timelineTrack}>
+                  <View
+                    style={[
+                      styles.timelineFill,
+                      { width: `${(pct * 100).toFixed(2)}%` as any, backgroundColor: accent },
+                    ]}
+                  />
+                </View>
+                <View style={[styles.timelineLabels, { flexDirection: 'row' }]}>
+                  <Text style={styles.timelineTxt}>{fmtTime(currentTime)}</Text>
+                  <Text style={styles.timelineTxt}>{totalDur > 0 ? fmtTime(totalDur) : '--:--'}</Text>
+                </View>
+              </View>
+            );
+          })()}
           <View style={[styles.controlBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity
               onPress={() => {
@@ -554,7 +585,9 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             </Text>
             <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.78)' : '#374151' }]}>
               {paused ? (isRTL ? 'متوقف مؤقتاً' : 'Paused') : (isRTL ? 'فيديو يعمل' : 'Playing')}
-              {video.duration > 0 ? ` · ${fmtTime(video.duration)}` : ''}
+              {(duration > 0 || video.duration > 0)
+                ? ` · ${fmtTime(currentTime)} / ${fmtTime(duration > 0 ? duration : video.duration)}`
+                : ''}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -656,10 +689,35 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     paddingHorizontal: 20,
-    paddingTop: 18,
-    backgroundColor: 'rgba(0,0,0,0.42)',
-    gap: 14,
+    paddingTop: 16,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    gap: 12,
     zIndex: 10,
+  },
+  timelineWrap: {
+    width: '100%',
+    gap: 6,
+  },
+  timelineTrack: {
+    width: '100%',
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.28)',
+    overflow: 'hidden',
+  },
+  timelineFill: {
+    height: '100%',
+    borderRadius: 2,
+  },
+  timelineLabels: {
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  timelineTxt: {
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   controlBar: {
     alignItems: 'center',
