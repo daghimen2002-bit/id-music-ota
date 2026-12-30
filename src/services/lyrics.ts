@@ -1757,6 +1757,18 @@ export async function listenAndGetLyrics(
 
     const data = await res.json().catch(() => null);
     if (!data || !data.ok) {
+      if (track.title?.trim() && !/^[0-9a-f-]{20,}$/i.test(track.title.trim())) {
+        try {
+          const metaHit = await fetchSyncedLyrics(track);
+          if (metaHit && (metaHit.synced.length > 0 || metaHit.plain.trim().length > 0)) {
+            return {
+              ok: true,
+              result: metaHit,
+              identified: data?.identified || null,
+            };
+          }
+        } catch {}
+      }
       return {
         ok: false,
         error: data?.error || 'not_recognized',

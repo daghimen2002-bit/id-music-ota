@@ -20,6 +20,8 @@ export interface GeminiLyricsSearchResult {
   lyrics: string;
   finishReason: string;
   recitationBlocked: boolean;
+  isQuotaError?: boolean;
+  usedGrounding?: boolean;
   sources: GeminiGroundSource[];
   error?: string;
 }
@@ -234,7 +236,9 @@ export async function searchLyricsWithGemini(opts: {
   query: string;
   trackTitle?: string;
   trackArtist?: string;
+  useGrounding?: boolean;
 }): Promise<GeminiLyricsSearchResult> {
+  const useGrounding = opts.useGrounding !== false;
   const cleanKey = (opts.apiKey || '').trim();
   if (!cleanKey) {
     return {
@@ -246,6 +250,7 @@ export async function searchLyricsWithGemini(opts: {
       lyrics: '',
       finishReason: '',
       recitationBlocked: false,
+      usedGrounding: useGrounding,
       sources: [],
       error: 'Missing Gemini API key',
     };
@@ -264,6 +269,7 @@ export async function searchLyricsWithGemini(opts: {
         lyrics: '',
         finishReason: '',
         recitationBlocked: false,
+        usedGrounding: useGrounding,
         sources: [],
         error: fetched.error || 'Could not resolve a Gemini model',
       };
@@ -275,32 +281,40 @@ export async function searchLyricsWithGemini(opts: {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
   const prompt = buildLyricsPrompt(opts.query, opts.trackTitle, opts.trackArtist);
 
-  const callWithTool = async (toolPayload: Record<string, any>) => {
+  const callGemini = async (toolPayload?: Record<string, any>) => {
+    const body: Record<string, any> = {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.1 },
+    };
+    if (toolPayload) {
+      body.tools = [toolPayload];
+    }
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        tools: [toolPayload],
-        generationConfig: { temperature: 0.1 },
-      }),
+      body: JSON.stringify(body),
     });
     const data: any = await res.json().catch(() => ({}));
     return { res, data };
   };
 
   try {
-    let { res, data } = await callWithTool({ google_search: {} });
+    let { res, data } = await callGemini(useGrounding ? { google_search: {} } : undefined);
     if (
+      useGrounding &&
       res.status === 400 &&
       /google_search|SearchRetrieval|tools/i.test(String(data?.error?.message || ''))
     ) {
-      const retry = await callWithTool({ google_search_retrieval: {} });
+      const retry = await callGemini({ google_search_retrieval: {} });
       res = retry.res;
       data = retry.data;
     }
 
     if (!res.ok) {
+      const msg = String(data?.error?.message || `HTTP ${res.status}`);
+      const isQuotaError =
+        res.status === 429 ||
+        /exceeded your current quota|quota|billing|rate[- ]?limit|RESOURCE_EXHAUSTED/i.test(msg);
       return {
         ok: false,
         matchStatus: 'UNKNOWN',
@@ -310,8 +324,10 @@ export async function searchLyricsWithGemini(opts: {
         lyrics: '',
         finishReason: '',
         recitationBlocked: false,
+        isQuotaError,
+        usedGrounding: useGrounding,
         sources: [],
-        error: data?.error?.message || `HTTP ${res.status}`,
+        error: msg,
       };
     }
 
@@ -352,6 +368,7 @@ export async function searchLyricsWithGemini(opts: {
       lyrics: parsed.lyrics,
       finishReason,
       recitationBlocked,
+      usedGrounding: useGrounding,
       sources,
     };
   } catch (e: any) {
@@ -364,6 +381,7 @@ export async function searchLyricsWithGemini(opts: {
       lyrics: '',
       finishReason: '',
       recitationBlocked: false,
+      usedGrounding: useGrounding,
       sources: [],
       error: e?.message || 'Network error while searching with Gemini',
     };
