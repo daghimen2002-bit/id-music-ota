@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 import { Artwork } from './Artwork';
 import { MiniShazamBars } from './MiniShazamBars';
+import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { LyricsShareModal } from './LyricsShareModal';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
@@ -552,6 +553,13 @@ export const NowPlayingModal: React.FC<Props> = ({
     [syncedLines, effectiveLyricTime],
   );
 
+  useEffect(() => {
+    setActiveLyricTimestamps(
+      track?.id || null,
+      syncedLines.length > 0 ? syncedLines.map((l) => l.timeSec) : [],
+    );
+  }, [track?.id, syncedLines]);
+
   // Smoothly auto-scroll to keep the active line centered!
   useEffect(() => {
     if (!visible || panel !== 'lyrics' || editingLyrics) return;
@@ -730,7 +738,13 @@ export const NowPlayingModal: React.FC<Props> = ({
                   {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
                 </Text>
               </View>
-              <MiniShazamBars active={isPlaying} color="#FFFFFF" />
+              <MiniShazamBars
+                active={isPlaying}
+                color="#FFFFFF"
+                trackId={track.id}
+                localPath={track.localPath}
+                duration={duration || track.duration || 0}
+              />
               {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
                 <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
                   <Text style={styles.circleIcon}>↓</Text>
@@ -1298,7 +1312,13 @@ export const NowPlayingModal: React.FC<Props> = ({
                     {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
                   </Text>
                 </View>
-                <MiniShazamBars active={isPlaying} color="#FFFFFF" />
+                <MiniShazamBars
+                  active={isPlaying}
+                  color="#FFFFFF"
+                  trackId={track.id}
+                  localPath={track.localPath}
+                  duration={duration || track.duration || 0}
+                />
                 {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
                   <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
                     <Text style={styles.circleIcon}>↓</Text>

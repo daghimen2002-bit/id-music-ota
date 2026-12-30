@@ -6777,7 +6777,13 @@ function AppInner() {
                     </View>
                   </Animated.View>
                 </TouchableOpacity>
-                <MiniShazamBars active={isPlaying} color={theme.accent} />
+                <MiniShazamBars
+                  active={isPlaying}
+                  color={theme.accent}
+                  trackId={currentTrack.id}
+                  localPath={currentTrack.localPath}
+                  duration={duration || currentTrack.duration || 0}
+                />
                 <View style={{ flexDirection: 'row', direction: 'ltr', alignItems: 'center', gap: 2 }}>
                   <TouchableOpacity
                     onPress={togglePlay}
