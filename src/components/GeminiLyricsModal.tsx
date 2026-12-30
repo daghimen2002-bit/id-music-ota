@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppState,
   Clipboard,
   Keyboard,
   KeyboardAvoidingView,
@@ -16,6 +17,7 @@ import { cleanTrackTitle, type Track } from '../types';
 import { getContrastTextColor, useAppTheme } from '../theme/ThemeContext';
 import { NativeBrowser } from '../services/native';
 import { buildGoogleLyricsSearchUrl } from '../services/geminiLyrics';
+import { cleanLyricsText } from '../services/lyrics';
 import { LiquidGlassLayer } from './LiquidGlass';
 import { GlobeSvgIcon } from './SettingsIcons';
 import { triggerTapHaptic } from '../utils/tapHaptics';
@@ -39,7 +41,10 @@ export const GeminiLyricsModal: React.FC<Props> = ({
   const { colors, isDark, accentColor } = useAppTheme();
   const [query, setQuery] = useState('');
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const [grabbedPreview, setGrabbedPreview] = useState<{ text: string; lineCount: number } | null>(null);
   const inputRef = useRef<TextInput | null>(null);
+  const openedBrowserRef = useRef(false);
+  const lastClipSnapshotRef = useRef('');
 
   const rowDir = isRTL ? ('row-reverse' as const) : ('row' as const);
   const txtAlign = isRTL ? ('right' as const) : ('left' as const);
@@ -50,6 +55,8 @@ export const GeminiLyricsModal: React.FC<Props> = ({
   useEffect(() => {
     if (!visible) return;
     setPasteNotice(null);
+    setGrabbedPreview(null);
+    openedBrowserRef.current = false;
     const title = track?.title ? cleanTrackTitle(track.title) : '';
     const artist = (track?.artist || '').trim();
     const initialQuery =
@@ -58,6 +65,26 @@ export const GeminiLyricsModal: React.FC<Props> = ({
         : title || artist;
     setQuery(initialQuery);
   }, [visible, track?.id, track?.title, track?.artist]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const sub = AppState.addEventListener('change', async (nextState) => {
+      if (nextState === 'active' && openedBrowserRef.current) {
+        openedBrowserRef.current = false;
+        try {
+          const clip = (await Clipboard.getString())?.trim() || '';
+          if (!clip || clip === lastClipSnapshotRef.current) return;
+          const cleaned = cleanLyricsText(clip);
+          const lines = cleaned.split('\n').filter((l) => l.trim().length > 0);
+          if (lines.length >= 4) {
+            setGrabbedPreview({ text: cleaned, lineCount: lines.length });
+            setPasteNotice(null);
+          }
+        } catch {}
+      }
+    });
+    return () => sub.remove();
+  }, [visible]);
 
   const { finalQuery, url: googleUrl } = useMemo(
     () => buildGoogleLyricsSearchUrl(query),
@@ -70,11 +97,17 @@ export const GeminiLyricsModal: React.FC<Props> = ({
     onClose();
   };
 
-  const handleSearchOnGoogle = () => {
+  const handleSearchOnGoogle = async () => {
     if (!googleUrl) return;
     inputRef.current?.blur();
     Keyboard.dismiss();
     triggerTapHaptic();
+    try {
+      lastClipSnapshotRef.current = (await Clipboard.getString())?.trim() || '';
+    } catch {
+      lastClipSnapshotRef.current = '';
+    }
+    openedBrowserRef.current = true;
     try {
       if (NativeBrowser?.isAvailable && NativeBrowser?.openBrowser) {
         NativeBrowser.openBrowser(googleUrl);
@@ -91,7 +124,8 @@ export const GeminiLyricsModal: React.FC<Props> = ({
     setPasteNotice(null);
     try {
       const clip = (await Clipboard.getString())?.trim() || '';
-      if (!clip) {
+      const cleaned = cleanLyricsText(clip);
+      if (!cleaned) {
         setPasteNotice(
           isRTL
             ? 'الحافظة فارغة — انسخ الكلمات من صفحة الويب أولاً.'
@@ -99,7 +133,7 @@ export const GeminiLyricsModal: React.FC<Props> = ({
         );
         return;
       }
-      onUseLyrics(clip);
+      onUseLyrics(cleaned);
       onClose();
     } catch {
       setPasteNotice(isRTL ? 'تعذّر قراءة الحافظة.' : 'Could not read clipboard.');
@@ -245,6 +279,78 @@ export const GeminiLyricsModal: React.FC<Props> = ({
               </Text>
             </TouchableOpacity>
           </View>
+
+          {grabbedPreview ? (
+            <View
+              style={{
+                borderRadius: 15,
+                borderCurve: 'continuous',
+                padding: 12,
+                backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.04)',
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: subtleBorder,
+                gap: 8,
+              }}>
+              <View style={{ flexDirection: rowDir, alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>
+                  {isRTL ? 'تم اكتشاف كلمات منسوخة' : 'Copied Lyrics Detected'}
+                </Text>
+                <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+                  {isRTL ? `${grabbedPreview.lineCount} سطر` : `${grabbedPreview.lineCount} lines`}
+                </Text>
+              </View>
+              <Text
+                numberOfLines={4}
+                style={{
+                  color: colors.textSecondary,
+                  fontSize: 12.5,
+                  lineHeight: 18,
+                  textAlign: txtAlign,
+                }}>
+                {grabbedPreview.text}
+              </Text>
+              <View style={{ flexDirection: rowDir, gap: 8, marginTop: 2 }}>
+                <TouchableOpacity
+                  activeOpacity={0.82}
+                  onPress={() => {
+                    triggerTapHaptic();
+                    onUseLyrics(grabbedPreview.text);
+                    onClose();
+                  }}
+                  style={{
+                    flex: 1.4,
+                    height: 36,
+                    borderRadius: 11,
+                    borderCurve: 'continuous',
+                    backgroundColor: accentColor,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <Text style={{ color: btnTextContrast, fontSize: 13.5, fontWeight: '600' }}>
+                    {isRTL ? 'حفظ ومزامنة' : 'Save Lyrics'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  activeOpacity={0.78}
+                  onPress={() => setGrabbedPreview(null)}
+                  style={{
+                    flex: 1,
+                    height: 36,
+                    borderRadius: 11,
+                    borderCurve: 'continuous',
+                    backgroundColor: chipBg,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: subtleBorder,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <Text style={{ color: colors.textSecondary, fontSize: 13.5, fontWeight: '500' }}>
+                    {isRTL ? 'إلغاء' : 'Cancel'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
 
           {pasteNotice ? (
             <Text style={{ color: colors.textMuted, fontSize: 12.5, textAlign: txtAlign }}>

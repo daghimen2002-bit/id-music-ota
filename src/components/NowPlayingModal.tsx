@@ -30,7 +30,7 @@ import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Ico
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
 import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
-import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { autoFetchLyricsCascade, cleanLyricsText, fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getContrastTextColor } from '../theme/ThemeContext';
 import LinearGradient from 'react-native-linear-gradient';
@@ -149,7 +149,12 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [autoSyncing, setAutoSyncing] = useState(false);
   const [autoSyncProgress, setAutoSyncProgress] = useState('');
   const [autoSyncStatusMsg, setAutoSyncStatusMsg] = useState<string | null>(null);
+  const [cascadeStatusText, setCascadeStatusText] = useState<string | null>(null);
+  const [cascadeRetryNonce, setCascadeRetryNonce] = useState(0);
   const syncRunIdRef = useRef(0);
+  const lastSyncHashRef = useRef('');
+  const pasteDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevDraftRef = useRef('');
   const trackRef = useRef(track);
   trackRef.current = track;
   const [showHapticPicker, setShowHapticPicker] = useState(false);
@@ -181,6 +186,11 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   useEffect(() => {
     setAutoSyncStatusMsg(null);
+    lastSyncHashRef.current = '';
+    if (pasteDebounceRef.current) {
+      clearTimeout(pasteDebounceRef.current);
+      pasteDebounceRef.current = null;
+    }
   }, [track?.id]);
 
   const LYRICS_EDITOR_ACCESSORY_ID = 'idmusic_lyrics_editor_accessory';
@@ -298,13 +308,18 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   const runAutoSync = async (targetTrack: Track | null, rawInput: string, manualTrigger = false) => {
     if (!targetTrack) return;
-    const cleanedPlain = rawInput
-      .replace(/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/g, '')
-      .trim();
+    const cleanedPlain = cleanLyricsText(
+      rawInput.replace(/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/g, ''),
+    );
     if (!cleanedPlain) {
       if (manualTrigger) {
         setAutoSyncStatusMsg(isRTL ? 'أضف كلمات الأغنية أولاً' : 'Add plain lyrics first');
       }
+      return;
+    }
+
+    const syncHash = `${targetTrack.id}:${cleanedPlain.length}:${cleanedPlain.slice(0, 48)}`;
+    if (!manualTrigger && lastSyncHashRef.current === syncHash) {
       return;
     }
 
@@ -325,6 +340,7 @@ export const NowPlayingModal: React.FC<Props> = ({
       return;
     }
 
+    lastSyncHashRef.current = syncHash;
     const runId = ++syncRunIdRef.current;
     setAutoSyncing(true);
     setAutoSyncStatusMsg(null);
@@ -366,19 +382,22 @@ export const NowPlayingModal: React.FC<Props> = ({
               : `Synced ${total} lines${rep > 0 ? ` · +${rep} repeated` : ''}`,
           );
         }
-      } else if (res.errorCode !== 'cancelled' && trackRef.current?.id === targetTrack.id) {
-        if (res.errorCode === 'no_local_file') {
-          if (manualTrigger) {
+      } else {
+        if (lastSyncHashRef.current === syncHash) lastSyncHashRef.current = '';
+        if (res.errorCode !== 'cancelled' && trackRef.current?.id === targetTrack.id) {
+          if (res.errorCode === 'no_local_file') {
+            if (manualTrigger || res.error) {
+              setAutoSyncStatusMsg(
+                isRTL
+                  ? 'نزّل الأغنية أولاً لتفعيل المزامنة التلقائية'
+                  : 'Download the track first to auto-sync lyrics',
+              );
+            }
+          } else {
             setAutoSyncStatusMsg(
-              isRTL
-                ? 'نزّل الأغنية أولاً لتفعيل المزامنة التلقائية'
-                : 'Download the track first to auto-sync lyrics',
+              res.error || (isRTL ? 'تعذرت المزامنة التلقائية' : 'Auto-sync failed'),
             );
           }
-        } else {
-          setAutoSyncStatusMsg(
-            res.error || (isRTL ? 'تعذرت المزامنة التلقائية' : 'Auto-sync failed'),
-          );
         }
       }
     } finally {
@@ -389,14 +408,49 @@ export const NowPlayingModal: React.FC<Props> = ({
     }
   };
 
+  const handleDraftChange = (next: string) => {
+    const prev = prevDraftRef.current;
+    prevDraftRef.current = next;
+    setDraft(next);
+
+    if (pasteDebounceRef.current) {
+      clearTimeout(pasteDebounceRef.current);
+      pasteDebounceRef.current = null;
+    }
+
+    if (!editingLyrics || !trackRef.current) return;
+    const prevLines = prev.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+    const nextLines = next.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+    const isBulkPaste =
+      (nextLines - prevLines >= 4 || (prev.trim().length < 20 && nextLines >= 4)) &&
+      parseLRC(next).length === 0;
+
+    if (isBulkPaste) {
+      const snapshot = next;
+      const target = trackRef.current;
+      pasteDebounceRef.current = setTimeout(() => {
+        pasteDebounceRef.current = null;
+        if (!target || trackRef.current?.id !== target.id) return;
+        const cleaned = cleanLyricsText(snapshot);
+        if (!cleaned || parseLRC(cleaned).length > 0) return;
+        onSaveLyrics(cleaned, target.id);
+        void runAutoSync(target, cleaned, false);
+      }, 1200);
+    }
+  };
+
   const saveDraftAndClose = () => {
     Keyboard.dismiss();
+    if (pasteDebounceRef.current) {
+      clearTimeout(pasteDebounceRef.current);
+      pasteDebounceRef.current = null;
+    }
     const target = track;
-    const savedText = draft;
+    const savedText = cleanLyricsText(draft);
     onSaveLyrics(savedText, target?.id);
     setShowLrcSearch(false);
     setEditingLyrics(false);
-    if (target && savedText.trim() && parseLRC(savedText).length === 0) {
+    if (target && savedText && parseLRC(savedText).length === 0) {
       void runAutoSync(target, savedText, false);
     }
   };
@@ -511,6 +565,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   };
 
   const openLyricsEditor = (initialText: string, prefill?: { title: string; artist: string }) => {
+    prevDraftRef.current = initialText;
     setDraft(initialText);
     setLrcSearchTitle(prefill?.title || (track ? cleanTrackTitle(track.title) : ''));
     setLrcSearchArtist(prefill?.artist || (track?.artist ? track.artist.trim() : ''));
@@ -699,18 +754,28 @@ export const NowPlayingModal: React.FC<Props> = ({
     lastScrolledIdx.current = -1;
   }, [track?.id]);
 
-  // Auto-fetch time-synced LRC lyrics from LRCLIB / Kugou / lyrics.ovh (or use saved custom lyrics)
+  // Auto-fetch time-synced LRC lyrics via multi-source background cascade (or use saved custom lyrics)
   useEffect(() => {
     if (!track) return;
     let alive = true;
+    const targetTrack = track;
     setLoadingLyrics(true);
+    setCascadeStatusText(null);
     setSyncedLines([]);
     setPlainLyrics('');
     setLyricsSource('none');
     lineLayouts.current = {};
     lastScrolledIdx.current = -1;
 
-    fetchSyncedLyrics(track, lyrics)
+    autoFetchLyricsCascade(targetTrack, {
+      customText: lyrics,
+      forceRetry: cascadeRetryNonce > 0,
+      isRTL,
+      onProgress: (msg) => {
+        if (alive) setCascadeStatusText(msg);
+      },
+      isCancelled: () => !alive,
+    })
       .then((res) => {
         if (!alive) return;
         setSyncedLines(res.synced);
@@ -719,15 +784,22 @@ export const NowPlayingModal: React.FC<Props> = ({
         if (typeof res.offsetSec === 'number' && res.offsetSec !== 0) {
           setLyricOffsetSec(res.offsetSec);
         }
+        if (res.synced.length === 0 && res.plain && res.plain.trim().length > 0 && res.source !== 'custom') {
+          onSaveLyrics(res.plain, targetTrack.id);
+          void runAutoSync(targetTrack, res.plain, false);
+        }
       })
       .finally(() => {
-        if (alive) setLoadingLyrics(false);
+        if (alive) {
+          setLoadingLyrics(false);
+          setCascadeStatusText(null);
+        }
       });
 
     return () => {
       alive = false;
     };
-  }, [track?.id, track?.title, track?.artist, lyrics]);
+  }, [track?.id, track?.title, track?.artist, lyrics, cascadeRetryNonce]);
 
   const [doubleTapSide, setDoubleTapSide] = useState<'left' | 'right' | null>(null);
   const lastTapRef = useRef<{ side: 'left' | 'right'; at: number }>({ side: 'left', at: 0 });
@@ -1359,12 +1431,31 @@ export const NowPlayingModal: React.FC<Props> = ({
                     </View>
                   ) : null}
 
+                  {editingLyrics && autoSyncing ? (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        marginBottom: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 10,
+                        backgroundColor: 'rgba(255,255,255,0.10)',
+                        alignSelf: isRTL ? 'flex-end' : 'flex-start',
+                      }}>
+                      <ActivityIndicator size="small" color={accent} />
+                      <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 12, fontWeight: '600' }}>
+                        {autoSyncProgress || (isRTL ? 'جاري المزامنة التلقائية...' : 'Auto-syncing...')}
+                      </Text>
+                    </View>
+                  ) : null}
                   <TextInput
                     multiline
                     scrollEnabled
                     textAlignVertical="top"
                     value={draft}
-                    onChangeText={setDraft}
+                    onChangeText={handleDraftChange}
                     inputAccessoryViewID={Platform.OS === 'ios' ? LYRICS_EDITOR_ACCESSORY_ID : undefined}
                     style={[styles.lyricsInput, { flex: 1, textAlign: isRTL ? 'right' : 'left' }]}
                     placeholderTextColor="#888"
@@ -1424,7 +1515,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={styles.centerEmpty}>
                   <ActivityIndicator color="#FFFFFF" size="large" />
                   <Text style={styles.emptyTxt}>
-                    {isRTL ? 'جاري البحث عن الكلمات المتزامنة...' : 'Finding synced lyrics...'}
+                    {cascadeStatusText || (isRTL ? 'جاري البحث عن الكلمات المتزامنة...' : 'Finding synced lyrics...')}
                   </Text>
                 </View>
               ) : syncedLines.length > 0 ? (
@@ -1519,7 +1610,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                   <Text style={styles.emptyTxt}>
                     {listeningAudio
                       ? isRTL ? 'جاري التعرّف عبر Shazam...' : 'Recognizing with Shazam...'
-                      : isRTL ? 'لم يتم العثور على كلمات مطابقة' : 'No matching lyrics found'}
+                      : isRTL ? 'لم يتم العثور على كلمات تلقائياً — جرب بحث Google' : "Couldn't find matching lyrics automatically"}
                   </Text>
                   {listenStatusMsg ? (
                     <Text style={{ color: identifiedTrack ? '#FFFFFFDD' : '#FFBF69', fontSize: 12.5, textAlign: 'center', paddingHorizontal: 14 }}>
@@ -1601,6 +1692,26 @@ export const NowPlayingModal: React.FC<Props> = ({
                     <GlobeSvgIcon size={14} color="#FFFFFF" />
                     <Text style={[styles.pillTxt, { fontSize: 13 }]}>
                       {isRTL ? 'بحث جوجل' : 'Search Google'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      setCascadeRetryNonce((n) => n + 1);
+                    }}
+                    style={[
+                      styles.pillBtn,
+                      {
+                        marginTop: 2,
+                        paddingHorizontal: 16,
+                        paddingVertical: 8,
+                        backgroundColor: 'rgba(255,255,255,0.06)',
+                        borderWidth: 0.6,
+                        borderColor: 'rgba(255,255,255,0.16)',
+                      },
+                    ]}>
+                    <Text style={[styles.pillTxt, { fontSize: 12.5, color: 'rgba(255,255,255,0.78)' }]}>
+                      {isRTL ? 'إعادة البحث التلقائي' : 'Retry Auto Search'}
                     </Text>
                   </TouchableOpacity>
                 </View>

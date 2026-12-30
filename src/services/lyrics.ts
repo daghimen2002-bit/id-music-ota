@@ -255,6 +255,27 @@ function cleanHomoglyphs(s: string): string {
     .replace(/і/g, 'i').replace(/І/g, 'I');
 }
 
+const LYRICS_CHROME_LINE_RE =
+  /^(?:source\s*:\s*.{1,60}|المصدر\s*:\s*.{1,60}|نبذة باستخدام الذكاء الاصطناعي|عرض المزيد|عرض أقل|وضع\s*AI|بإمكانك طرح أي سؤال|AI\s*Overview|Show\s+more|Show\s+less|Translate\s+to\s+.+|ترجمة\s+إلى\s+.+|Listen|استماع|Lyrics\s+provided\s+by\s+.+|Embed|Copy|Share|Print)$/i;
+
+/** Cleans pasted/grabbed lyrics by stripping attribution & Google UI chrome while keeping exact spelling and repeated lines intact. */
+export function cleanLyricsText(raw: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const cleanedLines = raw
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return true;
+      return !LYRICS_CHROME_LINE_RE.test(trimmed);
+    });
+  return cleanedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** Turns "@AmrDiab" -> "Amr Diab" cleanly without mangling normal names like "McCartney". */
 function expandHandle(raw: string): string {
   const s = (raw || '').trim();
@@ -697,10 +718,32 @@ async function fetchKugouSyncedLyrics(
  * Bilingual + phonetic-skeleton matching keeps local/Arabic/YouTube songs working accurately
  * while rejecting unrelated songs.
  */
-export async function fetchSyncedLyrics(track: Track, customText?: string): Promise<LyricsResult> {
+export interface LyricsCascadeOptions {
+  customText?: string;
+  forceRetry?: boolean;
+  isRTL?: boolean;
+  onProgress?: (statusText: string) => void;
+  isCancelled?: () => boolean;
+}
+
+export interface LyricsCascadeResult extends LyricsResult {
+  status: 'cached' | 'synced' | 'plain' | 'no_match' | 'retryable_error';
+}
+
+export async function fetchSyncedLyrics(
+  track: Track,
+  customText?: string,
+  cascadeOpts?: {
+    isRTL?: boolean;
+    onProgress?: (statusText: string) => void;
+    isCancelled?: () => boolean;
+    onTransientError?: () => void;
+  },
+): Promise<LyricsResult> {
   if (customText && !isJunkSavedLyrics(customText)) {
-    const parsed = parseLRC(customText);
-    return { synced: parsed, plain: customText.trim(), source: 'custom' };
+    const cleanedCustom = cleanLyricsText(customText);
+    const parsed = parseLRC(cleanedCustom);
+    return { synced: parsed, plain: cleanedCustom, source: 'custom' };
   }
 
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
@@ -729,6 +772,11 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     }
   }
 
+  if (cascadeOpts?.isCancelled?.()) return { synced: [], plain: '', source: 'none' };
+  cascadeOpts?.onProgress?.(
+    cascadeOpts.isRTL ? 'جاري البحث في LRCLIB...' : 'Searching LRCLIB...',
+  );
+
   const dur = track.duration && track.duration > 30 ? track.duration : undefined;
 
   // Build clean (title, artist) candidate pairs to handle:
@@ -743,18 +791,25 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   const artistFromRaw = cleanChannelArtist(primaryExt.artist);
 
   const pairs: Array<{ title: string; artist: string }> = [];
-  const pushPair = (t: string, a: string) => {
-    const ct = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(t))).trim();
-    const ca = cleanChannelArtist(a);
+  const addPairEntry = (ct: string, ca: string) => {
     if (!ct) return;
     if (!pairs.some((p) => normText(p.title) === normText(ct) && normText(p.artist) === normText(ca))) {
       pairs.push({ title: ct, artist: ca });
     }
+  };
+  const pushPair = (t: string, a: string) => {
+    const ct = cleanHomoglyphs(stripNoise(cleanFilenameForLookup(t))).trim();
+    const ca = cleanChannelArtist(a);
+    if (!ct) return;
+    addPairEntry(ct, ca);
     const stripped = stripRemixSuffix(ct);
     if (stripped && stripped.length >= 2 && normText(stripped) !== normText(ct)) {
-      if (!pairs.some((p) => normText(p.title) === normText(stripped) && normText(p.artist) === normText(ca))) {
-        pairs.push({ title: stripped, artist: ca });
-      }
+      addPairEntry(stripped, ca);
+    }
+    if (/[\u0600-\u06FF]/.test(ct + ca)) {
+      const arT = ct.replace(/[\u064B-\u065F\u0670\u0640]/g, '').replace(/\s+/g, ' ').trim();
+      const arA = ca.replace(/[\u064B-\u065F\u0670\u0640]/g, '').replace(/\s+/g, ' ').trim();
+      if (arT !== ct || arA !== ca) addPairEntry(arT, arA);
     }
   };
 
@@ -1061,14 +1116,30 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     }
   };
 
+  if (cascadeOpts?.isCancelled?.()) return { synced: [], plain: '', source: 'none' };
+  cascadeOpts?.onProgress?.(
+    cascadeOpts.isRTL
+      ? 'جاري البحث في Kugou وNetEase وYouTube Music...'
+      : 'Searching Kugou, NetEase, YouTube Music...',
+  );
+
   // Tier 1 Parallel Race: Kugou, YTM MPLYt_, NetEase (script-guarded), lyrics.ovh (tight 4s timeouts!)
-  const kugouPairs = [...canonCandidates, ...pairs.filter((p) => Boolean(p.artist))];
+  const kugouPairs: Array<{ title: string; artist: string }> = [];
+  for (const cand of [...canonCandidates, ...pairs.filter((p) => Boolean(p.artist))]) {
+    if (
+      !kugouPairs.some(
+        (x) => normText(x.title) === normText(cand.title) && normText(x.artist) === normText(cand.artist),
+      )
+    ) {
+      kugouPairs.push(cand);
+    }
+  }
   const ytTitle = (titleFromRaw || cleanTrackTitle(track.title || '')).trim();
   const ytArtist = (artistFromRaw || (isPlaceholderFallbackArtistEarly(track.artist || '') ? '' : (track.artist || ''))).trim();
   const ytVid = track.youtubeVideoId || '';
 
   const FALLBACK_PLACEHOLDER_ARTIST_RE =
-    /^(?:bad|unknown|various|various\s*artists|artist|none|null|n\/a|na|test|sample|demo|track|song|audio|music|mp3|m4a|wav|untitled|no\s*artist|default|user|admin|me|imported|local|downloaded|offline|online|غير\s*معروف|مجهول|فنان|متنوع)$/i;
+    /^(?:bad|unknown|various|various\s*artists|artist|none|null|n\/a|na|test|sample|demo|track|song|audio|music|mp3|m4a|wav|untitled|no\s*artist|default|user|admin|me|imported|local|downloaded|offline|online|saved\s*video|غير\s*معروف|مجهول|فنان|متنوع)$/i;
   const isPlaceholderFallbackArtist = (rawArtist: string): boolean => {
     const clean = normText(cleanChannelArtist(rawArtist || '') || rawArtist || '');
     return !clean || clean.length < 2 || FALLBACK_PLACEHOLDER_ARTIST_RE.test(clean);
@@ -1076,21 +1147,27 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
 
   const racePromises: Array<Promise<{ synced?: LyricLine[]; rawSynced?: string; plain: string; source: LyricsResult['source'] } | null>> = [];
 
-  // Kugou candidate #1
-  if (kugouPairs[0]) {
-    const kp = kugouPairs[0];
+  // Kugou top 2 candidate pairs (canonical + cleaned/swapped)
+  if (kugouPairs.length > 0) {
+    const topKugou = kugouPairs.slice(0, 2);
     racePromises.push(
-      fetchKugouSyncedLyrics(kp.title, kp.artist, dur)
-        .then((kg) => {
-          if (kg && kg.rawSynced.trim().length > 20 && passesScriptGuard(kg.plain || kg.rawSynced)) {
-            return { synced: parseLRC(kg.rawSynced), rawSynced: kg.rawSynced, plain: kg.plain, source: 'kugou' as const };
+      (async () => {
+        for (const kp of topKugou) {
+          if (cascadeOpts?.isCancelled?.()) return null;
+          try {
+            const kg = await fetchKugouSyncedLyrics(kp.title, kp.artist, dur);
+            if (kg && kg.rawSynced.trim().length > 20 && passesScriptGuard(kg.plain || kg.rawSynced)) {
+              return { synced: parseLRC(kg.rawSynced), rawSynced: kg.rawSynced, plain: kg.plain, source: 'kugou' as const };
+            }
+            if (kg && kg.plain.trim().length > 20 && !isJunkSavedLyrics(kg.plain) && passesScriptGuard(kg.plain)) {
+              return { plain: kg.plain.trim(), source: 'kugou' as const };
+            }
+          } catch {
+            cascadeOpts?.onTransientError?.();
           }
-          if (kg && kg.plain.trim().length > 20 && !isJunkSavedLyrics(kg.plain) && passesScriptGuard(kg.plain)) {
-            return { plain: kg.plain.trim(), source: 'kugou' as const };
-          }
-          return null;
-        })
-        .catch(() => null),
+        }
+        return null;
+      })(),
     );
   }
 
@@ -1104,7 +1181,10 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
           }
           return null;
         })
-        .catch(() => null),
+        .catch(() => {
+          cascadeOpts?.onTransientError?.();
+          return null;
+        }),
     );
   }
 
@@ -1113,41 +1193,52 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
     racePromises.push(
       fetchNetEaseSynced(ytTitle, ytArtist)
         .then((ne) => (ne ? { synced: parseLRC(ne.rawSynced), rawSynced: ne.rawSynced, plain: ne.plain, source: 'kugou' as const } : null))
-        .catch(() => null),
+        .catch(() => {
+          cascadeOpts?.onTransientError?.();
+          return null;
+        }),
     );
   }
 
-  // lyrics.ovh (requires non-placeholder artist)
+  // lyrics.ovh (requires non-placeholder artist; tries primary + canonical/cleaned fallback)
   if (!isPlaceholderFallbackArtist(track.artist || '') && !isPlaceholderFallbackArtist(artistFromRaw)) {
     const expectedTitle = titleFromRaw || cleanTrackTitle(track.title);
-    const op = kugouPairs.find(
-      (c) =>
-        Boolean(c.artist && c.title) &&
-        !isPlaceholderFallbackArtist(c.artist) &&
-        titleMatches(c.title, expectedTitle, 0.78) &&
-        (!artistFromRaw || artistMatches(c.artist, c.title, artistFromRaw)),
-    );
-    if (op) {
+    const ovhCandidates = kugouPairs
+      .filter(
+        (c) =>
+          Boolean(c.artist && c.title) &&
+          !isPlaceholderFallbackArtist(c.artist) &&
+          titleMatches(c.title, expectedTitle, 0.78) &&
+          (!artistFromRaw || artistMatches(c.artist, c.title, artistFromRaw)),
+      )
+      .slice(0, 2);
+    if (ovhCandidates.length > 0) {
       racePromises.push(
-        fetchJSON(
-          `https://api.lyrics.ovh/v1/${encodeURIComponent(op.artist)}/${encodeURIComponent(op.title)}`,
-          4000,
-        )
-          .then((ovh) => {
-            const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
-            const ovhLines = ovhText.split(/\r?\n/).filter((l: string) => l.trim().length > 0);
-            if (
-              ovhText.length > 50 &&
-              ovhLines.length >= 4 &&
-              !/lyrics?\s+not\s+found/i.test(ovhText) &&
-              !isJunkSavedLyrics(ovhText) &&
-              passesScriptGuard(ovhText)
-            ) {
-              return { plain: ovhText, source: 'lyricsovh' as const };
+        (async () => {
+          for (const op of ovhCandidates) {
+            if (cascadeOpts?.isCancelled?.()) return null;
+            try {
+              const ovh = await fetchJSON(
+                `https://api.lyrics.ovh/v1/${encodeURIComponent(op.artist)}/${encodeURIComponent(op.title)}`,
+                4000,
+              );
+              const ovhText = typeof ovh?.lyrics === 'string' ? ovh.lyrics.trim() : '';
+              const ovhLines = ovhText.split(/\r?\n/).filter((l: string) => l.trim().length > 0);
+              if (
+                ovhText.length > 50 &&
+                ovhLines.length >= 4 &&
+                !/lyrics?\s+not\s+found/i.test(ovhText) &&
+                !isJunkSavedLyrics(ovhText) &&
+                passesScriptGuard(ovhText)
+              ) {
+                return { plain: cleanLyricsText(ovhText), source: 'lyricsovh' as const };
+              }
+            } catch {
+              cascadeOpts?.onTransientError?.();
             }
-            return null;
-          })
-          .catch(() => null),
+          }
+          return null;
+        })(),
       );
     }
   }
@@ -1166,7 +1257,7 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   }
 
   // Tier 2 Fallback: YouTube Captions / TimedText (if known videoId has subtitles!)
-  if (ytVid) {
+  if (ytVid && !cascadeOpts?.isCancelled?.()) {
     const cap = await fetchYouTubeCaptionsLyrics(ytVid);
     if (cap) {
       await saveCacheEntry(cacheKeys, { rawSynced: cap.rawSynced, plain: cap.plain, src: 'kugou', sig });
@@ -1180,6 +1271,89 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   }
 
   return { synced: [], plain: '', source: 'none' };
+}
+
+const CASCADE_MISS_COOLDOWN_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Persistent non-blocking multi-source background lyrics cascade:
+ * 1) Custom / cached lyrics
+ * 2) Synced LRC across LRCLIB, Kugou, NetEase, YouTube Captions with cleaned/swapped/Arabic variants
+ * 3) Plain lyrics across LRCLIB, Kugou, YTM, lyrics.ovh
+ * 4) Bounded 1-time retry on transient error + 12h soft cooldown on clean no-match
+ */
+export async function autoFetchLyricsCascade(
+  track: Track,
+  opts?: LyricsCascadeOptions,
+): Promise<LyricsCascadeResult> {
+  if (opts?.customText && !isJunkSavedLyrics(opts.customText)) {
+    const cleanedCustom = cleanLyricsText(opts.customText);
+    return {
+      synced: parseLRC(cleanedCustom),
+      plain: cleanedCustom,
+      source: 'custom',
+      status: 'cached',
+    };
+  }
+
+  const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
+  const cooldownKey = `idmusic_lrc_miss_${sig}`;
+
+  if (!opts?.forceRetry && sig !== '|') {
+    try {
+      const lastMissRaw = FastKV.getString(cooldownKey);
+      const lastMissTs = lastMissRaw ? Number(lastMissRaw) : 0;
+      if (lastMissTs > 0 && Date.now() - lastMissTs < CASCADE_MISS_COOLDOWN_MS) {
+        return { synced: [], plain: '', source: 'none', status: 'no_match' };
+      }
+    } catch {}
+  }
+
+  let sawTransientError = false;
+  const runOnce = () =>
+    fetchSyncedLyrics(track, undefined, {
+      isRTL: opts?.isRTL,
+      onProgress: opts?.onProgress,
+      isCancelled: opts?.isCancelled,
+      onTransientError: () => {
+        sawTransientError = true;
+      },
+    });
+
+  let res = await runOnce();
+  if (opts?.isCancelled?.()) {
+    return { synced: [], plain: '', source: 'none', status: 'no_match' };
+  }
+
+  if (res.source === 'none' && sawTransientError) {
+    opts?.onProgress?.(
+      opts?.isRTL ? 'إعادة محاولة البحث عن الكلمات...' : 'Retrying lyrics search...',
+    );
+    await new Promise((r) => setTimeout(r, 1800));
+    if (opts?.isCancelled?.()) {
+      return { synced: [], plain: '', source: 'none', status: 'no_match' };
+    }
+    sawTransientError = false;
+    res = await runOnce();
+  }
+
+  if (res.synced.length > 0) {
+    try { FastKV.delete(cooldownKey); } catch {}
+    return { ...res, status: 'synced' };
+  }
+  if (res.plain && res.plain.trim().length > 0) {
+    try { FastKV.delete(cooldownKey); } catch {}
+    return { ...res, status: 'plain' };
+  }
+
+  if (sawTransientError) {
+    return { ...res, status: 'retryable_error' };
+  }
+
+  try {
+    if (sig !== '|') FastKV.set(cooldownKey, String(Date.now()));
+  } catch {}
+  return { ...res, status: 'no_match' };
 }
 
 function isPlaceholderFallbackArtistEarly(rawArtist: string): boolean {

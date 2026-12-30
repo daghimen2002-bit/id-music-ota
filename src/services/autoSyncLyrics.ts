@@ -1,5 +1,6 @@
 import type { Track } from '../types';
 import { getSavedGeminiModel, loadGeminiApiKey } from './geminiLyrics';
+import { cleanLyricsText } from './lyrics';
 import { NativeAudioTools, NativeFileSystem } from './nativeV3';
 
 const CHUNK_LEN_SEC = 65;
@@ -49,7 +50,7 @@ function formatLRCTimestamp(sec: number): string {
 export function extractPlainLyricLines(raw: string): string[] {
   const tagRe = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
   const wordTagRe = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>/g;
-  return (raw || '')
+  return cleanLyricsText(raw || '')
     .split(/\r?\n/)
     .map((line) => line.replace(tagRe, '').replace(wordTagRe, '').replace(/\s+/g, ' ').trim())
     .filter(Boolean);
