@@ -837,6 +837,7 @@ function AppInner() {
     loadGeminiApiKey()
       .then((k) => {
         if (k) {
+          setGeminiKeyDraft(k);
           setGeminiKeySaved(true);
         }
       })
@@ -6824,7 +6825,7 @@ function AppInner() {
                           const clean = geminiKeyDraft.trim();
                           if (!clean) return;
                           await saveGeminiApiKey(clean);
-                          setGeminiKeyDraft('');
+                          setGeminiKeyDraft(clean);
                           setGeminiKeySaved(true);
                           setGeminiSavedFlash(true);
                           if (geminiSaveTimerRef.current) clearTimeout(geminiSaveTimerRef.current);
@@ -6852,6 +6853,7 @@ function AppInner() {
                             await clearGeminiApiKey();
                             setGeminiKeyDraft('');
                             setGeminiKeySaved(false);
+                            setGeminiKeyVisible(false);
                             setGeminiSavedFlash(false);
                           }}
                           style={{

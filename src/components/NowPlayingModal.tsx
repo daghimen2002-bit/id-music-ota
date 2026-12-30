@@ -149,16 +149,19 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [showShareLyrics, setShowShareLyrics] = useState(false);
   const [showGeminiLyrics, setShowGeminiLyrics] = useState(false);
   const [autoSyncing, setAutoSyncing] = useState(false);
+  const [autoSyncTrackId, setAutoSyncTrackId] = useState<string | null>(null);
   const [autoSyncProgress, setAutoSyncProgress] = useState('');
   const [autoSyncStatusMsg, setAutoSyncStatusMsg] = useState<string | null>(null);
   const [cascadeStatusText, setCascadeStatusText] = useState<string | null>(null);
   const [cascadeRetryNonce, setCascadeRetryNonce] = useState(0);
   const syncRunIdRef = useRef(0);
   const lastSyncHashRef = useRef('');
+  const attemptedAutoSyncRef = useRef<Set<string>>(new Set());
   const pasteDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevDraftRef = useRef('');
   const trackRef = useRef(track);
   trackRef.current = track;
+  const isSyncingThisTrack = Boolean(autoSyncing && autoSyncTrackId && autoSyncTrackId === track?.id);
   const [showHapticPicker, setShowHapticPicker] = useState(false);
   const [draft, setDraft] = useState('');
   const [showLrcSearch, setShowLrcSearch] = useState(false);
@@ -321,7 +324,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     }
 
     const syncHash = `${targetTrack.id}:${cleanedPlain.length}:${cleanedPlain.slice(0, 48)}`;
-    if (!manualTrigger && lastSyncHashRef.current === syncHash) {
+    if (!manualTrigger && (lastSyncHashRef.current === syncHash || attemptedAutoSyncRef.current.has(syncHash))) {
       return;
     }
 
@@ -343,7 +346,9 @@ export const NowPlayingModal: React.FC<Props> = ({
     }
 
     lastSyncHashRef.current = syncHash;
+    attemptedAutoSyncRef.current.add(syncHash);
     const runId = ++syncRunIdRef.current;
+    setAutoSyncTrackId(targetTrack.id);
     setAutoSyncing(true);
     setAutoSyncStatusMsg(null);
     setAutoSyncProgress(isRTL ? 'جاري تجهيز المقاطع...' : 'Preparing audio...');
@@ -354,7 +359,7 @@ export const NowPlayingModal: React.FC<Props> = ({
         plainLyrics: cleanedPlain,
         apiKey: key,
         onProgress: (done, total) => {
-          if (syncRunIdRef.current === runId && trackRef.current?.id === targetTrack.id) {
+          if (syncRunIdRef.current === runId) {
             setAutoSyncProgress(
               isRTL
                 ? `جاري مزامنة الصوت (${done}/${total})...`
@@ -362,10 +367,7 @@ export const NowPlayingModal: React.FC<Props> = ({
             );
           }
         },
-        isCancelled: () => syncRunIdRef.current !== runId,
       });
-
-      if (syncRunIdRef.current !== runId && !res.ok) return;
 
       if (res.ok && res.lrc) {
         onSaveLyrics(res.lrc, targetTrack.id);
@@ -405,6 +407,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     } finally {
       if (syncRunIdRef.current === runId) {
         setAutoSyncing(false);
+        setAutoSyncTrackId(null);
         setAutoSyncProgress('');
       }
     }
@@ -800,9 +803,13 @@ export const NowPlayingModal: React.FC<Props> = ({
         if (typeof res.offsetSec === 'number' && res.offsetSec !== 0) {
           setLyricOffsetSec(res.offsetSec);
         }
-        if (res.synced.length === 0 && res.plain && res.plain.trim().length > 0 && res.source !== 'custom') {
-          onSaveLyrics(res.plain, targetTrack.id);
-          void runAutoSync(targetTrack, res.plain, false);
+        if (res.synced.length === 0 && res.plain && res.plain.trim().length > 0) {
+          if (res.source !== 'custom') {
+            onSaveLyrics(res.plain, targetTrack.id);
+          }
+          if (targetTrack.localPath || targetTrack.localFileName || targetTrack.isOffline) {
+            void runAutoSync(targetTrack, res.plain, false);
+          }
         }
       })
       .finally(() => {
@@ -1136,7 +1143,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                     {!editingLyrics && (syncedLines.length > 0 || plainLyrics.trim().length > 0) && (
                       <>
                         <TouchableOpacity
-                          disabled={autoSyncing}
+                          disabled={isSyncingThisTrack}
                           onPress={() => {
                             const raw = syncedLines.length > 0
                               ? syncedLines.map((l) => l.text).join('\n')
@@ -1150,14 +1157,14 @@ export const NowPlayingModal: React.FC<Props> = ({
                               alignItems: 'center',
                               gap: 5,
                               borderWidth: 0.8,
-                              borderColor: autoSyncing ? accent : 'rgba(255,255,255,0.22)',
-                              backgroundColor: autoSyncing ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.12)',
-                              opacity: autoSyncing ? 0.78 : 1,
+                              borderColor: isSyncingThisTrack ? accent : 'rgba(255,255,255,0.22)',
+                              backgroundColor: isSyncingThisTrack ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.12)',
+                              opacity: isSyncingThisTrack ? 0.78 : 1,
                             },
                           ]}>
-                          <WaveformSvgIcon size={13} color={autoSyncing ? accent : '#FFFFFF'} />
+                          <WaveformSvgIcon size={13} color={isSyncingThisTrack ? accent : '#FFFFFF'} />
                           <Text style={styles.pillTxt}>
-                            {autoSyncing
+                            {isSyncingThisTrack
                               ? (isRTL ? 'جاري المزامنة...' : 'Syncing...')
                               : (isRTL ? 'مزامنة تلقائية' : 'Auto-Sync')}
                           </Text>
@@ -1202,7 +1209,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                   </View>
                 </View>
 
-                {(autoSyncing || autoSyncStatusMsg) && !editingLyrics && (
+                {(isSyncingThisTrack || autoSyncStatusMsg) && !editingLyrics && (
                   <View
                     style={{
                       flexDirection: 'row',
@@ -1218,7 +1225,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                       gap: 8,
                     }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
-                      {autoSyncing ? (
+                      {isSyncingThisTrack ? (
                         <ActivityIndicator size="small" color={accent} />
                       ) : (
                         <WaveformSvgIcon size={14} color={accent} />
@@ -1231,10 +1238,10 @@ export const NowPlayingModal: React.FC<Props> = ({
                           fontSize: 12,
                           fontWeight: '600',
                         }}>
-                        {autoSyncing ? autoSyncProgress : autoSyncStatusMsg}
+                        {isSyncingThisTrack ? autoSyncProgress : autoSyncStatusMsg}
                       </Text>
                     </View>
-                    {!autoSyncing && autoSyncStatusMsg && (
+                    {!isSyncingThisTrack && autoSyncStatusMsg && (
                       <TouchableOpacity
                         onPress={() => setAutoSyncStatusMsg(null)}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -1447,7 +1454,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                     </View>
                   ) : null}
 
-                  {editingLyrics && autoSyncing ? (
+                  {editingLyrics && isSyncingThisTrack ? (
                     <View
                       style={{
                         flexDirection: 'row',
