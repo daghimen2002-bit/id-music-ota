@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Image, Platform, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, StyleSheet, View } from 'react-native';
 import FastImage from 'react-native-fast-image';
 import { isCleanArtworkURL } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
+import { MusicNoteSvgIcon } from './SettingsIcons';
 import {
   cacheArtworkNatively,
   getCachedArtworkUri,
@@ -30,10 +31,10 @@ export const Artwork: React.FC<Props> = React.memo(({
   width,
   height,
   radius = 10,
-  accent = '#FA2D48',
+  accent: _accent = '#FA2D48',
   iconSize = 22,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const [failed, setFailed] = useState(false);
   const [localUri, setLocalUri] = useState<string | undefined>(() => getCachedArtworkUri(uri));
 
@@ -126,8 +127,8 @@ export const Artwork: React.FC<Props> = React.memo(({
           />
         )
       ) : (
-        <View style={[styles.fallback, { backgroundColor: accent + '26' }]}>
-          <Text style={{ fontSize: iconSize, color: accent }}>♫</Text>
+        <View style={[styles.fallback, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.08)' }]}>
+          <MusicNoteSvgIcon size={iconSize} color={colors.textMuted} />
         </View>
       )}
     </View>

@@ -35,16 +35,16 @@ import {
   ArchiveIcon,
   CheckIcon,
   ChevronIcon,
+  DownloadArrowIcon,
   FaceIdIcon,
   GlobeSvgIcon,
   HardDriveIcon,
-  MoonIcon,
   RefreshIcon,
   SettingsIconBadge,
   SparklesSvgIcon,
   SpotlightSvgIcon,
-  SunIcon,
   TrashSvgIcon,
+  WaveformSvgIcon,
   WifiSvgIcon,
   YoutubeMusicSvgIcon,
 } from './src/components/SettingsIcons';
@@ -145,7 +145,7 @@ import {
   saveCachedYouTubeMusicPersonalTracks,
   savePersistedYouTubeMusicCookies,
 } from './src/services/ytmHistory';
-import { IOS_COLOR_GRID, ThemeProvider, applyThemePrefs, getColorName, isLightColor, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
+import { ThemeProvider, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
   GENRES,
@@ -791,11 +791,7 @@ function AppInner() {
   const TAB_BAR_HEIGHT = 60;
   const TAB_BAR_BOTTOM_OFFSET = isTablet ? 16 : winH >= 812 ? 22 : 10;
   const MINI_BOTTOM_OFFSET = TAB_BAR_BOTTOM_OFFSET + TAB_BAR_HEIGHT + 8;
-  const { prefs: themePrefs, isDark, colors, accentColor, activeAccentPreset, setColorMode, setAccentColor, setOverrideAccent } = useAppTheme();
-  const [showAccentPicker, setShowAccentPicker] = useState(false);
-  const [dynamicAccent, setDynamicAccent] = useState<boolean>(() => {
-    try { return FastKV.getString('idmusic_dynamic_accent_v1') === '1'; } catch { return false; }
-  });
+  const { isDark, colors, accentColor } = useAppTheme();
   const [crossfadeSec, setCrossfadeSec] = useState<0 | 3 | 5>(() => {
     try {
       const v = Number(FastKV.getString('idmusic_crossfade_sec_v1'));
@@ -815,37 +811,18 @@ function AppInner() {
   }, [crossfadeSec]);
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const theme = useMemo(
-    () => applyThemePrefs(THEMES[state.themeStyle], themePrefs, accentColor),
-    [state.themeStyle, themePrefs, accentColor],
+    () => ({
+      ...THEMES[state.themeStyle],
+      accent: accentColor,
+      bg: colors.bg,
+      card: colors.card,
+      border: colors.border,
+      tabBar: colors.tabBar,
+    }),
+    [state.themeStyle, colors, accentColor],
   );
   const s = useMemo(() => getStrings(state.language), [state.language]);
   const isRTL = state.language === 'ar';
-
-  // #9 Dynamic Accent — adapt app accent color to current track artwork when enabled
-  useEffect(() => {
-    if (!dynamicAccent) {
-      setOverrideAccent(null);
-      return;
-    }
-    const art = currentTrack?.artworkURL;
-    if (!art || !NativeAudioTools?.extractDominantColors) {
-      setOverrideAccent(null);
-      return;
-    }
-    let active = true;
-    NativeAudioTools.extractDominantColors(art)
-      .then((res: any) => {
-        if (!active || !res) return;
-        const candidate = [res.primary, res.secondary].find(
-          (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
-        );
-        if (candidate) {
-          setOverrideAccent(candidate);
-        }
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [dynamicAccent, currentTrack?.id, currentTrack?.artworkURL, setOverrideAccent]);
 
   // #12 Instant offline/library search matches while typing (zero network latency)
   const instantLibraryMatches = useMemo(() => {
@@ -4072,7 +4049,6 @@ function AppInner() {
     const renderQuickPill = (
       key: string,
       label: string,
-      iconBg: string,
       icon: React.ReactNode,
       onPress: () => void,
       active?: boolean,
@@ -4087,34 +4063,24 @@ function AppInner() {
         }}
         style={{
           flex: 1,
-          borderRadius: 20,
+          borderRadius: 16,
           borderCurve: 'continuous',
-          backgroundColor: active && activeColor ? activeColor + '1F' : quickBg,
+          backgroundColor: active && activeColor ? activeColor + '16' : quickBg,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: active && activeColor ? activeColor + '55' : quickBorder,
+          borderColor: active && activeColor ? activeColor + '44' : quickBorder,
           paddingVertical: 12,
           paddingHorizontal: 6,
           alignItems: 'center',
           justifyContent: 'center',
-          gap: 7,
+          gap: 6,
         }}>
-        <View
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 18,
-            backgroundColor: iconBg,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}>
-          {icon}
-        </View>
+        <View style={{ height: 22, alignItems: 'center', justifyContent: 'center' }}>{icon}</View>
         <Text
           numberOfLines={1}
           style={{
             color: active && activeColor ? activeColor : colors.text,
-            fontSize: 12,
-            fontWeight: '700',
+            fontSize: 12.5,
+            fontWeight: '500',
             textAlign: 'center',
           }}>
           {label}
@@ -4125,7 +4091,6 @@ function AppInner() {
     const listActions: Array<{
       key: string;
       label: string;
-      badgeBg: string;
       icon: React.ReactNode;
       onPress: () => void;
       labelColor?: string;
@@ -4133,8 +4098,7 @@ function AppInner() {
       {
         key: 'download_ext',
         label: isRTL ? 'تحميل' : 'Download',
-        badgeBg: isDark ? 'rgba(34,197,94,0.22)' : 'rgba(22,163,74,0.13)',
-        icon: <Text style={{ fontSize: 15, fontWeight: '800', color: isDark ? '#4ADE80' : '#16A34A' }}>↓</Text>,
+        icon: <DownloadArrowIcon size={20} color={colors.text} />,
         onPress: () => {
           const sourceUrl = getCopyableSourceUrl(resolved);
           if (sourceUrl) {
@@ -4169,8 +4133,7 @@ function AppInner() {
       {
         key: 'play_next',
         label: isRTL ? 'تشغيل التالي' : 'Play Next',
-        badgeBg: isDark ? 'rgba(10,132,255,0.22)' : 'rgba(10,132,255,0.12)',
-        icon: <NextIcon size={15} color={isDark ? '#60A5FA' : '#0A84FF'} />,
+        icon: <NextIcon size={19} color={colors.text} />,
         onPress: () => {
           handlePlayNext(resolved);
           setContextMenuTrack(null);
@@ -4179,8 +4142,7 @@ function AppInner() {
       {
         key: 'edit',
         label: isRTL ? 'تعديل بيانات الأغنية' : 'Edit Track Info',
-        badgeBg: isDark ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.12)',
-        icon: <EditPencilIcon size={16} color={isDark ? '#C084FC' : '#9333EA'} />,
+        icon: <EditPencilIcon size={19} color={colors.text} />,
         onPress: () => openTrackEdit(resolved),
       },
     ];
@@ -4189,8 +4151,7 @@ function AppInner() {
       listActions.push({
         key: 'select',
         label: isRTL ? 'تحديد عدة أغاني' : 'Select Multiple',
-        badgeBg: isDark ? 'rgba(52,199,89,0.22)' : 'rgba(22,163,74,0.12)',
-        icon: <SelectCheckIcon size={15} color={isDark ? '#4ADE80' : '#16A34A'} />,
+        icon: <SelectCheckIcon size={19} color={colors.text} />,
         onPress: () => {
           const targetId = (offlineMatch || resolved).id;
           setContextMenuTrack(null);
@@ -4204,8 +4165,7 @@ function AppInner() {
       listActions.push({
         key: 'copy',
         label: isRTL ? 'نسخ الرابط' : 'Copy Link',
-        badgeBg: isDark ? 'rgba(20,184,166,0.22)' : 'rgba(13,148,136,0.12)',
-        icon: <CopyLinkIcon size={15} color={isDark ? '#2DD4BF' : '#0D9488'} />,
+        icon: <CopyLinkIcon size={19} color={colors.text} />,
         onPress: handleCopyLinkTilePress,
       });
     }
@@ -4214,8 +4174,7 @@ function AppInner() {
       listActions.push({
         key: 'play_original',
         label: isRTL ? 'التشغيل من المصدر الأصلي' : 'Play Original',
-        badgeBg: isDark ? theme.accent + '2E' : theme.accent + '1A',
-        icon: <PlayIcon size={14} color={theme.accent} />,
+        icon: <PlayIcon size={17} color={colors.text} />,
         onPress: () => {
           setContextMenuTrack(null);
           playTrack(resolved, undefined, { forceOriginal: true });
@@ -4227,8 +4186,7 @@ function AppInner() {
       listActions.push({
         key: 'save_photos',
         label: isRTL ? 'حفظ الفيديو في الصور' : 'Save Video to Photos',
-        badgeBg: isDark ? 'rgba(56,189,248,0.22)' : 'rgba(2,132,199,0.12)',
-        icon: <Text style={{ fontSize: 14, fontWeight: '700', color: isDark ? '#38BDF8' : '#0284C7' }}>↓</Text>,
+        icon: <DownloadArrowIcon size={20} color={colors.text} />,
         onPress: async () => {
           setContextMenuTrack(null);
           try {
@@ -4256,15 +4214,19 @@ function AppInner() {
             {
               backgroundColor: 'transparent',
               overflow: 'hidden',
-              borderRadius: 28,
+              borderRadius: 24,
               borderCurve: 'continuous',
               paddingHorizontal: 16,
-              paddingTop: 14,
+              paddingTop: 12,
               paddingBottom: 16,
               gap: 12,
+              shadowColor: '#000000',
+              shadowOpacity: isDark ? 0.42 : 0.14,
+              shadowRadius: 22,
+              shadowOffset: { width: 0, height: 10 },
             },
           ]}>
-          <LiquidGlassLayer isDark={isDark} radius={28} variant="sheet" />
+          <LiquidGlassLayer isDark={isDark} radius={24} variant="sheet" />
 
           {/* Subtle drag handle */}
           <View
@@ -4273,7 +4235,7 @@ function AppInner() {
               width: 36,
               height: 4,
               borderRadius: 2,
-              backgroundColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.16)',
+              backgroundColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,67,0.18)',
               marginBottom: -2,
             }}
           />
@@ -4290,23 +4252,23 @@ function AppInner() {
             }}>
             <View
               style={{
-                borderRadius: 13,
+                borderRadius: 8,
                 borderCurve: 'continuous',
                 overflow: 'hidden',
                 borderWidth: StyleSheet.hairlineWidth,
                 borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.08)',
               }}>
-              <Artwork uri={resolved.artworkURL} videoUri={getTrackVideoThumbUri(resolved)} size={50} radius={12} accent={theme.accent} iconSize={20} />
+              <Artwork uri={resolved.artworkURL} videoUri={getTrackVideoThumbUri(resolved)} size={48} radius={8} accent={theme.accent} iconSize={20} />
             </View>
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
               <Text
                 numberOfLines={1}
-                style={[styles.sheetTrackTitle, { textAlign: txtAlign, fontSize: 16.5, fontWeight: '700', letterSpacing: -0.2 }]}>
+                style={[styles.sheetTrackTitle, { textAlign: txtAlign, fontSize: 16, fontWeight: '600', letterSpacing: -0.3 }]}>
                 {cleanTrackTitle(resolved.title)}
               </Text>
               <Text
                 numberOfLines={1}
-                style={[styles.sheetTrackSub, { textAlign: txtAlign, fontSize: 13.5, fontWeight: '500', marginTop: 2 }]}>
+                style={[styles.sheetTrackSub, { textAlign: txtAlign, fontSize: 14, fontWeight: '400', color: colors.textMuted, marginTop: 2 }]}>
                 {resolved.artist}
               </Text>
             </View>
@@ -4317,32 +4279,29 @@ function AppInner() {
             {renderQuickPill(
               'fav',
               fav ? (isRTL ? 'مفضلة' : 'Liked') : (isRTL ? 'المفضلة' : 'Favorite'),
-              isDark ? 'rgba(255,45,85,0.22)' : 'rgba(255,45,85,0.13)',
-              <HeartVectorIcon size={17} color={fav ? '#FF2D55' : (isDark ? '#FB7185' : '#E11D48')} filled={fav} />,
+              <HeartVectorIcon size={20} color={fav ? '#FF3B30' : colors.text} filled={fav} />,
               () => {
                 toggleFavorite(resolved);
                 setContextMenuTrack(null);
               },
               fav,
-              '#FF2D55',
+              '#FF3B30',
             )}
             {renderQuickPill(
               'pin',
               pinned ? (isRTL ? 'مثبّت' : 'Pinned') : (isRTL ? 'تثبيت' : 'Pin'),
-              isDark ? 'rgba(245,158,11,0.22)' : 'rgba(245,158,11,0.13)',
-              <PinVectorIcon size={17} color={pinned ? '#F59E0B' : (isDark ? '#FBBF24' : '#D97706')} filled={pinned} />,
+              <PinVectorIcon size={20} color={pinned ? theme.accent : colors.text} filled={pinned} />,
               () => {
                 handleTogglePinTrack(resolved);
                 setContextMenuTrack(null);
               },
               pinned,
-              '#F59E0B',
+              theme.accent,
             )}
             {renderQuickPill(
               'share',
               isRTL ? 'مشاركة' : 'Share',
-              isDark ? 'rgba(10,132,255,0.22)' : 'rgba(10,132,255,0.13)',
-              <ShareTrayIcon size={17} color={isDark ? '#60A5FA' : '#0A84FF'} />,
+              <ShareTrayIcon size={20} color={colors.text} />,
               () => {
                 setContextMenuTrack(null);
                 setTimeout(() => handleShareTrack(resolved), 220);
@@ -4350,10 +4309,10 @@ function AppInner() {
             )}
           </View>
 
-          {/* Grouped iOS 26 Action List Card */}
+          {/* Grouped Apple Music Action List Card */}
           <View
             style={{
-              borderRadius: 18,
+              borderRadius: 16,
               borderCurve: 'continuous',
               backgroundColor: groupBg,
               borderWidth: StyleSheet.hairlineWidth,
@@ -4367,8 +4326,8 @@ function AppInner() {
                     style={{
                       height: StyleSheet.hairlineWidth,
                       backgroundColor: dividerColor,
-                      marginLeft: isRTL ? 14 : 56,
-                      marginRight: isRTL ? 56 : 14,
+                      marginLeft: isRTL ? 14 : 48,
+                      marginRight: isRTL ? 48 : 14,
                     }}
                   />
                 )}
@@ -4383,15 +4342,11 @@ function AppInner() {
                     alignItems: 'center',
                     gap: 12,
                     paddingHorizontal: 14,
-                    paddingVertical: 11.5,
+                    paddingVertical: 13,
                   }}>
                   <View
                     style={{
-                      width: 30,
-                      height: 30,
-                      borderRadius: 9,
-                      borderCurve: 'continuous',
-                      backgroundColor: act.badgeBg,
+                      width: 24,
                       alignItems: 'center',
                       justifyContent: 'center',
                       flexShrink: 0,
@@ -4403,13 +4358,13 @@ function AppInner() {
                     style={{
                       flex: 1,
                       color: act.labelColor || colors.text,
-                      fontSize: 15,
-                      fontWeight: '600',
+                      fontSize: 16.5,
+                      fontWeight: '400',
+                      letterSpacing: -0.35,
                       textAlign: txtAlign,
                     }}>
                     {act.label}
                   </Text>
-                  <ChevronIcon size={13} color={colors.textMuted} isRTL={isRTL} />
                 </TouchableOpacity>
               </React.Fragment>
             ))}
@@ -4428,32 +4383,29 @@ function AppInner() {
                 alignItems: 'center',
                 gap: 12,
                 paddingHorizontal: 14,
-                paddingVertical: 11.5,
-                borderRadius: 18,
+                paddingVertical: 13,
+                borderRadius: 16,
                 borderCurve: 'continuous',
-                backgroundColor: isDark ? 'rgba(239,68,68,0.14)' : 'rgba(239,68,68,0.09)',
+                backgroundColor: groupBg,
                 borderWidth: StyleSheet.hairlineWidth,
-                borderColor: isDark ? 'rgba(239,68,68,0.28)' : 'rgba(239,68,68,0.18)',
+                borderColor: quickBorder,
               }}>
               <View
                 style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 9,
-                  borderCurve: 'continuous',
-                  backgroundColor: isDark ? 'rgba(239,68,68,0.24)' : 'rgba(239,68,68,0.14)',
+                  width: 24,
                   alignItems: 'center',
                   justifyContent: 'center',
                   flexShrink: 0,
                 }}>
-                <TrashIcon size={16} color={delColor} />
+                <TrashSvgIcon size={20} color={delColor} />
               </View>
               <Text
                 style={{
                   flex: 1,
                   color: delColor,
-                  fontSize: 15,
-                  fontWeight: '700',
+                  fontSize: 16.5,
+                  fontWeight: '400',
+                  letterSpacing: -0.35,
                   textAlign: txtAlign,
                 }}>
                 {isRTL ? 'حذف من الجهاز' : 'Delete from Device'}
@@ -4466,15 +4418,15 @@ function AppInner() {
             activeOpacity={0.75}
             onPress={closeContextMenu}
             style={{
-              height: 46,
-              borderRadius: 18,
+              height: 48,
+              borderRadius: 16,
               borderCurve: 'continuous',
-              backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.065)',
+              backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(60,60,67,0.08)',
               alignItems: 'center',
               justifyContent: 'center',
               marginTop: 2,
             }}>
-            <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '700' }}>
+            <Text style={{ color: colors.text, fontSize: 16.5, fontWeight: '500', letterSpacing: -0.25 }}>
               {s.cancel}
             </Text>
           </TouchableOpacity>
@@ -5934,102 +5886,7 @@ function AppInner() {
               </View>
             </View>
 
-            {/* 2. Appearance & Colors (iOS Segmented Toggle + Accent Row) */}
-            <View>
-              <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
-                {isRTL ? 'المظهر والألوان' : 'APPEARANCE'}
-              </Text>
-              <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
-                <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
-                <View style={{ padding: 12 }}>
-                  <View
-                    style={{
-                      flexDirection: isRTL ? 'row-reverse' : 'row',
-                      padding: 3,
-                      borderRadius: 13,
-                      borderCurve: 'continuous',
-                      backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
-                    }}>
-                    {([
-                      { mode: 'light' as const, labelAr: 'فاتح', labelEn: 'Light' },
-                      { mode: 'dark' as const, labelAr: 'داكن', labelEn: 'Dark' },
-                    ]).map((opt) => {
-                      const selected = themePrefs.colorMode === opt.mode;
-                      const fg = selected
-                        ? (isDark ? '#FFFFFF' : '#111827')
-                        : colors.textSecondary;
-                      return (
-                        <TouchableOpacity
-                          key={opt.mode}
-                          onPress={() => setColorMode(opt.mode)}
-                          activeOpacity={0.82}
-                          style={{
-                            flex: 1,
-                            flexDirection: isRTL ? 'row-reverse' : 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 7,
-                            paddingVertical: 9,
-                            borderRadius: 10,
-                            borderCurve: 'continuous',
-                            backgroundColor: selected
-                              ? (isDark ? 'rgba(255,255,255,0.18)' : '#FFFFFF')
-                              : 'transparent',
-                            shadowColor: '#000',
-                            shadowOpacity: selected ? (isDark ? 0.25 : 0.10) : 0,
-                            shadowRadius: 5,
-                            shadowOffset: { width: 0, height: 2 },
-                          }}>
-                          {opt.mode === 'light'
-                            ? <SunIcon size={15} color={selected ? '#F59E0B' : fg} />
-                            : <MoonIcon size={14} color={selected ? (isDark ? '#93C5FD' : '#4F46E5') : fg} />}
-                          <Text style={{ color: fg, fontSize: 13.5, fontWeight: selected ? '700' : '600' }}>
-                            {isRTL ? opt.labelAr : opt.labelEn}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </View>
-                <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginHorizontal: 14 }} />
-                <TouchableOpacity
-                  onPress={() => setShowAccentPicker(true)}
-                  activeOpacity={0.72}
-                  style={{
-                    flexDirection: isRTL ? 'row-reverse' : 'row',
-                    alignItems: 'center',
-                    gap: 12,
-                    paddingHorizontal: 14,
-                    paddingVertical: 13,
-                  }}>
-                  <View
-                    style={{
-                      width: 30,
-                      height: 30,
-                      borderRadius: 15,
-                      backgroundColor: activeAccentPreset.color,
-                      borderWidth: 2,
-                      borderColor: isDark ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.9)',
-                      shadowColor: activeAccentPreset.color,
-                      shadowOpacity: 0.35,
-                      shadowRadius: 6,
-                      shadowOffset: { width: 0, height: 2 },
-                    }}
-                  />
-                  <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                    <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
-                      {isRTL ? 'لون التطبيق' : 'App Accent Color'}
-                    </Text>
-                    <Text style={{ color: colors.textSecondary, fontSize: 12.5, marginTop: 1 }}>
-                      {getColorName(theme.accent, isRTL)}
-                    </Text>
-                  </View>
-                  <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            {/* 3. Language */}
+            {/* 2. Language */}
             <View>
               <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
                 {s.language}
@@ -6044,8 +5901,8 @@ function AppInner() {
                           style={{
                             height: StyleSheet.hairlineWidth,
                             backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)',
-                            marginLeft: isRTL ? 14 : 56,
-                            marginRight: isRTL ? 56 : 14,
+                            marginLeft: isRTL ? 14 : 48,
+                            marginRight: isRTL ? 48 : 14,
                           }}
                         />
                       )}
@@ -6059,14 +5916,12 @@ function AppInner() {
                           paddingHorizontal: 14,
                           paddingVertical: 12,
                         }}>
-                        <SettingsIconBadge
-                          bg={selected ? theme.accent + (isDark ? '33' : '1F') : (isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.06)')}
-                          size={30}>
-                          <Text style={{ color: selected ? (isDark ? '#FFFFFF' : theme.accent) : colors.textSecondary, fontSize: l === 'ar' ? 14 : 11.5, fontWeight: '800' }}>
+                        <SettingsIconBadge size={24}>
+                          <Text style={{ color: selected ? theme.accent : colors.textSecondary, fontSize: l === 'ar' ? 14.5 : 12, fontWeight: '600' }}>
                             {l === 'ar' ? 'ع' : 'EN'}
                           </Text>
                         </SettingsIconBadge>
-                        <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: selected ? '600' : '500', textAlign: isRTL ? 'right' : 'left' }}>
+                        <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
                           {l === 'ar' ? 'العربية' : 'English'}
                         </Text>
                         {selected ? <CheckIcon size={18} color={theme.accent} /> : null}
@@ -6077,27 +5932,25 @@ function AppInner() {
               </View>
             </View>
 
-            {/* 4. Storage & Downloads */}
+            {/* 3. Storage & Downloads */}
             <View>
               <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
                 {s.storage}
               </Text>
               <View style={[styles.setCard, { overflow: 'hidden', padding: 0, gap: 0 }]}>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                  <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>
-                    <HardDriveIcon size={16} color={isDark ? '#60A5FA' : '#2563EB'} />
+                  <SettingsIconBadge size={24}>
+                    <HardDriveIcon size={20} color={colors.textSecondary} />
                   </SettingsIconBadge>
-                  <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                  <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
                     {s.usedSpace}
                   </Text>
-                  <View style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.06)' }}>
-                    <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '700' }}>{mb}</Text>
-                  </View>
+                  <Text style={{ color: colors.textMuted, fontSize: 14, fontWeight: '400' }}>{mb}</Text>
                 </View>
 
                 {NativeFileSystem?.zipPaths ? (
                   <>
-                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                     <TouchableOpacity
                       disabled={backingUp}
                       activeOpacity={0.72}
@@ -6123,22 +5976,22 @@ function AppInner() {
                         }
                       }}
                       style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                      <SettingsIconBadge bg={isDark ? 'rgba(99,102,241,0.22)' : 'rgba(99,102,241,0.13)'}>
-                        <ArchiveIcon size={16} color={isDark ? '#A5B4FC' : '#4F46E5'} />
+                      <SettingsIconBadge size={24}>
+                        <ArchiveIcon size={20} color={colors.textSecondary} />
                       </SettingsIconBadge>
-                      <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                      <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
                         {backingUp
                           ? (isRTL ? 'جاري إنشاء نسخة احتياطية...' : 'Creating backup ZIP...')
                           : (isRTL ? 'نسخ احتياطي للمكتبة (ZIP)' : 'Backup Library (ZIP)')}
                       </Text>
-                      <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                      <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
                     </TouchableOpacity>
                   </>
                 ) : null}
 
                 {NativeFileSystem?.clearCache ? (
                   <>
-                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                     <TouchableOpacity
                       activeOpacity={0.72}
                       onPress={async () => {
@@ -6153,18 +6006,18 @@ function AppInner() {
                         } catch {}
                       }}
                       style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                      <SettingsIconBadge bg={isDark ? 'rgba(245,158,11,0.22)' : 'rgba(245,158,11,0.14)'}>
-                        <SparklesSvgIcon size={15} color={isDark ? '#FBBF24' : '#D97706'} />
+                      <SettingsIconBadge size={24}>
+                        <SparklesSvgIcon size={20} color={colors.textSecondary} />
                       </SettingsIconBadge>
-                      <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                      <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
                         {isRTL ? 'تنظيف الذاكرة المؤقتة (Cache)' : 'Clear Temporary Cache'}
                       </Text>
-                      <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                      <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
                     </TouchableOpacity>
                   </>
                 ) : null}
 
-                <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                 <TouchableOpacity
                   activeOpacity={0.72}
                   onPress={async () => {
@@ -6173,10 +6026,10 @@ function AppInner() {
                     setStorageBytes(0);
                   }}
                   style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                  <SettingsIconBadge bg={isDark ? 'rgba(239,68,68,0.22)' : 'rgba(239,68,68,0.12)'}>
-                    <TrashSvgIcon size={15} color="#EF4444" />
+                  <SettingsIconBadge size={24}>
+                    <TrashSvgIcon size={20} color={isDark ? '#FF453A' : '#FF3B30'} />
                   </SettingsIconBadge>
-                  <Text style={{ flex: 1, color: '#EF4444', fontSize: 15.5, fontWeight: '600', textAlign: isRTL ? 'right' : 'left' }}>
+                  <Text style={{ flex: 1, color: isDark ? '#FF453A' : '#FF3B30', fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
                     {s.clearDownloads}
                   </Text>
                 </TouchableOpacity>
@@ -6193,14 +6046,14 @@ function AppInner() {
                   <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
                   {NativeWifiTransfer ? (
                     <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
-                      <SettingsIconBadge bg={isDark ? 'rgba(20,184,166,0.22)' : 'rgba(20,184,166,0.14)'}>
-                        <WifiSvgIcon size={16} color={isDark ? '#2DD4BF' : '#0D9488'} />
+                      <SettingsIconBadge size={24}>
+                        <WifiSvgIcon size={20} color={colors.textSecondary} />
                       </SettingsIconBadge>
                       <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                        <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
                           {isRTL ? 'نقل عبر Wi-Fi' : 'Wi-Fi File Transfer'}
                         </Text>
-                        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                        <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
                           {wifiRunning && wifiUrl
                             ? wifiUrl
                             : isRTL
@@ -6235,7 +6088,7 @@ function AppInner() {
 
                   {NativeYouTubeAuth ? (
                     <>
-                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                       <TouchableOpacity
                         activeOpacity={0.72}
                         onPress={async () => {
@@ -6297,18 +6150,18 @@ function AppInner() {
                           } catch {}
                         }}
                         style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                        <SettingsIconBadge bg={isDark ? 'rgba(255,59,48,0.22)' : 'rgba(255,59,48,0.12)'}>
-                          <YoutubeMusicSvgIcon size={17} color="#FF3B30" />
+                        <SettingsIconBadge size={24}>
+                          <YoutubeMusicSvgIcon size={20} color="#FF3B30" />
                         </SettingsIconBadge>
                         <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                          <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                          <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
                             YouTube Music
                           </Text>
                           <Text
                             numberOfLines={1}
                             style={{
-                              color: ytmAuthExpired ? '#F59E0B' : colors.textSecondary,
-                              fontSize: 12,
+                              color: ytmAuthExpired ? '#F59E0B' : colors.textMuted,
+                              fontSize: 12.5,
                               marginTop: 1,
                             }}>
                             {ytmAuthExpired
@@ -6335,7 +6188,7 @@ function AppInner() {
                             style={{
                               color: ytmAuthExpired ? '#F59E0B' : ytmConnected ? '#16A34A' : theme.accent,
                               fontSize: 12,
-                              fontWeight: '700',
+                              fontWeight: '600',
                             }}>
                             {ytmAuthExpired
                               ? (isRTL ? 'تجديد' : 'Reconnect')
@@ -6348,7 +6201,7 @@ function AppInner() {
 
                       {(!ytmConnected || ytmAuthExpired) && NativeBrowser?.isAvailable ? (
                         <>
-                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                           <TouchableOpacity
                             activeOpacity={0.72}
                             onPress={() => {
@@ -6410,25 +6263,25 @@ function AppInner() {
                               ytmAuthPollTimerRef.current = timer;
                             }}
                             style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                            <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>
-                              <GlobeSvgIcon size={16} color={isDark ? '#60A5FA' : '#2563EB'} />
+                            <SettingsIconBadge size={24}>
+                              <GlobeSvgIcon size={20} color={colors.textSecondary} />
                             </SettingsIconBadge>
                             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                              <Text style={{ color: colors.text, fontSize: 14.5, fontWeight: '600' }}>
+                              <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '400' }}>
                                 {isRTL ? 'دخول متوافق (iPad / Google)' : 'Compatible Sign-In (iPad)'}
                               </Text>
-                              <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                              <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
                                 {isRTL ? 'يتجاوز حظر المتصفح على الآيباد' : 'Bypasses browser gate on iPad'}
                               </Text>
                             </View>
-                            <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                            <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
                           </TouchableOpacity>
                         </>
                       ) : null}
 
                       {ytmConnected ? (
                         <>
-                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                           <TouchableOpacity
                             disabled={ytmRefreshing}
                             activeOpacity={0.72}
@@ -6465,17 +6318,17 @@ function AppInner() {
                               }
                             }}
                             style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                            <SettingsIconBadge bg={isDark ? 'rgba(34,197,94,0.20)' : 'rgba(34,197,94,0.13)'}>
+                            <SettingsIconBadge size={24}>
                               {ytmRefreshing
-                                ? <ActivityIndicator size="small" color={isDark ? '#4ADE80' : '#16A34A'} />
-                                : <RefreshIcon size={15} color={isDark ? '#4ADE80' : '#16A34A'} />}
+                                ? <ActivityIndicator size="small" color={colors.textSecondary} />
+                                : <RefreshIcon size={20} color={colors.textSecondary} />}
                             </SettingsIconBadge>
-                            <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                            <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
                               {ytmRefreshing
                                 ? (isRTL ? 'جاري تحديث سجل YT...' : 'Refreshing YT History...')
                                 : (isRTL ? 'تحديث سجل YouTube Music' : 'Refresh YT History')}
                             </Text>
-                            <ChevronIcon size={16} color={colors.textSecondary} isRTL={isRTL} />
+                            <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
                           </TouchableOpacity>
                         </>
                       ) : null}
@@ -6484,7 +6337,7 @@ function AppInner() {
 
                   {NativeSystem?.indexTracksInSpotlight ? (
                     <>
-                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                       <TouchableOpacity
                         activeOpacity={0.72}
                         onPress={async () => {
@@ -6505,18 +6358,18 @@ function AppInner() {
                           } catch {}
                         }}
                         style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                        <SettingsIconBadge bg={isDark ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.13)'}>
-                          <SpotlightSvgIcon size={15} color={isDark ? '#C084FC' : '#7E22CE'} />
+                        <SettingsIconBadge size={24}>
+                          <SpotlightSvgIcon size={20} color={colors.textSecondary} />
                         </SettingsIconBadge>
-                        <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '500', textAlign: isRTL ? 'right' : 'left' }}>
+                        <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
                           {isRTL ? 'فهرسة البحث في iOS Spotlight' : 'Re-index iOS Spotlight'}
                         </Text>
                         {isOffline ? (
-                          <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                          <Text style={{ color: colors.textMuted, fontSize: 12.5, fontWeight: '500' }}>
                             {isRTL ? 'بدون نت' : 'Offline'}
                           </Text>
                         ) : (
-                          <CheckIcon size={16} color={colors.textSecondary} />
+                          <CheckIcon size={17} color={colors.textMuted} />
                         )}
                       </TouchableOpacity>
                     </>
@@ -6524,16 +6377,16 @@ function AppInner() {
 
                   {NativeDevice?.authenticateBiometrics ? (
                     <>
-                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                       <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
-                        <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>
-                          <FaceIdIcon size={18} color={isDark ? '#60A5FA' : '#2563EB'} />
+                        <SettingsIconBadge size={24}>
+                          <FaceIdIcon size={20} color={colors.textSecondary} />
                         </SettingsIconBadge>
                         <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                          <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                          <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
                             {isRTL ? 'قفل التطبيق بـ Face ID' : 'Face ID Lock'}
                           </Text>
-                          <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                          <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
                             {isRTL ? 'حماية التطبيق ببصمة الوجه أو رمز الجهاز' : 'Protect app with Face ID or passcode'}
                           </Text>
                         </View>
@@ -6574,43 +6427,17 @@ function AppInner() {
                     </>
                   ) : null}
 
-                  {/* #9 Dynamic Accent */}
-                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
-                    <SettingsIconBadge bg={isDark ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.13)'}>
-                      <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: theme.accent, borderWidth: 2, borderColor: '#FFFFFF' }} />
-                    </SettingsIconBadge>
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
-                        {isRTL ? 'الألوان الديناميكية' : 'Dynamic Accent'}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
-                        {isRTL ? 'تلوين التطبيق تلقائياً بلون غلاف الأغنية' : 'Match app color to current artwork'}
-                      </Text>
-                    </View>
-                    <Switch
-                      value={dynamicAccent}
-                      trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
-                      ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
-                      onValueChange={(on) => {
-                        setDynamicAccent(on);
-                        try { FastKV.set('idmusic_dynamic_accent_v1', on ? '1' : '0'); } catch {}
-                        if (!on) setOverrideAccent(null);
-                      }}
-                    />
-                  </View>
-
                   {/* #10 Smart Fade (Fade Out / Fade In) */}
-                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 56, marginRight: isRTL ? 56 : 14 }} />
+                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
                   <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
-                    <SettingsIconBadge bg={isDark ? 'rgba(16,185,129,0.22)' : 'rgba(16,185,129,0.13)'}>
-                      <Text style={{ color: isDark ? '#34D399' : '#059669', fontSize: 13, fontWeight: '800' }}>≈</Text>
+                    <SettingsIconBadge size={24}>
+                      <WaveformSvgIcon size={20} color={colors.textSecondary} />
                     </SettingsIconBadge>
                     <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600' }}>
+                      <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
                         {isRTL ? 'الانتقال السلس' : 'Smart Fade'}
                       </Text>
-                      <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, marginTop: 1 }}>
+                      <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
                         {isRTL ? 'خفض ورفع الصوت تدريجياً بين الأغاني' : 'Smooth fade out / in between tracks'}
                       </Text>
                     </View>
@@ -7311,122 +7138,6 @@ function AppInner() {
         </SafeAreaView>
       </Modal>
 
-      {/* Accent Color Picker Overlay (global above tab bar) */}
-          {/* iOS-Style 12x10 Grid Color Picker Sheet */}
-          {showAccentPicker && (
-            <View style={[styles.sheetOverlayAbs, { justifyContent: 'flex-end', paddingHorizontal: 0, backgroundColor: 'transparent' }]}>
-              <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
-              <TouchableOpacity
-                activeOpacity={1}
-                onPress={() => setShowAccentPicker(false)}
-                style={StyleSheet.absoluteFillObject}
-              />
-              <View
-                style={{
-                  width: '100%',
-                  maxWidth: isTablet ? 480 : undefined,
-                  alignSelf: 'center',
-                  backgroundColor: 'transparent',
-                  overflow: 'hidden',
-                  borderTopLeftRadius: 26,
-                  borderTopRightRadius: 26,
-                  borderCurve: 'continuous',
-                  paddingTop: 16,
-                  paddingBottom: 28,
-                  paddingHorizontal: 18,
-                }}>
-                <LiquidGlassLayer isDark={isDark} radius={26} variant="sheet" topCornersOnly />
-                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
-                    <View
-                      style={{
-                        width: 20,
-                        height: 20,
-                        borderRadius: 10,
-                        backgroundColor: theme.accent,
-                        borderWidth: 1,
-                        borderColor: colors.borderStrong,
-                      }}
-                    />
-                    <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800' }}>
-                      iD Colour
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => setShowAccentPicker(false)}
-                    style={{
-                      paddingHorizontal: 14,
-                      paddingVertical: 6,
-                      borderRadius: 14,
-                      backgroundColor: theme.accent,
-                      borderWidth: colors.accentBtnBorder !== 'transparent' ? 1 : 0,
-                      borderColor: colors.accentBtnBorder,
-                    }}>
-                    <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13.5 }}>
-                      {isRTL ? 'تم' : 'Done'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                <View
-                  style={{
-                    borderRadius: 16,
-                    overflow: 'hidden',
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                  }}>
-                  {IOS_COLOR_GRID.map((row, rowIdx) => (
-                    <View key={`row-${rowIdx}`} style={{ flexDirection: 'row' }}>
-                      {row.map((hex) => {
-                        const selected = theme.accent.toUpperCase() === hex.toUpperCase();
-                        const lightCell = isLightColor(hex);
-                        return (
-                          <TouchableOpacity
-                            key={hex}
-                            activeOpacity={0.85}
-                            onPress={() => setAccentColor(hex)}
-                            accessibilityLabel={hex}
-                            style={{
-                              flex: 1,
-                              aspectRatio: 1,
-                              backgroundColor: hex,
-                              zIndex: selected ? 3 : 1,
-                            }}>
-                            {selected && (
-                              <View
-                                pointerEvents="none"
-                                style={{
-                                  ...StyleSheet.absoluteFillObject,
-                                  borderWidth: 2.5,
-                                  borderColor: '#FFFFFF',
-                                  borderRadius: 4,
-                                  shadowColor: '#000000',
-                                  shadowOpacity: 0.55,
-                                  shadowRadius: 2,
-                                  shadowOffset: { width: 0, height: 0 },
-                                }}>
-                                {lightCell && (
-                                  <View
-                                    style={{
-                                      ...StyleSheet.absoluteFillObject,
-                                      borderWidth: 1,
-                                      borderColor: 'rgba(0,0,0,0.45)',
-                                      borderRadius: 2,
-                                    }}
-                                  />
-                                )}
-                              </View>
-                            )}
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  ))}
-                </View>
-              </View>
-            </View>
-          )}
-
       {/* Notification Center Modal (OTA Updates & Alerts) */}
       <Modal
         visible={showNotifications}
@@ -7446,28 +7157,33 @@ function AppInner() {
               maxWidth: 440,
               backgroundColor: 'transparent',
               overflow: 'hidden',
-              borderRadius: 24,
+              borderRadius: 22,
               borderCurve: 'continuous',
               padding: 18,
               gap: 12,
               shadowColor: '#000',
-              shadowOpacity: isDark ? 0.5 : 0.16,
-              shadowRadius: 20,
-              shadowOffset: { width: 0, height: 8 },
+              shadowOpacity: isDark ? 0.45 : 0.14,
+              shadowRadius: 22,
+              shadowOffset: { width: 0, height: 10 },
               elevation: 12,
             }}>
-            <LiquidGlassLayer isDark={isDark} radius={24} variant="sheet" />
+            <LiquidGlassLayer isDark={isDark} radius={22} variant="sheet" />
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 9 }}>
                 <NotificationBellIcon size={19} color={colors.text} />
-                <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800' }}>
+                <Text style={{ color: colors.text, fontSize: 17, fontWeight: '600', letterSpacing: -0.3 }}>
                   {isRTL ? 'الإشعارات والتحديثات' : 'Notifications'}
                 </Text>
               </View>
               <TouchableOpacity
                 onPress={() => setShowNotifications(false)}
-                style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: colors.chipBg }}>
-                <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
+                style={{
+                  paddingHorizontal: 12,
+                  paddingVertical: 5,
+                  borderRadius: 999,
+                  backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.08)',
+                }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 13.5, fontWeight: '500' }}>
                   {isRTL ? 'إغلاق' : 'Close'}
                 </Text>
               </TouchableOpacity>
@@ -7476,15 +7192,16 @@ function AppInner() {
             {otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? (
               <View
                 style={{
-                  borderRadius: 18,
+                  borderRadius: 16,
+                  borderCurve: 'continuous',
                   padding: 14,
-                  backgroundColor: colors.card,
-                  borderWidth: 1,
-                  borderColor: colors.borderAccent,
+                  backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.62)',
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: colors.border,
                   gap: 8,
                 }}>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '800' }}>
+                  <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600', letterSpacing: -0.2 }}>
                     {s.otaBadge} · {otaUpdate.label}
                   </Text>
                   <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#FF3B30' }} />
