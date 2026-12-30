@@ -1,0 +1,408 @@
+import type { Track } from '../types';
+import { getSavedGeminiModel, loadGeminiApiKey } from './geminiLyrics';
+import { NativeAudioTools, NativeFileSystem } from './nativeV3';
+
+const CHUNK_LEN_SEC = 65;
+const CHUNK_OVERLAP_SEC = 5;
+const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 60s
+
+export interface ChunkMatchInput {
+  lineIndex: number;
+  startSec: number;
+}
+
+export interface ChunkAlignmentResult {
+  clipStartSec: number;
+  clipDurationSec: number;
+  matches: ChunkMatchInput[];
+}
+
+export interface MergedSyncResult {
+  lrc: string;
+  matchedEvents: number;
+  uniqueLinesMatched: number;
+  totalLines: number;
+  repeatedEvents: number;
+}
+
+export interface AutoSyncLyricsResponse {
+  ok: boolean;
+  lrc?: string;
+  matchedEvents?: number;
+  uniqueLinesMatched?: number;
+  totalLines?: number;
+  repeatedEvents?: number;
+  modelUsed?: string;
+  errorCode?: 'no_key' | 'no_local_file' | 'quota' | 'low_coverage' | 'cancelled' | 'api_error';
+  error?: string;
+}
+
+function formatLRCTimestamp(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  const wholeSec = Math.floor(rem);
+  const cs = Math.min(99, Math.round((rem - wholeSec) * 100));
+  return `${String(mins).padStart(2, '0')}:${String(wholeSec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+export function extractPlainLyricLines(raw: string): string[] {
+  const tagRe = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  const wordTagRe = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>/g;
+  return (raw || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(tagRe, '').replace(wordTagRe, '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Pure merge, overlap-seam deduplication, and repeat-preservation engine.
+ * - Preserves genuine repeated choruses/verses (> 3.0s apart for same lineIndex).
+ * - Deduplicates only overlap-seam duplicates (<= 3.0s apart for same lineIndex),
+ *   keeping the match further from its chunk boundary.
+ */
+export function mergeAndFormatSyncedChunks(params: {
+  lines: string[];
+  chunkResults: ChunkAlignmentResult[];
+}): MergedSyncResult {
+  const { lines, chunkResults } = params;
+  interface GlobalMatch {
+    lineIndex: number;
+    globalSec: number;
+    distFromBoundary: number;
+  }
+
+  const all: GlobalMatch[] = [];
+  for (const chunk of chunkResults) {
+    const dur = Math.max(1, chunk.clipDurationSec);
+    for (const m of chunk.matches) {
+      const idx = Math.round(Number(m?.lineIndex));
+      const localSec = Number(m?.startSec);
+      if (
+        !Number.isFinite(idx) ||
+        idx < 0 ||
+        idx >= lines.length ||
+        !Number.isFinite(localSec) ||
+        localSec < 0 ||
+        localSec > dur + 0.5
+      ) {
+        continue;
+      }
+      const clampedLocal = Math.max(0, Math.min(dur, localSec));
+      const globalSec = Number((chunk.clipStartSec + clampedLocal).toFixed(2));
+      const distFromBoundary = Math.min(clampedLocal, Math.max(0, dur - clampedLocal));
+      all.push({ lineIndex: idx, globalSec, distFromBoundary });
+    }
+  }
+
+  all.sort((a, b) => a.globalSec - b.globalSec || a.lineIndex - b.lineIndex);
+
+  const deduped: GlobalMatch[] = [];
+  for (const item of all) {
+    // Check if an existing entry for the exact same lineIndex is within <= 3.0s (overlap seam or immediate spam)
+    let merged = false;
+    for (let i = deduped.length - 1; i >= 0; i--) {
+      const prev = deduped[i];
+      if (item.globalSec - prev.globalSec > 3.0) break;
+      if (prev.lineIndex === item.lineIndex) {
+        if (item.distFromBoundary > prev.distFromBoundary) {
+          deduped[i] = item;
+        }
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      deduped.push(item);
+    }
+  }
+
+  deduped.sort((a, b) => a.globalSec - b.globalSec || a.lineIndex - b.lineIndex);
+
+  const uniqueSet = new Set<number>();
+  for (const item of deduped) {
+    uniqueSet.add(item.lineIndex);
+  }
+
+  const lrcLines = deduped.map(
+    (item) => `[${formatLRCTimestamp(item.globalSec)}] ${lines[item.lineIndex]}`,
+  );
+
+  return {
+    lrc: lrcLines.join('\n'),
+    matchedEvents: deduped.length,
+    uniqueLinesMatched: uniqueSet.size,
+    totalLines: lines.length,
+    repeatedEvents: Math.max(0, deduped.length - uniqueSet.size),
+  };
+}
+
+function buildChunkAlignmentPrompt(lines: string[], clipDurationSec: number): string {
+  const numbered = lines.map((l, idx) => `${idx}: ${l}`).join('\n');
+  return [
+    `Listen carefully to the SUNG VOCALS in this audio clip (duration: 0.0s to ${clipDurationSec.toFixed(1)}s).`,
+    'Below are the numbered lyric lines for the song (0-indexed):',
+    '',
+    numbered,
+    '',
+    'Instructions:',
+    '- Return ONLY JSON matching { "matches": [{ "lineIndex": number, "startSec": number }] }.',
+    '- startSec MUST be the exact time in decimal seconds (e.g. 12.4) relative to 0.0 at the START of THIS clip when the singer begins singing that line.',
+    '- Handle repeats explicitly: if a line, verse, or chorus is sung in THIS clip — even if that lineIndex was already sung earlier — include it again with its new startSec.',
+    '- Omit any lineIndex that is NOT sung in this clip.',
+    '- Do NOT guess or distribute lines evenly over silence or instrumentals.',
+    '- Handle Arabic, Turkish, English, and Franco/transliterated vocals matching the provided lyrics.',
+  ].join('\n');
+}
+
+function parseAlignmentJson(rawText: string): ChunkMatchInput[] {
+  const cleaned = (rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  if (!cleaned) return [];
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (Array.isArray(parsed?.matches)) return parsed.matches;
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    const objMatch = /\{[\s\S]*\}/.exec(cleaned);
+    if (objMatch) {
+      try {
+        const parsed2 = JSON.parse(objMatch[0]);
+        if (Array.isArray(parsed2?.matches)) return parsed2.matches;
+      } catch {}
+    }
+  }
+  return [];
+}
+
+async function alignSingleClipWithGemini(params: {
+  apiKey: string;
+  model: string;
+  clipBase64: string;
+  clipDurationSec: number;
+  lines: string[];
+}): Promise<{ ok: boolean; matches: ChunkMatchInput[]; isQuota?: boolean; error?: string }> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+  const prompt = buildChunkAlignmentPrompt(params.lines, params.clipDurationSec);
+
+  const makeBody = (useSchema: boolean) => ({
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              mimeType: 'audio/mp4',
+              data: params.clipBase64,
+            },
+          },
+          { text: prompt },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: 'application/json',
+      ...(useSchema
+        ? {
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                matches: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      lineIndex: { type: 'INTEGER' },
+                      startSec: { type: 'NUMBER' },
+                    },
+                    required: ['lineIndex', 'startSec'],
+                  },
+                },
+              },
+              required: ['matches'],
+            },
+          }
+        : {}),
+    },
+  });
+
+  const runAttempt = async (useSchema: boolean) => {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(makeBody(useSchema)),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  let { res, data } = await runAttempt(true);
+  if (
+    res.status === 400 &&
+    /responseSchema|schema|response_schema/i.test(String(data?.error?.message || ''))
+  ) {
+    const fallback = await runAttempt(false);
+    res = fallback.res;
+    data = fallback.data;
+  }
+
+  // Brief single retry ONLY for transient 5xx
+  if (res.status >= 500 && res.status < 600) {
+    await new Promise((r) => setTimeout(r, 900));
+    const retry = await runAttempt(true);
+    res = retry.res;
+    data = retry.data;
+  }
+
+  if (!res.ok) {
+    const msg = String(data?.error?.message || `HTTP ${res.status}`);
+    const isQuota =
+      res.status === 429 ||
+      /exceeded your current quota|quota|billing|rate[- ]?limit|RESOURCE_EXHAUSTED/i.test(msg);
+    return { ok: false, matches: [], isQuota, error: msg };
+  }
+
+  const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
+    ? data.candidates[0].content.parts
+    : [];
+  const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
+  return { ok: true, matches: parseAlignmentJson(rawText) };
+}
+
+export async function autoSyncLyricsWithGemini(opts: {
+  track: Track;
+  plainLyrics: string;
+  apiKey?: string;
+  model?: string;
+  onProgress?: (done: number, total: number) => void;
+  isCancelled?: () => boolean;
+}): Promise<AutoSyncLyricsResponse> {
+  const apiKey = (opts.apiKey || (await loadGeminiApiKey())).trim();
+  if (!apiKey) {
+    return { ok: false, errorCode: 'no_key', error: 'Missing Gemini API key' };
+  }
+
+  const localUriRaw =
+    opts.track.localPath ||
+    (opts.track.streamURL?.startsWith('file://') ? opts.track.streamURL : '');
+  if (!localUriRaw || !NativeAudioTools?.trimAudioClip || !NativeFileSystem?.readFileBase64) {
+    return {
+      ok: false,
+      errorCode: 'no_local_file',
+      error: 'Download the track first to auto-sync lyrics',
+    };
+  }
+
+  const lines = extractPlainLyricLines(opts.plainLyrics);
+  if (lines.length === 0) {
+    return { ok: false, errorCode: 'low_coverage', error: 'No lyrics lines to sync' };
+  }
+
+  const rawPath = localUriRaw.replace(/^file:\/\//i, '');
+  let totalDur = Number(opts.track.duration || 0);
+  if (!Number.isFinite(totalDur) || totalDur <= 0) {
+    try {
+      const meta = await NativeAudioTools.extractAudioMetadata?.(rawPath);
+      if (Number(meta?.duration) > 0) totalDur = Number(meta.duration);
+    } catch {}
+  }
+  if (!Number.isFinite(totalDur) || totalDur <= 0) {
+    totalDur = 240;
+  }
+
+  const chunks: Array<{ startSec: number; durationSec: number }> = [];
+  for (let start = 0; start < totalDur - 1.5; start += CHUNK_STEP_SEC) {
+    const dur = Math.min(CHUNK_LEN_SEC, Math.max(5, totalDur - start));
+    chunks.push({ startSec: start, durationSec: dur });
+    if (start + dur >= totalDur - 1.0) break;
+  }
+  if (chunks.length === 0) {
+    chunks.push({ startSec: 0, durationSec: Math.max(5, totalDur) });
+  }
+
+  const modelUsed = (opts.model || getSavedGeminiModel()).trim().replace(/^models\//i, '');
+  const tempClipsToClean: string[] = [];
+  const chunkResults: ChunkAlignmentResult[] = [];
+
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      if (opts.isCancelled?.()) {
+        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+      }
+      opts.onProgress?.(i + 1, chunks.length);
+      const c = chunks[i];
+      const trimmed: any = await NativeAudioTools.trimAudioClip(rawPath, c.startSec, c.durationSec);
+      const clipPath = trimmed?.path ? String(trimmed.path) : '';
+      if (clipPath) tempClipsToClean.push(clipPath);
+      if (!clipPath) continue;
+
+      const actualDur = Number(trimmed?.duration) > 0 ? Number(trimmed.duration) : c.durationSec;
+      const clipBase64 = await NativeFileSystem.readFileBase64(clipPath);
+      if (!clipBase64) continue;
+
+      const aligned = await alignSingleClipWithGemini({
+        apiKey,
+        model: modelUsed,
+        clipBase64: String(clipBase64),
+        clipDurationSec: actualDur,
+        lines,
+      });
+
+      if (!aligned.ok) {
+        return {
+          ok: false,
+          modelUsed,
+          errorCode: aligned.isQuota ? 'quota' : 'api_error',
+          error: aligned.error || 'Gemini alignment failed',
+        };
+      }
+
+      chunkResults.push({
+        clipStartSec: c.startSec,
+        clipDurationSec: actualDur,
+        matches: aligned.matches,
+      });
+    }
+
+    const merged = mergeAndFormatSyncedChunks({ lines, chunkResults });
+    const coverage = lines.length > 0 ? merged.uniqueLinesMatched / lines.length : 0;
+    if (coverage < 0.20 && merged.matchedEvents < 3) {
+      return {
+        ok: false,
+        modelUsed,
+        matchedEvents: merged.matchedEvents,
+        uniqueLinesMatched: merged.uniqueLinesMatched,
+        totalLines: merged.totalLines,
+        repeatedEvents: merged.repeatedEvents,
+        errorCode: 'low_coverage',
+        error: 'Could not match enough vocal lines to sync reliably',
+      };
+    }
+
+    return {
+      ok: true,
+      lrc: merged.lrc,
+      matchedEvents: merged.matchedEvents,
+      uniqueLinesMatched: merged.uniqueLinesMatched,
+      totalLines: merged.totalLines,
+      repeatedEvents: merged.repeatedEvents,
+      modelUsed,
+    };
+  } catch (e: any) {
+    return {
+      ok: false,
+      modelUsed,
+      errorCode: 'api_error',
+      error: e?.message || 'Auto-sync failed',
+    };
+  } finally {
+    for (const p of tempClipsToClean) {
+      try { await NativeFileSystem.deleteFile?.(p); } catch {}
+    }
+    try { await NativeAudioTools.cleanupTempClips?.(); } catch {}
+  }
+}

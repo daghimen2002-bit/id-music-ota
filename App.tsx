@@ -54,10 +54,12 @@ import {
 import {
   clearGeminiApiKey,
   fetchGeminiModels,
+  getAutoSyncEnabled,
   getSavedGeminiModel,
   loadGeminiApiKey,
   saveGeminiApiKey,
   saveGeminiModel,
+  setAutoSyncEnabled,
 } from './src/services/geminiLyrics';
 import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
@@ -831,6 +833,7 @@ function AppInner() {
   const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
   const [geminiKeyVisible, setGeminiKeyVisible] = useState(false);
   const [geminiModel, setGeminiModel] = useState(() => getSavedGeminiModel());
+  const [autoSyncEnabled, setAutoSyncEnabledState] = useState(() => getAutoSyncEnabled());
   const [geminiModelsList, setGeminiModelsList] = useState<string[]>([]);
   const [geminiTesting, setGeminiTesting] = useState(false);
   const [geminiStatusMsg, setGeminiStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -6848,6 +6851,30 @@ function AppInner() {
                         ? 'يبقى المفتاح محفوظاً محلياً على جهازك فقط ويُرسل مباشرة إلى Gemini API من Google.'
                         : 'Your key stays on your device only and is sent directly to Google’s Gemini API.'}
                     </Text>
+
+                    <View
+                      style={{
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        paddingTop: 4,
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
+                      }}>
+                      <Text style={{ flex: 1, color: colors.text, fontSize: 14, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
+                        {isRTL ? 'مزامنة تلقائية فور لصق الكلمات' : 'Auto-sync plain lyrics after pasting'}
+                      </Text>
+                      <Switch
+                        value={autoSyncEnabled}
+                        trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
+                        ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
+                        onValueChange={(on) => {
+                          setAutoSyncEnabledState(on);
+                          setAutoSyncEnabled(on);
+                        }}
+                      />
+                    </View>
                   </View>
                 </View>
               </View>
@@ -7331,10 +7358,11 @@ function AppInner() {
         onClearQueue={() => currentTrack && setQueue([currentTrack])}
         onMoveQueueItem={handleMoveQueueItem}
         onRemoveQueueItem={handleRemoveQueueItem}
-        onSaveLyrics={(txt) => {
-          if (!currentTrack) return;
-          markTrackManuallyEdited(currentTrack.id).catch(() => {});
-          persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [currentTrack.id]: txt } }));
+        onSaveLyrics={(txt, targetTrackId) => {
+          const tid = targetTrackId || currentTrack?.id;
+          if (!tid) return;
+          markTrackManuallyEdited(tid).catch(() => {});
+          persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [tid]: txt } }));
         }}
         onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
         onSetSleep={handleSetSleep}

@@ -25,10 +25,12 @@ import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { GeminiLyricsModal } from './GeminiLyricsModal';
 import { LyricsShareModal } from './LyricsShareModal';
-import { GlobeSvgIcon } from './SettingsIcons';
+import { GlobeSvgIcon, WaveformSvgIcon } from './SettingsIcons';
 import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
-import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
+import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
+import { fetchSyncedLyrics, findActiveLyricIndex, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getContrastTextColor } from '../theme/ThemeContext';
 import LinearGradient from 'react-native-linear-gradient';
@@ -83,7 +85,7 @@ interface Props {
   onClearQueue: () => void;
   onMoveQueueItem?: (fromIdx: number, toIdx: number) => void;
   onRemoveQueueItem?: (idx: number) => void;
-  onSaveLyrics: (text: string) => void;
+  onSaveLyrics: (text: string, targetTrackId?: string) => void;
   onSaveIdentifiedTrack?: (track: Track, info: { title: string; artist: string; coverUrl?: string | null }) => void;
   onSetSleep: (min: number) => void;
   sleepMinLeft: number;
@@ -144,6 +146,12 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [showShareLyrics, setShowShareLyrics] = useState(false);
   const [showGeminiLyrics, setShowGeminiLyrics] = useState(false);
+  const [autoSyncing, setAutoSyncing] = useState(false);
+  const [autoSyncProgress, setAutoSyncProgress] = useState('');
+  const [autoSyncStatusMsg, setAutoSyncStatusMsg] = useState<string | null>(null);
+  const syncRunIdRef = useRef(0);
+  const trackRef = useRef(track);
+  trackRef.current = track;
   const [showHapticPicker, setShowHapticPicker] = useState(false);
   const [draft, setDraft] = useState('');
   const [showLrcSearch, setShowLrcSearch] = useState(false);
@@ -170,6 +178,10 @@ export const NowPlayingModal: React.FC<Props> = ({
   useEffect(() => {
     setShowSyncBar(false);
   }, [track?.id, panel]);
+
+  useEffect(() => {
+    setAutoSyncStatusMsg(null);
+  }, [track?.id]);
 
   const LYRICS_EDITOR_ACCESSORY_ID = 'idmusic_lyrics_editor_accessory';
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -284,11 +296,109 @@ export const NowPlayingModal: React.FC<Props> = ({
     };
   }, []);
 
+  const runAutoSync = async (targetTrack: Track | null, rawInput: string, manualTrigger = false) => {
+    if (!targetTrack) return;
+    const cleanedPlain = rawInput
+      .replace(/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/g, '')
+      .trim();
+    if (!cleanedPlain) {
+      if (manualTrigger) {
+        setAutoSyncStatusMsg(isRTL ? 'أضف كلمات الأغنية أولاً' : 'Add plain lyrics first');
+      }
+      return;
+    }
+
+    const key = await loadGeminiApiKey();
+    if (!key) {
+      if (manualTrigger) {
+        if (onOpenGeminiSettings) {
+          handleDismissAnimated();
+          onOpenGeminiSettings();
+        } else {
+          setAutoSyncStatusMsg(isRTL ? 'أضف مفتاح Gemini في الإعدادات' : 'Add Gemini API key in Settings');
+        }
+      }
+      return;
+    }
+
+    if (!manualTrigger && !getAutoSyncEnabled()) {
+      return;
+    }
+
+    const runId = ++syncRunIdRef.current;
+    setAutoSyncing(true);
+    setAutoSyncStatusMsg(null);
+    setAutoSyncProgress(isRTL ? 'جاري تجهيز المقاطع...' : 'Preparing audio...');
+
+    try {
+      const res = await autoSyncLyricsWithGemini({
+        track: targetTrack,
+        plainLyrics: cleanedPlain,
+        apiKey: key,
+        onProgress: (done, total) => {
+          if (syncRunIdRef.current === runId && trackRef.current?.id === targetTrack.id) {
+            setAutoSyncProgress(
+              isRTL
+                ? `جاري مزامنة الصوت (${done}/${total})...`
+                : `Syncing vocals (${done}/${total})...`,
+            );
+          }
+        },
+        isCancelled: () => syncRunIdRef.current !== runId,
+      });
+
+      if (syncRunIdRef.current !== runId && !res.ok) return;
+
+      if (res.ok && res.lrc) {
+        onSaveLyrics(res.lrc, targetTrack.id);
+        if (trackRef.current?.id === targetTrack.id) {
+          const parsed = parseLRC(res.lrc);
+          setSyncedLines(parsed);
+          setPlainLyrics(res.lrc);
+          setLyricsSource('custom');
+          setEditingLyrics(false);
+          setShowLrcSearch(false);
+          const rep = res.repeatedEvents || 0;
+          const total = res.matchedEvents || parsed.length;
+          setAutoSyncStatusMsg(
+            isRTL
+              ? `تمت مزامنة ${total} سطراً${rep > 0 ? ` · +${rep} مكرر` : ''}`
+              : `Synced ${total} lines${rep > 0 ? ` · +${rep} repeated` : ''}`,
+          );
+        }
+      } else if (res.errorCode !== 'cancelled' && trackRef.current?.id === targetTrack.id) {
+        if (res.errorCode === 'no_local_file') {
+          if (manualTrigger) {
+            setAutoSyncStatusMsg(
+              isRTL
+                ? 'نزّل الأغنية أولاً لتفعيل المزامنة التلقائية'
+                : 'Download the track first to auto-sync lyrics',
+            );
+          }
+        } else {
+          setAutoSyncStatusMsg(
+            res.error || (isRTL ? 'تعذرت المزامنة التلقائية' : 'Auto-sync failed'),
+          );
+        }
+      }
+    } finally {
+      if (syncRunIdRef.current === runId) {
+        setAutoSyncing(false);
+        setAutoSyncProgress('');
+      }
+    }
+  };
+
   const saveDraftAndClose = () => {
     Keyboard.dismiss();
-    onSaveLyrics(draft);
+    const target = track;
+    const savedText = draft;
+    onSaveLyrics(savedText, target?.id);
     setShowLrcSearch(false);
     setEditingLyrics(false);
+    if (target && savedText.trim() && parseLRC(savedText).length === 0) {
+      void runAutoSync(target, savedText, false);
+    }
   };
 
   const toggleToolsBar = (force?: boolean) => {
@@ -936,11 +1046,40 @@ export const NowPlayingModal: React.FC<Props> = ({
                       </TouchableOpacity>
                     )}
                     {!editingLyrics && (syncedLines.length > 0 || plainLyrics.trim().length > 0) && (
-                      <TouchableOpacity
-                        onPress={() => setShowShareLyrics(true)}
-                        style={[styles.pillBtn, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
-                        <Text style={styles.pillTxt}>{isRTL ? 'مشاركة' : 'Share'}</Text>
-                      </TouchableOpacity>
+                      <>
+                        <TouchableOpacity
+                          disabled={autoSyncing}
+                          onPress={() => {
+                            const raw = syncedLines.length > 0
+                              ? syncedLines.map((l) => l.text).join('\n')
+                              : (plainLyrics || lyrics || '');
+                            void runAutoSync(track, raw, true);
+                          }}
+                          style={[
+                            styles.pillBtn,
+                            {
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 5,
+                              borderWidth: 0.8,
+                              borderColor: autoSyncing ? accent : 'rgba(255,255,255,0.22)',
+                              backgroundColor: autoSyncing ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.12)',
+                              opacity: autoSyncing ? 0.78 : 1,
+                            },
+                          ]}>
+                          <WaveformSvgIcon size={13} color={autoSyncing ? accent : '#FFFFFF'} />
+                          <Text style={styles.pillTxt}>
+                            {autoSyncing
+                              ? (isRTL ? 'جاري المزامنة...' : 'Syncing...')
+                              : (isRTL ? 'مزامنة تلقائية' : 'Auto-Sync')}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => setShowShareLyrics(true)}
+                          style={[styles.pillBtn, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                          <Text style={styles.pillTxt}>{isRTL ? 'مشاركة' : 'Share'}</Text>
+                        </TouchableOpacity>
+                      </>
                     )}
                     {editingLyrics ? (
                       <TouchableOpacity
@@ -974,6 +1113,48 @@ export const NowPlayingModal: React.FC<Props> = ({
                     </TouchableOpacity>
                   </View>
                 </View>
+
+                {(autoSyncing || autoSyncStatusMsg) && !editingLyrics && (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginTop: 8,
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 12,
+                      backgroundColor: 'rgba(255,255,255,0.10)',
+                      borderWidth: 0.8,
+                      borderColor: 'rgba(255,255,255,0.16)',
+                      gap: 8,
+                    }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                      {autoSyncing ? (
+                        <ActivityIndicator size="small" color={accent} />
+                      ) : (
+                        <WaveformSvgIcon size={14} color={accent} />
+                      )}
+                      <Text
+                        numberOfLines={2}
+                        style={{
+                          flex: 1,
+                          color: 'rgba(255,255,255,0.9)',
+                          fontSize: 12,
+                          fontWeight: '600',
+                        }}>
+                        {autoSyncing ? autoSyncProgress : autoSyncStatusMsg}
+                      </Text>
+                    </View>
+                    {!autoSyncing && autoSyncStatusMsg && (
+                      <TouchableOpacity
+                        onPress={() => setAutoSyncStatusMsg(null)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                        <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '700' }}>✕</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
 
                 {syncedLines.length > 0 && !editingLyrics && showSyncBar && (
                   <View
@@ -1883,12 +2064,17 @@ export const NowPlayingModal: React.FC<Props> = ({
           isRTL={isRTL}
           onClose={() => setShowGeminiLyrics(false)}
           onUseLyrics={(txt) => {
-            onSaveLyrics(txt);
-            setSyncedLines([]);
+            const target = track;
+            onSaveLyrics(txt, target?.id);
+            const parsed = parseLRC(txt);
+            setSyncedLines(parsed);
             setPlainLyrics(txt);
             setLyricsSource('custom');
             setEditingLyrics(false);
             setShowLrcSearch(false);
+            if (target && txt.trim() && parsed.length === 0) {
+              void runAutoSync(target, txt, false);
+            }
           }}
           onOpenSettings={() => {
             setShowGeminiLyrics(false);
