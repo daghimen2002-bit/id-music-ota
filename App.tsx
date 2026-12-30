@@ -505,6 +505,19 @@ function AppInner() {
   const [ytExpanded, setYtExpanded] = useState(false);
   const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
   const [localVideoExpanded, setLocalVideoExpanded] = useState(false);
+  const activeLocalVideoRef = useRef<GalleryVideoItem | null>(null);
+  const ytmAuthPollTimerRef = useRef<any>(null);
+  useEffect(() => {
+    activeLocalVideoRef.current = activeLocalVideo;
+  }, [activeLocalVideo]);
+  useEffect(() => {
+    return () => {
+      if (ytmAuthPollTimerRef.current) {
+        clearInterval(ytmAuthPollTimerRef.current);
+        ytmAuthPollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const openLocalVideoTrack = useCallback((t: Track) => {
     const raw = String(t.localPath || t.streamURL || '');
@@ -2144,6 +2157,7 @@ function AppInner() {
     if (AudioEvents) {
       subs.push(
         AudioEvents.addListener('onPlaybackState', (ev: any) => {
+          if (activeLocalVideoRef.current) return;
           const now = Date.now();
           const playing = Boolean(ev.isPlaying);
           const tcs = typeof ev.tcs === 'string' ? ev.tcs : '';
@@ -2252,6 +2266,7 @@ function AppInner() {
           }
         }),
         AudioEvents.addListener('onTrackEnded', () => {
+          if (activeLocalVideoRef.current) return;
           const now = Date.now();
           // Ignore duplicate/phantom end events fired right after track start or back-to-back!
           if (!isPlayingRef.current) return;
@@ -6312,12 +6327,17 @@ function AppInner() {
                               NativeBrowser.openBrowser(
                                 'https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&continue=https%3A%2F%2Fwww.youtube.com%2F',
                               );
+                              if (ytmAuthPollTimerRef.current) {
+                                clearInterval(ytmAuthPollTimerRef.current);
+                                ytmAuthPollTimerRef.current = null;
+                              }
                               let attempts = 0;
                               const maxAttempts = 40;
                               const timer = setInterval(async () => {
                                 attempts += 1;
                                 if (!ytmBrowserAuthPendingRef.current || attempts > maxAttempts) {
                                   clearInterval(timer);
+                                  if (ytmAuthPollTimerRef.current === timer) ytmAuthPollTimerRef.current = null;
                                   ytmBrowserAuthPendingRef.current = false;
                                   return;
                                 }
@@ -6330,6 +6350,7 @@ function AppInner() {
                                   );
                                   if (!ok) return;
                                   clearInterval(timer);
+                                  if (ytmAuthPollTimerRef.current === timer) ytmAuthPollTimerRef.current = null;
                                   ytmBrowserAuthPendingRef.current = false;
                                   await savePersistedYouTubeMusicCookies(res);
                                   setYtmConnected(true);
@@ -6360,6 +6381,7 @@ function AppInner() {
                                   }
                                 } catch {}
                               }, 3000);
+                              ytmAuthPollTimerRef.current = timer;
                             }}
                             style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
                             <SettingsIconBadge bg={isDark ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.13)'}>

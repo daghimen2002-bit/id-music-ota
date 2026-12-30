@@ -631,7 +631,7 @@ async function fetchKugouSyncedLyrics(
 
   const searchData = await fetchJSON(
     `https://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=6&platform=WebFilter`,
-    5500,
+    3500,
   );
   const songs: any[] = Array.isArray(searchData?.data?.lists) ? searchData.data.lists : [];
   if (!songs.length) return null;
@@ -660,7 +660,7 @@ async function fetchKugouSyncedLyrics(
     if (!hash) continue;
     const candData = await fetchJSON(
       `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(query)}&hash=${encodeURIComponent(hash)}`,
-      5000,
+      3200,
     );
     const cands: any[] = Array.isArray(candData?.candidates) ? candData.candidates : [];
     const best = cands.find((c) => {
@@ -676,7 +676,7 @@ async function fetchKugouSyncedLyrics(
     if (!best) continue;
     const dl = await fetchJSON(
       `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(String(best.id))}&accesskey=${encodeURIComponent(String(best.accesskey))}&fmt=lrc&charset=utf8`,
-      5500,
+      3500,
     );
     const content = typeof dl?.content === 'string' ? dl.content : '';
     if (!content) continue;
@@ -957,25 +957,33 @@ export async function fetchSyncedLyrics(track: Track, customText?: string): Prom
   const fetchNetEaseSynced = async (tTitle: string, tArtist: string): Promise<{ rawSynced: string; plain: string } | null> => {
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 3800);
-      const q = `${tTitle} ${tArtist}`.trim();
-      const sr = await fetch(`https://music.163.com/api/search/get?s=${encodeURIComponent(q)}&type=1&limit=5`, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: ctrl.signal,
-      });
-      const sd = await sr.json().catch(() => null);
-      clearTimeout(timer);
+      const timer = setTimeout(() => ctrl.abort(), 2800);
+      let sd: any = null;
+      try {
+        const q = `${tTitle} ${tArtist}`.trim();
+        const sr = await fetch(`https://music.163.com/api/search/get?s=${encodeURIComponent(q)}&type=1&limit=5`, {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: ctrl.signal,
+        });
+        sd = await sr.json().catch(() => null);
+      } finally {
+        clearTimeout(timer);
+      }
       const songs: any[] = Array.isArray(sd?.result?.songs) ? sd.result.songs : [];
       const bestSong = songs.find((s) => titleMatches(String(s?.name || ''), tTitle, 0.72));
       if (!bestSong?.id) return null;
       const ctrl2 = new AbortController();
-      const timer2 = setTimeout(() => ctrl2.abort(), 3500);
-      const lr = await fetch(`https://music.163.com/api/song/lyric?id=${bestSong.id}&lv=1&tv=-1`, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: ctrl2.signal,
-      });
-      const ld = await lr.json().catch(() => null);
-      clearTimeout(timer2);
+      const timer2 = setTimeout(() => ctrl2.abort(), 2500);
+      let ld: any = null;
+      try {
+        const lr = await fetch(`https://music.163.com/api/song/lyric?id=${bestSong.id}&lv=1&tv=-1`, {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: ctrl2.signal,
+        });
+        ld = await lr.json().catch(() => null);
+      } finally {
+        clearTimeout(timer2);
+      }
       const rawLrc = typeof ld?.lrc?.lyric === 'string' ? ld.lrc.lyric.trim() : '';
       if (!rawLrc || !passesScriptGuard(rawLrc)) return null;
       const lines = parseLRC(rawLrc);
