@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  Easing,
   PanResponder,
   Platform,
   requireNativeComponent,
@@ -103,18 +104,13 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const ytOnCollapseRef = useRef(onCollapse);
   ytOnCollapseRef.current = onCollapse;
 
-  const collapseYouTube = (vel = 0) => {
+  const collapseYouTube = () => {
     if (ytCollapsingRef.current) return;
     ytCollapsingRef.current = true;
-    Animated.spring(ytDragY, {
-      toValue: Math.max(240, winH * 0.40),
-      velocity: Math.max(0.6, Math.min(3.8, Math.abs(vel))),
-      damping: 26,
-      stiffness: 340,
-      mass: 0.70,
-      overshootClamping: true,
-      restDisplacementThreshold: 2,
-      restSpeedThreshold: 2,
+    Animated.timing(ytDragY, {
+      toValue: winH,
+      duration: 230,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(() => {
       ytDragY.setValue(0);
@@ -126,35 +122,44 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   useEffect(() => {
     if (expanded) {
       ytCollapsingRef.current = false;
+      ytDragY.setValue(winH);
+      Animated.timing(ytDragY, {
+        toValue: 0,
+        duration: 230,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    } else {
       ytDragY.setValue(0);
     }
-  }, [expanded, ytDragY]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
 
   const ytHeaderPan = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) =>
-        g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+        g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
       onPanResponderMove: (_evt, g) => {
-        ytDragY.setValue(g.dy > 0 ? g.dy : g.dy * 0.12);
+        ytDragY.setValue(g.dy > 0 ? g.dy : 0);
       },
       onPanResponderRelease: (_evt, g) => {
-        if (g.dy > 60 || g.vy > 0.48) {
-          collapseYouTube(g.vy);
+        if (g.dy > 70 || g.vy > 0.5) {
+          collapseYouTube();
         } else {
-          Animated.spring(ytDragY, {
+          Animated.timing(ytDragY, {
             toValue: 0,
-            damping: 22,
-            stiffness: 280,
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }).start();
         }
       },
       onPanResponderTerminate: () => {
-        Animated.spring(ytDragY, {
+        Animated.timing(ytDragY, {
           toValue: 0,
-          damping: 22,
-          stiffness: 280,
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }).start();
       },
@@ -394,17 +399,6 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const dockW = isWideDock ? Math.min(560, winW - 32) : winW - 32;
   const dockLeft = isWideDock ? Math.round((winW - dockW) / 2) : 16;
 
-  const ytDragScale = ytDragY.interpolate({
-    inputRange: [0, 340],
-    outputRange: [1, 0.78],
-    extrapolate: 'clamp',
-  });
-  const ytDragOpacity = ytDragY.interpolate({
-    inputRange: [0, 180, 360],
-    outputRange: [1, 0.94, 0.15],
-    extrapolate: 'clamp',
-  });
-
   return (
     <Animated.View
       style={[
@@ -412,8 +406,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           ? [
               styles.rootFull,
               {
-                opacity: ytDragOpacity,
-                transform: [{ translateY: ytDragY }, { scale: ytDragScale }],
+                transform: [{ translateY: ytDragY }],
               },
             ]
           : [
@@ -866,9 +859,6 @@ export const YouTubePlayerModal: React.FC<Props> = ({
 const styles = StyleSheet.create({
   rootFull: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 34,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
     backgroundColor: '#0A0A0E',
     zIndex: 80,
   },

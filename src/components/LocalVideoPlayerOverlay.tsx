@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Easing,
+  InteractionManager,
   PanResponder,
   Platform,
   StyleSheet,
@@ -162,15 +164,40 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     };
   }, [video?.id]);
 
+  const miniAnim = useRef(new Animated.Value(expanded ? 0 : 1)).current;
+  const closingPlayerRef = useRef(false);
+  const collapsingRef = useRef(false);
+
   useEffect(() => {
-    dragY.setValue(0);
+    collapsingRef.current = false;
+    closingPlayerRef.current = false;
     if (expanded) {
+      clearHideTimer();
+      dragY.setValue(winH);
+      Animated.timing(dragY, {
+        toValue: 0,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start(() => {
+        if (expandedRef.current && !pausedRef.current) {
+          scheduleHideControls(2000);
+        }
+      });
       revealControls(!pausedRef.current);
     } else {
       clearHideTimer();
+      dragY.setValue(0);
+      miniAnim.setValue(0);
+      Animated.timing(miniAnim, {
+        toValue: 1,
+        duration: 180,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, dragY]);
+  }, [expanded]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -189,20 +216,16 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     };
   }, []);
 
-  const collapsingRef = useRef(false);
-  const collapseWithSpring = (vel = 0) => {
-    if (collapsingRef.current) return;
+  const collapseWithSpring = () => {
+    if (collapsingRef.current || closingPlayerRef.current) return;
     collapsingRef.current = true;
     clearHideTimer();
-    Animated.spring(dragY, {
-      toValue: Math.max(240, winH * 0.40),
-      velocity: Math.max(0.6, Math.min(3.8, Math.abs(vel))),
-      damping: 26,
-      stiffness: 340,
-      mass: 0.70,
-      overshootClamping: true,
-      restDisplacementThreshold: 2,
-      restSpeedThreshold: 2,
+    // Hide floating header/controls immediately so no text bleeds during slide
+    controlsOpacity.setValue(0);
+    Animated.timing(dragY, {
+      toValue: winH,
+      duration: 230,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(() => {
       dragY.setValue(0);
@@ -211,40 +234,70 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     });
   };
 
-  // Swipe down in expanded mode -> minimize into mini-player (never close!)
+  const handleCloseAnimated = () => {
+    if (closingPlayerRef.current) return;
+    closingPlayerRef.current = true;
+    clearHideTimer();
+    const finishTeardown = () => {
+      InteractionManager.runAfterInteractions(() => {
+        setPaused(true);
+        pausedRef.current = true;
+        try {
+          NativeAudio.pause();
+          NativeAudio.setVolume(1);
+        } catch {}
+        closingPlayerRef.current = false;
+        onClose();
+      });
+    };
+    if (expandedRef.current) {
+      controlsOpacity.setValue(0);
+      Animated.timing(dragY, {
+        toValue: winH,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start(finishTeardown);
+    } else {
+      Animated.timing(miniAnim, {
+        toValue: 0,
+        duration: 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start(finishTeardown);
+    }
+  };
+
+  // Swipe down in expanded mode -> clean GPU-only slide down to mini-player (never close!)
   const fullPanResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) =>
-        expandedRef.current && g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+        expandedRef.current && g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
       onMoveShouldSetPanResponderCapture: (_evt, g) =>
-        expandedRef.current && g.dy > 12 && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
+        expandedRef.current && g.dy > 14 && Math.abs(g.dy) > Math.abs(g.dx) * 1.25,
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_evt, g) => {
-        if (g.dy > 0) {
-          dragY.setValue(g.dy);
-        } else {
-          dragY.setValue(g.dy * 0.12);
-        }
+        dragY.setValue(g.dy > 0 ? g.dy : 0);
       },
       onPanResponderRelease: (_evt, g) => {
-        if (g.dy > 70 || g.vy > 0.5) {
-          collapseWithSpring(g.vy);
+        if (g.dy > 75 || g.vy > 0.55) {
+          collapseWithSpring();
         } else {
-          Animated.spring(dragY, {
+          Animated.timing(dragY, {
             toValue: 0,
-            damping: 22,
-            stiffness: 280,
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }).start();
           if (!pausedRef.current) scheduleHideControls(2000);
         }
       },
       onPanResponderTerminate: () => {
-        Animated.spring(dragY, {
+        Animated.timing(dragY, {
           toValue: 0,
-          damping: 22,
-          stiffness: 280,
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }).start();
       },
@@ -270,14 +323,9 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
   const videoUri = video.uri || (video.path.startsWith('file://') ? video.path : `file://${video.path}`);
   const VideoView: any = IDVideoCoverNativeView;
 
-  const dragScale = dragY.interpolate({
-    inputRange: [0, 340],
-    outputRange: [1, 0.78],
-    extrapolate: 'clamp',
-  });
-  const dragOpacity = dragY.interpolate({
-    inputRange: [0, 180, 360],
-    outputRange: [1, 0.94, 0.15],
+  const miniTranslateY = miniAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [16, 0],
     extrapolate: 'clamp',
   });
 
@@ -310,8 +358,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
           ? [
               styles.rootFull,
               {
-                opacity: dragOpacity,
-                transform: [{ translateY: dragY }, { scale: dragScale }],
+                transform: [{ translateY: dragY }],
               },
             ]
           : [
@@ -320,6 +367,8 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
                 bottom: bottomOffset,
                 left: dockLeft,
                 width: dockW,
+                opacity: miniAnim,
+                transform: [{ translateY: miniTranslateY }],
                 backgroundColor: colors.miniBg,
                 borderColor: colors.miniBorder,
                 borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
@@ -401,15 +450,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
               </Text>
             </View>
             <TouchableOpacity
-              onPress={() => {
-                setPaused(true);
-                pausedRef.current = true;
-                try {
-                  NativeAudio.pause();
-                  NativeAudio.setVolume(1);
-                } catch {}
-                onClose();
-              }}
+              onPress={handleCloseAnimated}
               activeOpacity={0.78}
               style={styles.circleBtn}
               accessibilityLabel={isRTL ? 'إغلاق الفيديو' : 'Close video'}>
@@ -523,15 +564,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             {paused ? <PlayIcon size={17} color={colors.text} /> : <PauseIcon size={17} color={colors.text} />}
           </TouchableOpacity>
           <TouchableOpacity
-            onPress={() => {
-              setPaused(true);
-              pausedRef.current = true;
-              try {
-                NativeAudio.pause();
-                NativeAudio.setVolume(1);
-              } catch {}
-              onClose();
-            }}
+            onPress={handleCloseAnimated}
             hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
             style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
             <Text style={{ color: colors.text, fontSize: 19, fontWeight: '700', marginTop: -2 }}>×</Text>
@@ -545,11 +578,8 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
 const styles = StyleSheet.create({
   rootFull: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 34,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
     zIndex: 9998,
-    backgroundColor: '#050608',
+    backgroundColor: '#000000',
     justifyContent: 'space-between',
   },
   topBarOverlay: {
