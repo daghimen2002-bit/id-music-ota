@@ -33,6 +33,7 @@ export interface GalleryVideoItem {
   duration: number;
   addedAt: number;
   size?: number;
+  artworkURL?: string;
 }
 
 const STORAGE_KEY = 'idmusic_gallery_videos_v1';

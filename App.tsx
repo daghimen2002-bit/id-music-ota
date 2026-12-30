@@ -527,6 +527,7 @@ function AppInner() {
       uri,
       duration: Number(t.duration || 0),
       addedAt: Number(t.addedAt || Date.now()),
+      artworkURL: t.artworkURL,
     });
     setLocalVideoExpanded(true);
   }, []);

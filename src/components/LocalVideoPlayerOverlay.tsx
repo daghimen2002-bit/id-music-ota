@@ -10,7 +10,8 @@ import {
   View,
 } from 'react-native';
 import { fmtTime } from '../types';
-import { IDVideoCoverNativeView } from '../services/nativeV3';
+import { AudioEvents, NativeAudio } from '../services/native';
+import { IDVideoCoverNativeView, NativeAudioTools } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
 import { LiquidGlassLayer } from './LiquidGlass';
 import { PauseIcon, PlayIcon } from './PlayerIcons';
@@ -110,9 +111,56 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       dragY.setValue(0);
       pausedRef.current = false;
       revealControls(true);
+
+      const playUri =
+        video.uri ||
+        (video.path.startsWith('file://') ? video.path : `file://${video.path}`);
+      try {
+        NativeAudio.setVolume(1);
+        NativeAudio.play(playUri, {
+          id: video.id,
+          title: video.title,
+          artist: isRTL ? 'فيديو محفوظ' : 'Saved Video',
+          album: 'Downloads',
+          duration: Number(video.duration || 0),
+          artworkURL: video.artworkURL || '',
+        });
+      } catch {}
+
+      if (!video.artworkURL && NativeAudioTools?.extractAudioMetadata && video.path) {
+        NativeAudioTools.extractAudioMetadata(video.path.replace(/^file:\/\//i, ''))
+          .then((meta: any) => {
+            const art = meta?.artworkURL || (meta?.artworkPath ? `file://${String(meta.artworkPath).replace(/^file:\/\//i, '')}` : '');
+            if (art) {
+              try {
+                NativeAudio.updateMeta({ id: video.id, artworkURL: art });
+              } catch {}
+            }
+          })
+          .catch(() => {});
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [video?.id, dragY]);
+
+  // Keep video overlay Play/Pause synced with Lock Screen / Control Center remote commands
+  useEffect(() => {
+    if (!video?.id || !AudioEvents) return;
+    const sub = AudioEvents.addListener('onPlaybackState', (ev: any) => {
+      const playing = Boolean(ev?.isPlaying);
+      const reason = typeof ev?.debugReason === 'string' ? ev.debugReason : '';
+      if (!playing && /^(?:remote|interruption|route)/.test(reason)) {
+        pausedRef.current = true;
+        setPaused(true);
+      } else if (playing && pausedRef.current && reason.startsWith('remote')) {
+        pausedRef.current = false;
+        setPaused(false);
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [video?.id]);
 
   useEffect(() => {
     dragY.setValue(0);
@@ -237,6 +285,10 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     setPaused((p) => {
       const next = !p;
       pausedRef.current = next;
+      try {
+        if (next) NativeAudio.pause();
+        else NativeAudio.resume();
+      } catch {}
       if (next) {
         revealControls(false);
       } else {
@@ -293,7 +345,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
           <VideoView
             source={{ uri: videoUri }}
             paused={paused}
-            muted={muted}
+            muted={true}
             loop={loop}
             rate={1}
             resizeMode={expanded ? resizeMode : 'cover'}
@@ -351,6 +403,11 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             <TouchableOpacity
               onPress={() => {
                 setPaused(true);
+                pausedRef.current = true;
+                try {
+                  NativeAudio.pause();
+                  NativeAudio.setVolume(1);
+                } catch {}
                 onClose();
               }}
               activeOpacity={0.78}
@@ -373,7 +430,11 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
           <View style={[styles.controlBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity
               onPress={() => {
-                setMuted((m) => !m);
+                setMuted((m) => {
+                  const next = !m;
+                  try { NativeAudio.setVolume(next ? 0 : 1); } catch {}
+                  return next;
+                });
                 scheduleHideControls(2000);
               }}
               activeOpacity={0.78}
@@ -456,7 +517,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
-            onPress={() => setPaused((p) => !p)}
+            onPress={togglePlayPause}
             hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
             style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border }]}>
             {paused ? <PlayIcon size={17} color={colors.text} /> : <PauseIcon size={17} color={colors.text} />}
@@ -464,6 +525,11 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
           <TouchableOpacity
             onPress={() => {
               setPaused(true);
+              pausedRef.current = true;
+              try {
+                NativeAudio.pause();
+                NativeAudio.setVolume(1);
+              } catch {}
               onClose();
             }}
             hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
