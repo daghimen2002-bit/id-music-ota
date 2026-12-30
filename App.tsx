@@ -532,6 +532,8 @@ function AppInner() {
     setActiveYTTrack(null);
     setYtExpanded(false);
     setShowNowPlaying(false);
+    const safeArt =
+      t.artworkURL && /^file:\/\//i.test(t.artworkURL) ? t.artworkURL : undefined;
     setActiveLocalVideo({
       id: t.id || `vid-${Date.now()}`,
       fileName,
@@ -540,7 +542,7 @@ function AppInner() {
       uri,
       duration: Number(t.duration || 0),
       addedAt: Number(t.addedAt || Date.now()),
-      artworkURL: t.artworkURL,
+      artworkURL: safeArt,
     });
     setLocalVideoExpanded(true);
   }, []);

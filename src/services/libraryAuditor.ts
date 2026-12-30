@@ -123,6 +123,12 @@ export async function shouldAuditTrack(track: Track, now: number, force = false)
   st: TrackAuditState;
 }> {
   const st = await getTrackAuditState(track.id);
+  const isVideoFile =
+    track.genre === 'Video' ||
+    /\.(mp4|mov|m4v)(\?|$)/i.test(String(track.localPath || track.localFileName || ''));
+  if (isVideoFile) {
+    return { needed: false, needsName: false, needsCover: false, needsLyricsOrSync: false, st };
+  }
   const needsName = !st.manuallyEdited && isUnnamedTrack(track);
 
   let coverExists = Boolean(track.artworkURL && /^https?:\/\//i.test(track.artworkURL));

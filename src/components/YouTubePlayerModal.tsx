@@ -107,14 +107,14 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     if (ytCollapsingRef.current) return;
     ytCollapsingRef.current = true;
     Animated.spring(ytDragY, {
-      toValue: Math.max(260, winH * 0.42),
-      velocity: Math.max(0.4, Math.min(3.5, Math.abs(vel))),
-      damping: 28,
-      stiffness: 320,
-      mass: 0.78,
+      toValue: Math.max(240, winH * 0.40),
+      velocity: Math.max(0.6, Math.min(3.8, Math.abs(vel))),
+      damping: 26,
+      stiffness: 340,
+      mass: 0.70,
       overshootClamping: true,
-      restDisplacementThreshold: 0.5,
-      restSpeedThreshold: 0.5,
+      restDisplacementThreshold: 2,
+      restSpeedThreshold: 2,
       useNativeDriver: true,
     }).start(() => {
       ytDragY.setValue(0);
@@ -432,7 +432,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       {/* Dynamic subtle gradient-like tinted backdrop for full player */}
       {expanded && (
         <>
-          <LiquidGlassLayer isDark radius={0} variant="sheet" tintColor="rgba(6,7,11,0.74)" />
+          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: '#06070B' }]} />
           <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: bgTint, opacity: 0.42 }]} />
         </>
       )}

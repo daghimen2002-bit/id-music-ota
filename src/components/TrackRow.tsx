@@ -4,7 +4,7 @@ import { Artwork } from './Artwork';
 import { DownloadedCheckBadge, HeartVectorIcon, MoreDotsIcon, NextIcon, TrashIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
-import { NativeHaptics } from '../services/nativeV3';
+import { IDVideoCoverNativeView, NativeHaptics } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
 
 let activeSwipeClose: (() => void) | null = null;
@@ -255,13 +255,52 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </Text>
       ) : (
         <View style={{ position: 'relative' }}>
-          <Artwork
-            uri={track.artworkURL}
-            size={cardStyle ? 62 : 50}
-            radius={cardStyle ? 15 : 8}
-            accent={accent}
-            iconSize={cardStyle ? 24 : 20}
-          />
+          {(() => {
+            const artSize = cardStyle ? 62 : 50;
+            const artRadius = cardStyle ? 15 : 8;
+            const isVideoTrack =
+              track.genre === 'Video' ||
+              /\.(mp4|mov|m4v)(\?|$)/i.test(String(track.localPath || track.localFileName || ''));
+            const hasLocalCustomArt = Boolean(track.artworkURL && /^file:\/\//i.test(track.artworkURL));
+            const rawVidPath = String(track.localPath || '');
+            const vidUri = rawVidPath
+              ? rawVidPath.startsWith('file://')
+                ? rawVidPath
+                : `file://${rawVidPath}`
+              : '';
+            if (isVideoTrack && !hasLocalCustomArt && vidUri && IDVideoCoverNativeView) {
+              const VideoThumb: any = IDVideoCoverNativeView;
+              return (
+                <View
+                  style={{
+                    width: artSize,
+                    height: artSize,
+                    borderRadius: artRadius,
+                    borderCurve: 'continuous',
+                    overflow: 'hidden',
+                    backgroundColor: '#111318',
+                  }}>
+                  <VideoThumb
+                    source={{ uri: vidUri }}
+                    paused={true}
+                    muted={true}
+                    loop={false}
+                    resizeMode="cover"
+                    style={StyleSheet.absoluteFillObject}
+                  />
+                </View>
+              );
+            }
+            return (
+              <Artwork
+                uri={isVideoTrack && !hasLocalCustomArt ? undefined : track.artworkURL}
+                size={artSize}
+                radius={artRadius}
+                accent={accent}
+                iconSize={cardStyle ? 24 : 20}
+              />
+            );
+          })()}
           {cardStyle && isCurrent && (
             <View
               pointerEvents="none"

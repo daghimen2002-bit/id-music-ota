@@ -195,14 +195,14 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     collapsingRef.current = true;
     clearHideTimer();
     Animated.spring(dragY, {
-      toValue: Math.max(260, winH * 0.42),
-      velocity: Math.max(0.4, Math.min(3.5, Math.abs(vel))),
-      damping: 28,
-      stiffness: 320,
-      mass: 0.78,
+      toValue: Math.max(240, winH * 0.40),
+      velocity: Math.max(0.6, Math.min(3.8, Math.abs(vel))),
+      damping: 26,
+      stiffness: 340,
+      mass: 0.70,
       overshootClamping: true,
-      restDisplacementThreshold: 0.5,
-      restSpeedThreshold: 0.5,
+      restDisplacementThreshold: 2,
+      restSpeedThreshold: 2,
       useNativeDriver: true,
     }).start(() => {
       dragY.setValue(0);
@@ -328,7 +328,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             ],
       ]}>
       {expanded ? (
-        <LiquidGlassLayer isDark radius={0} variant="sheet" tintColor="rgba(6,7,11,0.92)" />
+        <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: '#050608' }]} />
       ) : (
         <>
           <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
