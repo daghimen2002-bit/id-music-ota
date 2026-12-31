@@ -29,6 +29,7 @@ interface Props {
   isDark: boolean;
   onClose: () => void;
   onDownloadComplete: (savedTrack: Track, fmtExt: string, lyricsFound: boolean) => void;
+  onCoverSaved?: (trackId: string, localCoverUri: string) => void;
   onOpenMyFiles: () => void;
   onToast: (msg: string) => void;
 }
@@ -46,6 +47,7 @@ export const FormatDownloadModal: React.FC<Props> = ({
   isDark,
   onClose,
   onDownloadComplete,
+  onCoverSaved,
   onOpenMyFiles,
   onToast,
 }) => {
@@ -168,6 +170,7 @@ export const FormatDownloadModal: React.FC<Props> = ({
             onDownloadComplete(saved, fmt.ext.toUpperCase(), false);
             onClose();
           },
+          onCoverSaved,
           onError: (msg) => {
             setDownloadingId(null);
             setProgress(0);

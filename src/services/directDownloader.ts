@@ -418,6 +418,7 @@ export interface DirectDownloadCallbacks {
   onProgress: (pct: number, writtenBytes?: number, totalBytes?: number, speedMBs?: number) => void;
   onComplete: (savedTrack: Track) => void;
   onError: (message: string) => void;
+  onCoverSaved?: (trackId: string, localCoverUri: string) => void;
 }
 
 /**
@@ -566,10 +567,14 @@ export async function startDirectFormatDownload(
       (async () => {
         try {
           let localCoverPath = '';
+          let savedCoverUri: string | null = null;
           const hdArtUrl = upgradeArtworkUrl(track.artworkURL, 1200);
           if (hdArtUrl && /^https?:\/\//i.test(hdArtUrl)) {
-            const savedCoverUri = await saveOriginalArtworkToCovers(hdArtUrl, `${track.id}_hd`).catch(() => null);
-            if (savedCoverUri) localCoverPath = savedCoverUri.replace(/^file:\/\//i, '');
+            savedCoverUri = await saveOriginalArtworkToCovers(hdArtUrl, `${track.id}_hd_${Date.now()}`).catch(() => null);
+            if (savedCoverUri) {
+              localCoverPath = savedCoverUri.replace(/^file:\/\//i, '');
+              cbs.onCoverSaved?.(savedTrack.id, savedCoverUri);
+            }
           }
           if (fmt.kind === 'audio' && NativeAudioTools?.writeAudioMetadata) {
             await NativeAudioTools.writeAudioMetadata(destPath, {
@@ -581,7 +586,7 @@ export async function startDirectFormatDownload(
           }
           await fetchSyncedLyrics(savedTrack).catch(() => {});
           NativeSystem?.indexTracksInSpotlight?.([
-            { id: savedTrack.id, title: savedTrack.title, artist: savedTrack.artist, album: savedTrack.album, artworkUrl: savedTrack.artworkURL || '' },
+            { id: savedTrack.id, title: savedTrack.title, artist: savedTrack.artist, album: savedTrack.album, artworkUrl: savedCoverUri || savedTrack.artworkURL || '' },
           ]).catch(() => {});
         } catch {}
       })();

@@ -727,12 +727,22 @@ function AppInner() {
   const [activePlaylistTracks, setActivePlaylistTracks] = useState<Track[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
   const [libraryCategoryOrder, setLibraryCategoryOrder] = useState<LibraryCatKey[]>(() => loadLibraryCatOrderSync());
-  const [showReorderLibModal, setShowReorderLibModal] = useState(false);
+  const [draggingLibKey, setDraggingLibKey] = useState<LibraryCatKey | null>(null);
+  const draggingLibKeyRef = useRef<LibraryCatKey | null>(null);
+  const libOrderRef = useRef<LibraryCatKey[]>(libraryCategoryOrder);
+  libOrderRef.current = libraryCategoryOrder;
+  const libPillLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+  const libPillDragX = useRef(new Animated.Value(0)).current;
+  const libPillHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const libPillTouchStartRef = useRef<{ x: number; y: number; key: LibraryCatKey | null }>({ x: 0, y: 0, key: null });
+  const libPillDragOffsetRef = useRef(0);
+  const libPillLastSwapAtRef = useRef(0);
   const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>(() => {
     const initialOrder = loadLibraryCatOrderSync();
     const firstTab = initialOrder.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined;
     return firstTab || 'downloaded';
   });
+  const librarySectionUserPickedRef = useRef(false);
   useEffect(() => {
     let alive = true;
     NativeStorage.getItem(LIB_CAT_ORDER_KEY)
@@ -741,42 +751,102 @@ function AppInner() {
         const parsed = normalizeLibraryCatOrder(JSON.parse(raw));
         setLibraryCategoryOrder(parsed);
         try { FastKV?.set?.(LIB_CAT_ORDER_KEY, JSON.stringify(parsed)); } catch {}
+        if (!librarySectionUserPickedRef.current) {
+          const firstTab = parsed.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined;
+          if (firstTab) setLibrarySection(firstTab);
+        }
       })
       .catch(() => {});
     return () => { alive = false; };
   }, []);
 
-  const updateLibraryCategoryOrder = useCallback((next: LibraryCatKey[]) => {
-    try { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); } catch {}
-    const normalized = normalizeLibraryCatOrder(next);
-    setLibraryCategoryOrder(normalized);
-    saveLibraryCatOrder(normalized);
+  const cancelLibPillHold = useCallback(() => {
+    if (libPillHoldTimerRef.current) {
+      clearTimeout(libPillHoldTimerRef.current);
+      libPillHoldTimerRef.current = null;
+    }
   }, []);
 
-  const moveLibraryCategory = useCallback((key: LibraryCatKey, action: 'up' | 'down' | 'first' | 'last') => {
-    try { NativeHaptics?.selection?.(); } catch {}
-    setLibraryCategoryOrder((prev) => {
-      const idx = prev.indexOf(key);
-      if (idx < 0) return prev;
-      const next = [...prev];
-      if (action === 'up' && idx > 0) {
-        [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-      } else if (action === 'down' && idx < next.length - 1) {
-        [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-      } else if (action === 'first' && idx > 0) {
-        next.splice(idx, 1);
-        next.unshift(key);
-      } else if (action === 'last' && idx < next.length - 1) {
-        next.splice(idx, 1);
-        next.push(key);
-      } else {
-        return prev;
-      }
-      try { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); } catch {}
-      saveLibraryCatOrder(next);
-      return next;
-    });
-  }, []);
+  const finishLibPillDrag = useCallback(() => {
+    cancelLibPillHold();
+    if (!draggingLibKeyRef.current) return;
+    draggingLibKeyRef.current = null;
+    setDraggingLibKey(null);
+    libPillDragOffsetRef.current = 0;
+    Animated.spring(libPillDragX, {
+      toValue: 0,
+      useNativeDriver: true,
+      speed: 24,
+      bounciness: 6,
+    }).start();
+    const normalized = normalizeLibraryCatOrder(libOrderRef.current);
+    saveLibraryCatOrder(normalized);
+  }, [cancelLibPillHold, libPillDragX]);
+
+  const libPillBarPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, gs) => {
+        if (draggingLibKeyRef.current) return true;
+        if (libPillHoldTimerRef.current && (Math.abs(gs.dx) > 8 || Math.abs(gs.dy) > 8)) {
+          if (libPillHoldTimerRef.current) {
+            clearTimeout(libPillHoldTimerRef.current);
+            libPillHoldTimerRef.current = null;
+          }
+        }
+        return false;
+      },
+      onPanResponderMove: (_, gs) => {
+        const activeKey = draggingLibKeyRef.current;
+        if (!activeKey) return;
+        const dx = gs.dx - libPillDragOffsetRef.current;
+        libPillDragX.setValue(dx);
+
+        const now = Date.now();
+        if (now - libPillLastSwapAtRef.current < 130) return;
+
+        const order = normalizeLibraryCatOrder(libOrderRef.current);
+        const curIdx = order.indexOf(activeKey);
+        if (curIdx < 0) return;
+        const curLayout = libPillLayoutsRef.current[activeKey];
+        if (!curLayout) return;
+        const curCenter = curLayout.x + curLayout.width / 2 + dx;
+
+        for (const neighborIdx of [curIdx - 1, curIdx + 1]) {
+          if (neighborIdx < 0 || neighborIdx >= order.length) continue;
+          const neighborKey = order[neighborIdx];
+          const nLayout = libPillLayoutsRef.current[neighborKey];
+          if (!nLayout) continue;
+          const nCenter = nLayout.x + nLayout.width / 2;
+          const isNeighborLeft = nLayout.x < curLayout.x;
+          const crossed = isNeighborLeft ? curCenter < nCenter : curCenter > nCenter;
+          if (crossed) {
+            const next = [...order];
+            [next[curIdx], next[neighborIdx]] = [next[neighborIdx], next[curIdx]];
+            libOrderRef.current = next;
+            libPillDragOffsetRef.current += nCenter - (curLayout.x + curLayout.width / 2);
+            libPillDragX.setValue(gs.dx - libPillDragOffsetRef.current);
+            libPillLastSwapAtRef.current = now;
+            try { NativeHaptics?.selection?.(); } catch {}
+            try { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); } catch {}
+            setLibraryCategoryOrder(next);
+            saveLibraryCatOrder(next);
+            if (!librarySectionUserPickedRef.current) {
+              const firstTab = next.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined;
+              if (firstTab) setLibrarySection(firstTab);
+            }
+            break;
+          }
+        }
+      },
+      onPanResponderRelease: () => {
+        finishLibPillDrag();
+      },
+      onPanResponderTerminate: () => {
+        finishLibPillDrag();
+      },
+    }),
+  ).current;
   const prevTabRef = useRef<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
   const searchInputRef = useRef<TextInput>(null);
   const shouldFocusSearchRef = useRef(false);
@@ -1100,6 +1170,7 @@ function AppInner() {
 
   const navigateLibrarySection = useCallback(
     (next: 'menu' | 'downloaded' | 'songs' | 'favorites' | 'playlists' | 'fetcher') => {
+      librarySectionUserPickedRef.current = true;
       const prev = librarySectionRef.current;
       if (next === prev) return;
       const isPop = next === 'downloaded' || next === 'menu';
@@ -5892,55 +5963,101 @@ function AppInner() {
               maxWidth: contentMaxW,
               alignSelf: 'center',
             }}>
-            {/* Modern Liquid Glass Circular/Pill Category Bar (stays visible at top of Library) */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{
-                flexDirection: isRTL ? 'row-reverse' : 'row',
-                alignItems: 'center',
-                gap: 10,
-                paddingHorizontal: isTablet ? 24 : 16,
-                paddingTop: 6,
-                paddingBottom: 14,
-              }}>
-              {(() => {
-                const catMap: Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }> = {
-                  downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
-                  favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
-                  songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
-                  fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
-                  stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
-                };
-                return normalizeLibraryCatOrder(libraryCategoryOrder).map((k) => catMap[k]);
-              })().map((item) => {
-                const active = item.key !== 'stats' && (librarySection === item.key || (librarySection === 'menu' && item.key === 'downloaded'));
-                return (
-                  <SpringPressable
-                    key={item.key}
-                    pressScale={0.96}
-                    delayLongPress={360}
-                    onLongPress={() => {
-                      try { NativeHaptics?.impact?.('medium'); } catch {}
-                      setShowReorderLibModal(true);
-                    }}
-                    onPress={() => {
-                      triggerTapHaptic();
-                      if (item.key === 'stats') {
-                        setShowStats(true);
-                        return;
-                      }
-                      navigateLibrarySection(item.key);
-                    }}
-                    style={{
-                      borderRadius: 999,
-                      borderCurve: 'continuous',
-                      shadowColor: active ? theme.accent : '#000000',
-                      shadowOpacity: active ? (isDark ? 0.34 : 0.20) : (isDark ? 0.26 : 0.08),
-                      shadowRadius: active ? 12 : 8,
-                      shadowOffset: { width: 0, height: 3 },
-                      elevation: active ? 6 : 3,
-                    }}>
+            {/* Modern Liquid Glass Circular/Pill Category Bar (direct long-press drag-to-reorder) */}
+            <View {...libPillBarPan.panHandlers}>
+              <ScrollView
+                horizontal
+                scrollEnabled={!draggingLibKey}
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{
+                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  paddingHorizontal: isTablet ? 24 : 16,
+                  paddingTop: 6,
+                  paddingBottom: 14,
+                }}>
+                {(() => {
+                  const catMap: Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }> = {
+                    downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
+                    favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
+                    songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
+                    fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
+                    stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
+                  };
+                  const orderedKeys = normalizeLibraryCatOrder(libraryCategoryOrder);
+                  const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'downloaded';
+                  return orderedKeys.map((k) => ({ ...catMap[k], firstNonStats }));
+                })().map((item) => {
+                  const active =
+                    item.key !== 'stats' &&
+                    (librarySection === item.key || (librarySection === 'menu' && item.key === item.firstNonStats));
+                  const isDragging = draggingLibKey === item.key;
+                  return (
+                    <Animated.View
+                      key={item.key}
+                      onLayout={(e) => {
+                        libPillLayoutsRef.current[item.key] = {
+                          x: e.nativeEvent.layout.x,
+                          width: e.nativeEvent.layout.width,
+                        };
+                      }}
+                      onTouchStart={(e) => {
+                        cancelLibPillHold();
+                        const px = e.nativeEvent.pageX;
+                        const py = e.nativeEvent.pageY;
+                        libPillTouchStartRef.current = { x: px, y: py, key: item.key };
+                        libPillHoldTimerRef.current = setTimeout(() => {
+                          libPillHoldTimerRef.current = null;
+                          if (libPillTouchStartRef.current.key !== item.key) return;
+                          libPillDragOffsetRef.current = 0;
+                          libPillDragX.setValue(0);
+                          draggingLibKeyRef.current = item.key;
+                          setDraggingLibKey(item.key);
+                          try { NativeHaptics?.impact?.('medium'); } catch {}
+                        }, 250);
+                      }}
+                      onTouchEnd={() => {
+                        if (draggingLibKeyRef.current === item.key) {
+                          finishLibPillDrag();
+                        } else {
+                          cancelLibPillHold();
+                        }
+                      }}
+                      onTouchCancel={() => {
+                        if (draggingLibKeyRef.current === item.key) {
+                          finishLibPillDrag();
+                        } else {
+                          cancelLibPillHold();
+                        }
+                      }}
+                      style={{
+                        zIndex: isDragging ? 99 : 1,
+                        transform: [
+                          { translateX: isDragging ? libPillDragX : 0 },
+                          { scale: isDragging ? 1.06 : 1 },
+                        ],
+                      }}>
+                      <SpringPressable
+                        pressScale={0.96}
+                        onPress={() => {
+                          if (draggingLibKeyRef.current) return;
+                          triggerTapHaptic();
+                          if (item.key === 'stats') {
+                            setShowStats(true);
+                            return;
+                          }
+                          navigateLibrarySection(item.key);
+                        }}
+                        style={{
+                          borderRadius: 999,
+                          borderCurve: 'continuous',
+                          shadowColor: isDragging ? '#000000' : active ? theme.accent : '#000000',
+                          shadowOpacity: isDragging ? 0.32 : active ? (isDark ? 0.34 : 0.20) : (isDark ? 0.26 : 0.08),
+                          shadowRadius: isDragging ? 16 : active ? 12 : 8,
+                          shadowOffset: { width: 0, height: isDragging ? 6 : 3 },
+                          elevation: isDragging ? 12 : active ? 6 : 3,
+                        }}>
                     <View
                       style={{
                         borderRadius: 999,
@@ -6038,10 +6155,12 @@ function AppInner() {
                         ) : null}
                       </View>
                     </View>
-                  </SpringPressable>
-                );
-              })}
-            </ScrollView>
+                      </SpringPressable>
+                    </Animated.View>
+                  );
+                })}
+              </ScrollView>
+            </View>
 
             {/* Circular Liquid Glass Back Header when pushed into a Library sub-section */}
             {librarySection !== 'downloaded' && librarySection !== 'menu' && (
@@ -8022,256 +8141,24 @@ function AppInner() {
               : `Saved: ${savedTrack.title} (${fmtExt})${lyricsFound ? ' · Lyrics ready ✓' : ''}`,
           );
         }}
+        onCoverSaved={(trackId, localCoverUri) => {
+          const applyCover = (x: Track) => (x.id === trackId ? { ...x, artworkURL: localCoverUri } : x);
+          persist((prev) => ({
+            ...prev,
+            offlineTracks: prev.offlineTracks.map(applyCover),
+            favorites: prev.favorites.map(applyCover),
+            recentlyPlayed: prev.recentlyPlayed.map(applyCover),
+            playlists: prev.playlists.map((pl) => ({ ...pl, tracks: pl.tracks.map(applyCover) })),
+          }));
+          setSpeedDialTracks((prev) => prev.map(applyCover));
+          setQueue((prev) => {
+            const next = prev.map(applyCover);
+            queueRef.current = next;
+            return next;
+          });
+          setCurrentTrack((prev) => (prev && prev.id === trackId ? { ...prev, artworkURL: localCoverUri } : prev));
+        }}
       />
-
-      {/* Reorder Library Category Pills Sheet */}
-      <Modal
-        visible={showReorderLibModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowReorderLibModal(false)}>
-        <TouchableOpacity
-          activeOpacity={1}
-          onPress={() => setShowReorderLibModal(false)}
-          style={[
-            styles.sheetOverlay,
-            {
-              backgroundColor: 'transparent',
-              justifyContent: 'flex-end',
-              paddingHorizontal: 12,
-              paddingBottom: winH >= 812 ? 32 : 16,
-            },
-          ]}>
-          <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
-          <TouchableOpacity
-            activeOpacity={1}
-            onPress={() => {}}
-            style={[
-              styles.sheetBox,
-              {
-                maxWidth: 420,
-                backgroundColor: 'transparent',
-                overflow: 'hidden',
-                borderRadius: 28,
-                borderCurve: 'continuous',
-                paddingHorizontal: 16,
-                paddingTop: 10,
-                paddingBottom: 16,
-                gap: 12,
-                shadowColor: '#000000',
-                shadowOpacity: isDark ? 0.44 : 0.14,
-                shadowRadius: 24,
-                shadowOffset: { width: 0, height: 10 },
-              },
-            ]}>
-            <LiquidGlassLayer isDark={isDark} radius={28} variant="sheet" />
-            <View
-              style={{
-                alignSelf: 'center',
-                width: 38,
-                height: 4.5,
-                borderRadius: 2.5,
-                backgroundColor: isDark ? 'rgba(255,255,255,0.26)' : 'rgba(60,60,67,0.20)',
-                marginBottom: -2,
-              }}
-            />
-            <View style={{ alignItems: isRTL ? 'flex-end' : 'flex-start', paddingBottom: 4 }}>
-              <Text style={{ color: colors.text, fontSize: 17, fontWeight: '600', letterSpacing: -0.35 }}>
-                {isRTL ? 'ترتيب أقسام المكتبة' : 'Reorder Library Tabs'}
-              </Text>
-              <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '400', marginTop: 2 }}>
-                {isRTL ? 'يُحفظ الترتيب تلقائياً بشكل دائم' : 'Changes save permanently across restarts'}
-              </Text>
-            </View>
-
-            <View
-              style={{
-                borderRadius: 16,
-                borderCurve: 'continuous',
-                backgroundColor: isDark ? 'rgba(255,255,255,0.055)' : 'rgba(255,255,255,0.58)',
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.06)',
-                overflow: 'hidden',
-              }}>
-              {(() => {
-                const labelMap: Record<LibraryCatKey, string> = {
-                  downloaded: s.downloaded,
-                  favorites: s.favorites,
-                  songs: s.allSongs,
-                  fetcher: isRTL ? 'تنزيل' : 'Download',
-                  stats: isRTL ? 'إحصائياتي' : 'Stats',
-                };
-                const ordered = normalizeLibraryCatOrder(libraryCategoryOrder);
-                const dividerCol = isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.08)';
-                const btnBg = isDark ? 'rgba(255,255,255,0.09)' : 'rgba(60,60,67,0.08)';
-                return ordered.map((key, idx) => {
-                  const isFirst = idx === 0;
-                  const isLast = idx === ordered.length - 1;
-                  return (
-                    <React.Fragment key={key}>
-                      {idx > 0 && (
-                        <View
-                          style={{
-                            height: StyleSheet.hairlineWidth,
-                            backgroundColor: dividerCol,
-                            marginHorizontal: 14,
-                          }}
-                        />
-                      )}
-                      <View
-                        style={{
-                          flexDirection: isRTL ? 'row-reverse' : 'row',
-                          alignItems: 'center',
-                          paddingHorizontal: 14,
-                          paddingVertical: 11,
-                          gap: 10,
-                        }}>
-                        <View
-                          style={{
-                            width: 24,
-                            height: 24,
-                            borderRadius: 12,
-                            backgroundColor: idx === 0 ? theme.accent + '22' : btnBg,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}>
-                          <Text
-                            style={{
-                              color: idx === 0 ? theme.accent : colors.textSecondary,
-                              fontSize: 12,
-                              fontWeight: '700',
-                            }}>
-                            {idx + 1}
-                          </Text>
-                        </View>
-                        <Text
-                          numberOfLines={1}
-                          style={{
-                            flex: 1,
-                            color: colors.text,
-                            fontSize: 16,
-                            fontWeight: '500',
-                            letterSpacing: -0.3,
-                            textAlign: isRTL ? 'right' : 'left',
-                          }}>
-                          {labelMap[key]}
-                        </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <TouchableOpacity
-                            disabled={isFirst}
-                            onPress={() => moveLibraryCategory(key, 'first')}
-                            activeOpacity={0.7}
-                            accessibilityLabel="Move to first"
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: 10,
-                              backgroundColor: btnBg,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              opacity: isFirst ? 0.3 : 1,
-                            }}>
-                            <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>⤒</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            disabled={isFirst}
-                            onPress={() => moveLibraryCategory(key, 'up')}
-                            activeOpacity={0.7}
-                            accessibilityLabel="Move up"
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: 10,
-                              backgroundColor: btnBg,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              opacity: isFirst ? 0.3 : 1,
-                            }}>
-                            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>↑</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            disabled={isLast}
-                            onPress={() => moveLibraryCategory(key, 'down')}
-                            activeOpacity={0.7}
-                            accessibilityLabel="Move down"
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: 10,
-                              backgroundColor: btnBg,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              opacity: isLast ? 0.3 : 1,
-                            }}>
-                            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>↓</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            disabled={isLast}
-                            onPress={() => moveLibraryCategory(key, 'last')}
-                            activeOpacity={0.7}
-                            accessibilityLabel="Move to last"
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: 10,
-                              backgroundColor: btnBg,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              opacity: isLast ? 0.3 : 1,
-                            }}>
-                            <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>⤓</Text>
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-                    </React.Fragment>
-                  );
-                });
-              })()}
-            </View>
-
-            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10, marginTop: 2 }}>
-              <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={() => {
-                  try { NativeHaptics?.selection?.(); } catch {}
-                  updateLibraryCategoryOrder(DEFAULT_LIB_CAT_ORDER);
-                }}
-                style={{
-                  flex: 1,
-                  height: 46,
-                  borderRadius: 16,
-                  borderCurve: 'continuous',
-                  backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.08)',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}>
-                <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600', letterSpacing: -0.25 }}>
-                  {isRTL ? 'استعادة الافتراضي' : 'Reset Default'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                activeOpacity={0.82}
-                onPress={() => {
-                  triggerTapHaptic();
-                  setShowReorderLibModal(false);
-                }}
-                style={{
-                  flex: 1,
-                  height: 46,
-                  borderRadius: 16,
-                  borderCurve: 'continuous',
-                  backgroundColor: theme.accent,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}>
-                <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '700', letterSpacing: -0.25 }}>
-                  {isRTL ? 'تم' : 'Done'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
 
       {/* Local Listening Stats (Mini Wrapped) */}
       <StatsModal

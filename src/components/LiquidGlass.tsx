@@ -99,33 +99,37 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
               ? 0.90
               : 0.88;
 
-    const resolvedTint =
+    const nativeGlassTint =
       tintColor ||
-      (useNativeGlass
-        ? variant === 'pill'
-          ? 'transparent'
-          : variant === 'card'
-            ? isDark
-              ? 'rgba(28,28,32,0.16)'
-              : 'rgba(255,255,255,0.14)'
-            : isDark
-              ? 'rgba(22,22,26,0.28)'
-              : 'rgba(255,255,255,0.24)'
-        : variant === 'backdrop'
+      (variant === 'sheet'
+        ? isDark
+          ? 'rgba(22,22,26,0.22)'
+          : 'rgba(255,255,255,0.18)'
+        : variant === 'card'
           ? isDark
-            ? 'rgba(0,0,0,0.40)'
-            : 'rgba(15,23,42,0.18)'
-          : variant === 'card'
+            ? 'rgba(28,28,32,0.14)'
+            : 'rgba(255,255,255,0.12)'
+          : undefined);
+
+    const resolvedTint =
+      useNativeGlass
+        ? 'transparent'
+        : tintColor ||
+          (variant === 'backdrop'
             ? isDark
-              ? 'rgba(28,28,32,0.46)'
-              : 'rgba(255,255,255,0.48)'
-            : variant === 'pill'
+              ? 'rgba(0,0,0,0.40)'
+              : 'rgba(15,23,42,0.18)'
+            : variant === 'card'
               ? isDark
-                ? 'rgba(28,28,32,0.44)'
-                : 'rgba(255,255,255,0.44)'
-              : isDark
-                ? 'rgba(22,22,26,0.58)'
-                : 'rgba(255,255,255,0.58)');
+                ? 'rgba(28,28,32,0.46)'
+                : 'rgba(255,255,255,0.48)'
+              : variant === 'pill'
+                ? isDark
+                  ? 'rgba(28,28,32,0.44)'
+                  : 'rgba(255,255,255,0.44)'
+                : isDark
+                  ? 'rgba(22,22,26,0.58)'
+                  : 'rgba(255,255,255,0.58)');
 
     const outerBorder =
       borderColor ||
@@ -140,7 +144,7 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
     const bottomRim = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.11)';
 
     const sheenColors =
-      variant === 'backdrop' || (useNativeGlass && variant === 'pill')
+      variant === 'backdrop' || useNativeGlass
         ? null
         : isDark
           ? ['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.02)', 'rgba(0,0,0,0.06)']
@@ -156,7 +160,7 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
             blurAlpha={blurAlpha}
             glassStyle={glassStyle}
             interactive={variant === 'pill'}
-            tintColor={useNativeGlass && tintColor ? tintColor : undefined}
+            tintColor={useNativeGlass ? nativeGlassTint : undefined}
             style={StyleSheet.absoluteFillObject}
           />
         ) : null}

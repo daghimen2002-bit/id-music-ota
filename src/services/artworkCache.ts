@@ -2,11 +2,12 @@ import { InteractionManager } from 'react-native';
 import { cleanTrackTitle, isCleanArtworkURL, type Track } from '../types';
 import { getArtworkFallbackChain, upgradeArtworkUrl } from '../utils/artworkUrl';
 import { fetchCanonicalTrackMeta } from './metadata';
+import { searchYouTubeMusicAPI } from './youtube';
 import { NativeStorage } from './native';
 import { FastKV, NativeAudioTools, NativeFileSystem } from './nativeV3';
 
 const ART_CACHE_KEY = 'idmusic_art_cache_v1';
-const HD_MIGRATED_KEY = 'idmusic_hd_covers_migrated_v1';
+const HD_MIGRATED_KEY = 'idmusic_hd_covers_migrated_v2';
 const MAX_ART_CACHE = 120;
 const MAX_CONCURRENT = 2;
 
@@ -446,8 +447,22 @@ export async function upgradeSingleTrackHdCover(track: Track): Promise<string | 
     if (saved) return saved;
   }
 
-  // Fallback to canonical metadata lookup (iTunes / Deezer / YouTube)
+  // Fallback to YouTube Music (square w1200-h1200) and canonical metadata lookup (iTunes / Deezer)
   if (track.title) {
+    const cleanT = cleanTrackTitle(track.title || '').trim();
+    const cleanA = (track.artist || '').replace(/^(?:offline|youtube(?:\s+music)?|local)$/i, '').trim();
+    const ytmQuery = `${cleanA} ${cleanT}`.trim();
+    if (ytmQuery.length >= 3) {
+      try {
+        const ytmRes = await searchYouTubeMusicAPI(ytmQuery, 3);
+        const ytmHit = ytmRes.tracks.find((x) => Boolean(x.artworkURL && /^https?:\/\//i.test(x.artworkURL)));
+        if (ytmHit?.artworkURL) {
+          const saved = await saveOriginalArtworkToCovers(ytmHit.artworkURL, fileKey);
+          if (saved) return saved;
+        }
+      } catch {}
+    }
+
     try {
       const canon = await fetchCanonicalTrackMeta(track.title, track.artist, track.duration);
       if (canon?.artworkURL) {
@@ -515,8 +530,8 @@ export async function runBackgroundHdCoverMigration(
             const savedUri = await upgradeSingleTrackHdCover(track);
             if (savedUri) {
               opts.onTrackCoverUpgraded(track.id, savedUri);
+              migratedSet.add(track.id);
             }
-            migratedSet.add(track.id);
           } catch {}
         }),
       );

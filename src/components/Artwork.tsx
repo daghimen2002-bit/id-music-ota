@@ -63,7 +63,7 @@ export const Artwork: React.FC<Props> = React.memo(({
     setFallbackIdx(0);
     const healedInput = resolveLocalSandboxUri(uri);
     const upgradedInput = upgradeArtworkUrl(healedInput, targetSize);
-    if (highRes && upgradedInput && /^https?:\/\//i.test(upgradedInput)) {
+    if ((highRes || targetSize >= 1200) && upgradedInput && /^https?:\/\//i.test(upgradedInput)) {
       setLocalUri(undefined);
       return;
     }
