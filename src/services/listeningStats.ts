@@ -213,6 +213,78 @@ export function getTopArtists(stats: ListeningStats, limit = 5): ArtistStatEntry
     .slice(0, limit);
 }
 
+export async function exportListeningStatsSnapshot(): Promise<ListeningStats> {
+  const st = await loadListeningStats();
+  return {
+    totalSeconds: Number(st.totalSeconds || 0) || 0,
+    totalPlays: Number(st.totalPlays || 0) || 0,
+    tracks: { ...(st.tracks || {}) },
+    artists: { ...(st.artists || {}) },
+  };
+}
+
+export async function mergeListeningStatsSnapshot(remote?: ListeningStats | null): Promise<ListeningStats> {
+  const st = await loadListeningStats();
+  if (!remote || typeof remote !== 'object') return st;
+
+  let changed = false;
+  if (remote.tracks && typeof remote.tracks === 'object') {
+    for (const [id, rEntry] of Object.entries(remote.tracks)) {
+      if (!id || !rEntry) continue;
+      const lEntry = st.tracks[id];
+      if (!lEntry) {
+        st.tracks[id] = { ...rEntry };
+        changed = true;
+      } else {
+        const nextPlays = Math.max(lEntry.plays || 0, rEntry.plays || 0);
+        const nextSec = Math.max(lEntry.seconds || 0, rEntry.seconds || 0);
+        const nextLast = Math.max(lEntry.lastPlayedAt || 0, rEntry.lastPlayedAt || 0);
+        if (nextPlays !== lEntry.plays || nextSec !== lEntry.seconds || nextLast !== (lEntry.lastPlayedAt || 0)) {
+          st.tracks[id] = {
+            ...lEntry,
+            title: lEntry.title || rEntry.title,
+            artist: lEntry.artist || rEntry.artist,
+            artworkURL: lEntry.artworkURL || rEntry.artworkURL,
+            plays: nextPlays,
+            seconds: nextSec,
+            lastPlayedAt: nextLast || undefined,
+          };
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (remote.artists && typeof remote.artists === 'object') {
+    for (const [ak, rArt] of Object.entries(remote.artists)) {
+      if (!ak || !rArt) continue;
+      const lArt = st.artists[ak];
+      if (!lArt) {
+        st.artists[ak] = { ...rArt };
+        changed = true;
+      } else {
+        const nextPlays = Math.max(lArt.plays || 0, rArt.plays || 0);
+        const nextSec = Math.max(lArt.seconds || 0, rArt.seconds || 0);
+        if (nextPlays !== lArt.plays || nextSec !== lArt.seconds) {
+          st.artists[ak] = { ...lArt, plays: nextPlays, seconds: nextSec };
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const nextTotalPlays = Math.max(st.totalPlays || 0, Number(remote.totalPlays || 0) || 0);
+  const nextTotalSeconds = Math.max(st.totalSeconds || 0, Number(remote.totalSeconds || 0) || 0);
+  if (nextTotalPlays !== st.totalPlays || nextTotalSeconds !== st.totalSeconds) {
+    st.totalPlays = nextTotalPlays;
+    st.totalSeconds = nextTotalSeconds;
+    changed = true;
+  }
+
+  if (changed) scheduleFlush();
+  return st;
+}
+
 export async function resetListeningStats(): Promise<ListeningStats> {
   if (flushTimer) {
     clearTimeout(flushTimer);

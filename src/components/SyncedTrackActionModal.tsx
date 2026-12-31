@@ -39,7 +39,6 @@ export const SyncedTrackActionModal: React.FC<Props> = ({
   const { colors, isDark, accentColor } = useAppTheme();
   if (!track) return null;
 
-  const hasDriveFile = Boolean(track.driveAudioFileId);
   const titleText = cleanTrackTitle(track.title) || track.title;
   const artistText = track.artist || (isRTL ? 'أغنية متزامنة' : 'Synced Track');
 
@@ -84,18 +83,14 @@ export const SyncedTrackActionModal: React.FC<Props> = ({
                 { backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.06)' },
               ]}>
               <SFSymbol
-                name={hasDriveFile ? 'icloud.and.arrow.down' : 'icloud'}
+                name="icloud"
                 size={13}
                 color={accentColor}
               />
               <Text style={[styles.badgeText, { color: colors.textSecondary }]}>
-                {hasDriveFile
-                  ? isRTL
-                    ? 'متوفرة في ID Music Cloud'
-                    : 'Available in ID Music Cloud'
-                  : isRTL
-                    ? 'أغنية متزامنة غير محمّلة على هذا الجهاز'
-                    : 'Synced track (not downloaded on this device)'}
+                {isRTL
+                  ? 'أغنية متزامنة من جهازك الآخر'
+                  : 'Synced from your other device'}
               </Text>
             </View>
           </View>

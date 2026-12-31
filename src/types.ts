@@ -35,6 +35,7 @@ export interface Track {
   driveAudioFileId?: string;
   driveCoverFileId?: string;
   remoteArtworkURL?: string;
+  syncedFromOtherDevice?: boolean;
 }
 
 export interface FileFolder {
@@ -59,6 +60,7 @@ export interface PersistedState {
   recentSearches: string[];
   recentSearchTracks?: Track[];
   offlineTracks: Track[];
+  syncedLibraryTracks?: Track[];
   customLyrics: Record<string, string>;
   themeStyle: ThemeStyle;
   language: AppLang;

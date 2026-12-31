@@ -7,14 +7,12 @@ import {
   type CustomLyricsMetaEntry,
 } from './cloudSync';
 import type { CloudLrcEntry, CloudOffsetEntry } from './lyrics';
-import { NativeBackgroundDownload, BgDownloadEvents, NativeFileSystem } from './nativeV3';
+import type { ListeningStats } from './listeningStats';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const GOOGLE_DRIVE_CLIENT_ID = '126148816930-0juniq9sv050hqa1bsf71hlcvamictpg.apps.googleusercontent.com';
 export const GOOGLE_DRIVE_REDIRECT_URI = 'https://daghimen2002-bit.github.io/id-music-updates/ota/v3/drive-callback.html';
 export const DRIVE_ROOT_FOLDER_NAME = 'ID Music Cloud';
-export const DRIVE_TRACKS_FOLDER_NAME = 'tracks';
-export const DRIVE_COVERS_FOLDER_NAME = 'covers';
 export const SYNC_STATE_FILENAME = 'sync-state.json';
 export const LYRICS_DB_FILENAME = 'lyrics-db.json';
 
@@ -42,11 +40,14 @@ export interface SyncStateV3 {
   schemaVersion: 3;
   updatedAt: number;
   pinnedSpeedDial: { tracks: Track[]; updatedAt: number };
+  speedDialOrder?: { tracks: Track[]; updatedAt: number };
   recentlyPlayed: { tracks: Track[]; updatedAt: number };
   trackCatalog: Record<string, Track & { updatedAt: number }>;
   libraryTabOrder: { order: string[]; updatedAt: number };
   favorites: { tracks: Track[]; updatedAt: number };
   playlists: { items: Playlist[]; updatedAt: number };
+  searchHistory?: { queries: string[]; tracks: Track[]; updatedAt: number };
+  listeningStats?: { stats: ListeningStats; updatedAt: number };
   removedRecentlyPlayed?: Record<string, number>;
 }
 
@@ -71,47 +72,6 @@ export interface LyricsDbV3 {
   updatedAt: number;
   entries: Record<string, LyricsDbEntry>;
   offsets?: Record<string, CloudOffsetEntry>;
-}
-
-const B64_LOOKUP = new Uint8Array(256);
-const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-for (let i = 0; i < B64_CHARS.length; i++) {
-  B64_LOOKUP[B64_CHARS.charCodeAt(i)] = i;
-}
-
-function base64ToUint8Array(b64: string): Uint8Array {
-  const clean = b64.replace(/[^A-Za-z0-9+/=]/g, '');
-  let pad = 0;
-  if (clean.endsWith('==')) pad = 2;
-  else if (clean.endsWith('=')) pad = 1;
-  const len = (clean.length * 3) / 4 - pad;
-  const out = new Uint8Array(len);
-  let p = 0;
-  for (let i = 0; i < clean.length; i += 4) {
-    const a = B64_LOOKUP[clean.charCodeAt(i)];
-    const b = B64_LOOKUP[clean.charCodeAt(i + 1)];
-    const c = B64_LOOKUP[clean.charCodeAt(i + 2)];
-    const d = B64_LOOKUP[clean.charCodeAt(i + 3)];
-    out[p++] = (a << 2) | (b >> 4);
-    if (p < len) out[p++] = ((b & 15) << 4) | (c >> 2);
-    if (p < len) out[p++] = ((c & 3) << 6) | d;
-  }
-  return out;
-}
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b1 = bytes[i];
-    const b2 = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const b3 = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    const trip = (b1 << 16) | (b2 << 8) | b3;
-    out += B64_CHARS[(trip >> 18) & 63];
-    out += B64_CHARS[(trip >> 12) & 63];
-    out += i + 1 < bytes.length ? B64_CHARS[(trip >> 6) & 63] : '=';
-    out += i + 2 < bytes.length ? B64_CHARS[trip & 63] : '=';
-  }
-  return out;
 }
 
 export function parseDriveError(httpStatus: number, bodyText: string): DriveApiErrorInfo {
@@ -415,8 +375,6 @@ export async function ensureDriveFolderStructure(
 ): Promise<{
   session: CloudSession;
   rootId?: string;
-  tracksId?: string;
-  coversId?: string;
   error?: DriveApiErrorInfo;
 }> {
   let cur = session;
@@ -451,51 +409,16 @@ export async function ensureDriveFolderStructure(
     rootId = created.folderId;
   }
 
-  let tracksId = cur.driveTracksFolderId;
-  if (!tracksId) {
-    const foundTracks = await findDriveItem(cur, DRIVE_TRACKS_FOLDER_NAME, 'application/vnd.google-apps.folder', rootId);
-    cur = foundTracks.session;
-    if (foundTracks.error) return { session: cur, error: foundTracks.error };
-    tracksId = foundTracks.fileId;
-    if (!tracksId) {
-      const createdTracks = await createDriveFolder(cur, DRIVE_TRACKS_FOLDER_NAME, rootId);
-      cur = createdTracks.session;
-      if (createdTracks.error) return { session: cur, error: createdTracks.error };
-      tracksId = createdTracks.folderId;
-    }
-  }
-
-  let coversId = cur.driveCoversFolderId;
-  if (!coversId) {
-    const foundCovers = await findDriveItem(cur, DRIVE_COVERS_FOLDER_NAME, 'application/vnd.google-apps.folder', rootId);
-    cur = foundCovers.session;
-    if (foundCovers.error) return { session: cur, error: foundCovers.error };
-    coversId = foundCovers.fileId;
-    if (!coversId) {
-      const createdCovers = await createDriveFolder(cur, DRIVE_COVERS_FOLDER_NAME, rootId);
-      cur = createdCovers.session;
-      if (createdCovers.error) return { session: cur, error: createdCovers.error };
-      coversId = createdCovers.folderId;
-    }
-  }
-
-  if (
-    cur.driveFolderId !== rootId ||
-    cur.driveTracksFolderId !== tracksId ||
-    cur.driveCoversFolderId !== coversId ||
-    !cur.driveScopeGranted
-  ) {
+  if (cur.driveFolderId !== rootId || !cur.driveScopeGranted) {
     cur = {
       ...cur,
       driveFolderId: rootId,
-      driveTracksFolderId: tracksId,
-      driveCoversFolderId: coversId,
       driveScopeGranted: true,
     };
     await saveCloudSession(cur);
   }
 
-  return { session: cur, rootId, tracksId, coversId };
+  return { session: cur, rootId };
 }
 
 async function readDriveJsonFile<T>(
@@ -702,318 +625,15 @@ export async function pushDriveSyncFiles(
   };
 }
 
-function sanitizeDriveFilename(raw: string): string {
-  return (raw || 'track')
-    .replace(/[\\/:*?"<>|]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 90);
-}
-
-function guessMimeFromExt(ext: string): string {
-  const e = (ext || '').toLowerCase().replace(/^\./, '');
-  if (e === 'mp3') return 'audio/mpeg';
-  if (e === 'm4a' || e === 'mp4') return 'audio/mp4';
-  if (e === 'aac') return 'audio/aac';
-  if (e === 'wav') return 'audio/wav';
-  if (e === 'flac') return 'audio/flac';
-  if (e === 'png') return 'image/png';
-  if (e === 'webp') return 'image/webp';
-  return e === 'jpg' || e === 'jpeg' ? 'image/jpeg' : 'application/octet-stream';
-}
-
-async function uploadLocalFileResumable(
-  session: CloudSession,
-  localPath: string,
-  driveFileName: string,
-  parentFolderId: string,
-  mimeType: string,
-  appProperties?: Record<string, string>,
-  onProgress?: (pct: number) => void,
-): Promise<{ session: CloudSession; fileId?: string; error?: DriveApiErrorInfo }> {
-  if (!NativeFileSystem?.statFile || !NativeFileSystem?.readFileChunk) {
-    return {
-      session,
-      error: {
-        status: 'error',
-        messageEn: 'NativeFileSystem is unavailable on this device.',
-        messageAr: 'وحدة الملفات غير متوفرة على هذا الجهاز.',
-      },
-    };
-  }
-
-  const stat = await NativeFileSystem.statFile(localPath).catch(() => null);
-  if (!stat?.exists || !stat?.size) {
-    return {
-      session,
-      error: {
-        status: 'error',
-        messageEn: `Local file missing: ${driveFileName}`,
-        messageAr: `الملف المحلي غير موجود: ${driveFileName}`,
-      },
-    };
-  }
-
-  const totalSize = Number(stat.size);
-  const tokRes = await refreshDriveTokenIfNeeded(session, false);
-  let cur = tokRes.session;
-  if (!tokRes.accessToken) return { session: cur, error: tokRes.error };
-
-  const initRes = await driveFetch(cur, `${DRIVE_UPLOAD_API}?uploadType=resumable&fields=id`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json; charset=UTF-8',
-      'X-Upload-Content-Type': mimeType,
-      'X-Upload-Content-Length': String(totalSize),
-    },
-    body: JSON.stringify({
-      name: driveFileName,
-      parents: [parentFolderId],
-      mimeType,
-      ...(appProperties ? { appProperties } : {}),
-    }),
-  });
-  cur = initRes.session;
-  if (initRes.error || !initRes.res) return { session: cur, error: initRes.error };
-
-  const uploadUrl = initRes.res.headers.get('location') || initRes.res.headers.get('Location');
-  if (!uploadUrl) {
-    return {
-      session: cur,
-      error: {
-        status: 'error',
-        messageEn: 'Google Drive did not return resumable upload URL.',
-        messageAr: 'لم يرجع Google Drive رابط الرفع.',
-      },
-    };
-  }
-
-  const CHUNK_SIZE = 512 * 1024; // multiple of 256KB required by Google Drive resumable upload
-  let offset = 0;
-  let uploadedFileId: string | undefined;
-
-  while (offset < totalSize) {
-    const len = Math.min(CHUNK_SIZE, totalSize - offset);
-    const chunkRes = await NativeFileSystem.readFileChunk(localPath, offset, len);
-    if (!chunkRes?.base64) {
-      return {
-        session: cur,
-        error: {
-          status: 'error',
-          messageEn: 'Failed reading local file chunk.',
-          messageAr: 'فشل قراءة جزء من الملف المحلي.',
-        },
-      };
-    }
-    const bytes = base64ToUint8Array(chunkRes.base64);
-    const endByte = offset + bytes.byteLength - 1;
-    const putRes = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': mimeType,
-        'Content-Range': `bytes ${offset}-${endByte}/${totalSize}`,
-      },
-      body: bytes as any,
-    });
-
-    if (putRes.status === 308) {
-      offset += bytes.byteLength;
-      onProgress?.(Math.min(99, Math.round((offset / totalSize) * 100)));
-      continue;
-    }
-    if (!putRes.ok) {
-      const txt = await putRes.text().catch(() => '');
-      return { session: cur, error: parseDriveError(putRes.status, txt) };
-    }
-    const json = await putRes.json().catch(() => ({}));
-    uploadedFileId = json.id;
-    offset += bytes.byteLength;
-    onProgress?.(100);
-    break;
-  }
-
-  return { session: cur, fileId: uploadedFileId };
-}
-
-export async function uploadTrackToDrive(
-  session: CloudSession,
-  track: Track,
-  onProgress?: (pct: number) => void,
-): Promise<{
-  session: CloudSession;
-  driveAudioFileId?: string;
-  driveCoverFileId?: string;
-  error?: DriveApiErrorInfo;
-}> {
-  const folder = await ensureDriveFolderStructure(session);
-  let cur = folder.session;
-  if (folder.error || !folder.tracksId || !folder.coversId) {
-    return { session: cur, error: folder.error };
-  }
-
-  let audioId = track.driveAudioFileId;
-  let coverId = track.driveCoverFileId;
-
-  // 1. Upload audio if not already linked to Drive
-  if (!audioId && track.localPath) {
-    const extMatch = /\.([a-z0-9]{2,5})(?:$|\?)/i.exec(track.localFileName || track.localPath);
-    const ext = extMatch ? extMatch[1].toLowerCase() : 'm4a';
-    const cleanName = `${sanitizeDriveFilename(track.title)} [${track.id}].${ext}`;
-
-    // Check if already uploaded in Drive tracks/ folder by appProperties or exact name
-    const existing = await findDriveItem(cur, cleanName, null, folder.tracksId);
-    cur = existing.session;
-    if (existing.error) return { session: cur, error: existing.error };
-
-    if (existing.fileId) {
-      audioId = existing.fileId;
-    } else {
-      const up = await uploadLocalFileResumable(
-        cur,
-        track.localPath,
-        cleanName,
-        folder.tracksId,
-        guessMimeFromExt(ext),
-        { idMusicTrackId: track.id },
-        onProgress,
-      );
-      cur = up.session;
-      if (up.error) return { session: cur, error: up.error };
-      audioId = up.fileId;
-    }
-  }
-
-  // 2. Upload HD cover if local file exists and not yet uploaded
-  if (!coverId && track.artworkURL && (/^file:\/\//i.test(track.artworkURL) || track.artworkURL.startsWith('/'))) {
-    const coverExtMatch = /\.([a-z0-9]{2,5})(?:$|\?)/i.exec(track.artworkURL);
-    const cExt = coverExtMatch ? coverExtMatch[1].toLowerCase() : 'jpg';
-    const coverName = `${sanitizeDriveFilename(track.title)} [${track.id}].${cExt}`;
-    const existingCover = await findDriveItem(cur, coverName, null, folder.coversId);
-    cur = existingCover.session;
-    if (!existingCover.error && existingCover.fileId) {
-      coverId = existingCover.fileId;
-    } else if (!existingCover.error) {
-      const upCover = await uploadLocalFileResumable(
-        cur,
-        track.artworkURL,
-        coverName,
-        folder.coversId,
-        guessMimeFromExt(cExt),
-        { idMusicTrackId: track.id },
-      );
-      cur = upCover.session;
-      if (!upCover.error && upCover.fileId) {
-        coverId = upCover.fileId;
-      }
-    }
-  }
-
-  return { session: cur, driveAudioFileId: audioId, driveCoverFileId: coverId };
-}
-
-export async function downloadDriveAudioWithProgress(
-  session: CloudSession,
-  driveFileId: string,
-  downloadId: string,
-  ext: string,
-  onProgress?: (pct: number) => void,
-): Promise<{ session: CloudSession; localPath?: string; error?: DriveApiErrorInfo }> {
-  const tokRes = await refreshDriveTokenIfNeeded(session, false);
-  const cur = tokRes.session;
-  if (!tokRes.accessToken) return { session: cur, error: tokRes.error };
-
-  const url = `${DRIVE_FILES_API}/${driveFileId}?alt=media`;
-  const headers = { Authorization: `Bearer ${tokRes.accessToken}` };
-
-  const bgEvents = BgDownloadEvents;
-  if (NativeBackgroundDownload?.startDownload && bgEvents) {
-    return await new Promise((resolve) => {
-      let settled = false;
-      const cleanup = () => {
-        pSub.remove();
-        cSub.remove();
-        eSub.remove();
-      };
-      const pSub = bgEvents.addListener('onBgDownloadProgress', (ev: any) => {
-        if (ev?.id !== downloadId) return;
-        const pct = typeof ev.progress === 'number' ? Math.round(ev.progress * 100) : 0;
-        onProgress?.(Math.max(0, Math.min(99, pct)));
-      });
-      const cSub = bgEvents.addListener('onBgDownloadComplete', (ev: any) => {
-        if (ev?.id !== downloadId || settled) return;
-        settled = true;
-        cleanup();
-        onProgress?.(100);
-        resolve({ session: cur, localPath: ev.path || ev.localPath });
-      });
-      const eSub = bgEvents.addListener('onBgDownloadError', (ev: any) => {
-        if (ev?.id !== downloadId || settled) return;
-        settled = true;
-        cleanup();
-        resolve({
-          session: cur,
-          error: {
-            status: 'error',
-            messageEn: ev?.error || 'Google Drive download failed',
-            messageAr: ev?.error || 'فشل تنزيل الملف من Google Drive',
-          },
-        });
-      });
-
-      NativeBackgroundDownload.startDownload(downloadId, url, ext || 'm4a', headers).catch((err: any) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve({
-          session: cur,
-          error: {
-            status: 'error',
-            messageEn: err?.message || 'Could not start Drive download',
-            messageAr: err?.message || 'تعذّر بدء التنزيل من Google Drive',
-          },
-        });
-      });
-    });
-  }
-
-  return {
-    session: cur,
-    error: {
-      status: 'error',
-      messageEn: 'Background downloader unavailable.',
-      messageAr: 'أداة التنزيل غير متوفرة.',
-    },
-  };
-}
-
-export async function downloadDriveCoverToLocal(
-  session: CloudSession,
-  driveCoverFileId: string,
-  trackId: string,
-): Promise<{ session: CloudSession; localUri?: string }> {
-  if (!NativeFileSystem?.getDirectories || !NativeFileSystem?.writeFileBase64) {
-    return { session };
-  }
-  const r = await driveFetch(session, `${DRIVE_FILES_API}/${driveCoverFileId}?alt=media`, { method: 'GET' });
-  const cur = r.session;
-  if (r.error || !r.res) return { session: cur };
-  try {
-    const buf = await r.res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    const b64 = uint8ArrayToBase64(bytes);
-    const dirs = await NativeFileSystem.getDirectories();
-    const destPath = `${dirs.documents}/covers/drive_${trackId}_${Date.now()}.jpg`;
-    await NativeFileSystem.writeFileBase64(destPath, b64, false);
-    return { session: cur, localUri: `file://${destPath}` };
-  } catch {
-    return { session: cur };
-  }
-}
 
 export function buildSyncStateV3(params: {
   state: PersistedState;
   pinnedTracks: Track[];
   pinnedUpdatedAt: number;
+  speedDialTracks?: Track[];
+  speedDialUpdatedAt?: number;
+  listeningStats?: ListeningStats;
+  listeningStatsUpdatedAt?: number;
   libraryTabOrder: string[];
   libraryTabOrderUpdatedAt: number;
   recentlyPlayedUpdatedAt: number;
@@ -1022,23 +642,24 @@ export function buildSyncStateV3(params: {
 }): SyncStateV3 {
   const now = Date.now();
   const trackCatalog: Record<string, Track & { updatedAt: number }> = {};
-  const addCatalog = (t: Track) => {
+  const addCatalog = (t: Track, fromOfflineLibrary: boolean) => {
     if (!t?.id) return;
     const clean = stripDeviceLocalTrackForCloud(t);
     const prev = trackCatalog[t.id];
+    const isSyncedOffline = fromOfflineLibrary || Boolean(t.syncedFromOtherDevice) || Boolean(prev?.syncedFromOtherDevice);
     trackCatalog[t.id] = {
       ...(prev || {}),
       ...clean,
-      driveAudioFileId: clean.driveAudioFileId || prev?.driveAudioFileId,
-      driveCoverFileId: clean.driveCoverFileId || prev?.driveCoverFileId,
+      ...(isSyncedOffline ? { syncedFromOtherDevice: true } : {}),
       updatedAt: Math.max(prev?.updatedAt || 0, t.addedAt || t.playedAt || t.pinnedAt || now),
     };
   };
 
-  (params.state.offlineTracks || []).forEach(addCatalog);
-  (params.pinnedTracks || []).forEach(addCatalog);
-  (params.state.recentlyPlayed || []).forEach(addCatalog);
-  (params.state.favorites || []).forEach(addCatalog);
+  (params.state.offlineTracks || []).forEach((t) => addCatalog(t, true));
+  (params.state.syncedLibraryTracks || []).forEach((t) => addCatalog(t, true));
+  (params.pinnedTracks || []).forEach((t) => addCatalog(t, false));
+  (params.state.recentlyPlayed || []).forEach((t) => addCatalog(t, false));
+  (params.state.favorites || []).forEach((t) => addCatalog(t, false));
 
   return {
     schemaVersion: 3,
@@ -1047,6 +668,14 @@ export function buildSyncStateV3(params: {
       tracks: (params.pinnedTracks || []).slice(0, 27).map(stripDeviceLocalTrackForCloud),
       updatedAt: params.pinnedUpdatedAt || now,
     },
+    ...(params.speedDialTracks && params.speedDialTracks.length > 0
+      ? {
+          speedDialOrder: {
+            tracks: params.speedDialTracks.slice(0, 27).map(stripDeviceLocalTrackForCloud),
+            updatedAt: params.speedDialUpdatedAt || now,
+          },
+        }
+      : {}),
     recentlyPlayed: {
       tracks: (params.state.recentlyPlayed || []).slice(0, 100).map(stripDeviceLocalTrackForCloud),
       updatedAt: params.recentlyPlayedUpdatedAt || now,
@@ -1067,6 +696,19 @@ export function buildSyncStateV3(params: {
       })),
       updatedAt: params.playlistsUpdatedAt || now,
     },
+    searchHistory: {
+      queries: (params.state.recentSearches || []).slice(0, 30),
+      tracks: (params.state.recentSearchTracks || []).slice(0, 30).map(stripDeviceLocalTrackForCloud),
+      updatedAt: now,
+    },
+    ...(params.listeningStats
+      ? {
+          listeningStats: {
+            stats: params.listeningStats,
+            updatedAt: params.listeningStatsUpdatedAt || now,
+          },
+        }
+      : {}),
   };
 }
 
