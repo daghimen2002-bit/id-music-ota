@@ -211,6 +211,22 @@ async function searchYouTubeInnerTube(
 
 const ytmSearchCache = new Map<string, { tracks: Track[]; ts: number }>();
 
+function collectYTMusicCardShelves(obj: any, out: any[] = []): any[] {
+  if (!obj) return out;
+  if (Array.isArray(obj)) {
+    for (const it of obj) collectYTMusicCardShelves(it, out);
+    return out;
+  }
+  if (typeof obj !== 'object') return out;
+  if (obj.musicCardShelfRenderer) {
+    out.push(obj.musicCardShelfRenderer);
+  }
+  for (const k of Object.keys(obj)) {
+    collectYTMusicCardShelves(obj[k], out);
+  }
+  return out;
+}
+
 function collectYTMusicListItems(obj: any, out: any[] = []): any[] {
   if (!obj) return out;
   if (Array.isArray(obj)) {
@@ -231,6 +247,36 @@ function extractYTMusicRuns(col: any): string[] {
   const runs = col?.musicResponsiveListItemFlexColumnRenderer?.text?.runs;
   if (!Array.isArray(runs)) return [];
   return runs.map((r: any) => String(r?.text || '').trim()).filter(Boolean);
+}
+
+function extractPlainRuns(node: any): string[] {
+  const runs = node?.runs;
+  if (!Array.isArray(runs)) return [];
+  return runs.map((r: any) => String(r?.text || '').trim()).filter(Boolean);
+}
+
+function isPlayOrViewCount(part: string, allowCompact = false): boolean {
+  return (
+    /\b\d+(?:[.,]\d+)?\s*[KMB]?\s*(?:plays?|views?)\b/i.test(part) ||
+    /\d+(?:[.,]\d+)?\s*(?:مليون|ألف|الف|مليار)?\s*(?:مشاهدة|مشاهدات|تشغيل|مرة|استماع)/i.test(part) ||
+    (allowCompact && /^\d+(?:[.,]\d+)?\s*[KMB]$/i.test(part))
+  );
+}
+
+function extractCardShelfVideoId(card: any): string {
+  const direct =
+    card?.onTap?.watchEndpoint?.videoId ||
+    card?.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId ||
+    card?.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
+  if (typeof direct === 'string' && /^[A-Za-z0-9_-]{11}$/.test(direct)) return direct;
+  const buttons: any[] = Array.isArray(card?.buttons) ? card.buttons : [];
+  for (const btn of buttons) {
+    const vid =
+      btn?.buttonRenderer?.command?.watchEndpoint?.videoId ||
+      btn?.buttonRenderer?.navigationEndpoint?.watchEndpoint?.videoId;
+    if (typeof vid === 'string' && /^[A-Za-z0-9_-]{11}$/.test(vid)) return vid;
+  }
+  return '';
 }
 
 async function searchYouTubeMusicInnerTube(
@@ -270,10 +316,61 @@ async function searchYouTubeMusicInnerTube(
       return { tracks: [], error: `HTTP ${res.status}` };
     }
 
-    const items = collectYTMusicListItems(data);
     const seen = new Set<string>();
     const tracks: Track[] = [];
+
+    // 1. Parse official Top Result (musicCardShelfRenderer) FIRST if playable
+    const cards = collectYTMusicCardShelves(data);
+    for (const card of cards) {
+      const vid = extractCardShelfVideoId(card);
+      if (!vid || seen.has(vid)) continue;
+      seen.add(vid);
+
+      const title = decodeHtml(extractPlainRuns(card?.title).join(' ').trim() || 'YouTube Music');
+      const subRuns = extractPlainRuns(card?.subtitle);
+      let duration = 0;
+      let viewCountText: string | undefined;
+      const artistParts: string[] = [];
+      for (const part of subRuns) {
+        if (!part || part === '•' || part === '·' || /^(song|video|single|ep|album)$/i.test(part)) continue;
+        if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(part)) {
+          if (!duration) duration = parseDurationString(part);
+          continue;
+        }
+        if (isPlayOrViewCount(part, false)) {
+          if (!viewCountText) viewCountText = part;
+          continue;
+        }
+        artistParts.push(part);
+      }
+      const artist = decodeHtml(artistParts[0] || 'YouTube Music');
+
+      const thumbs: any[] = card?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+      const bestThumb = thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '') : '';
+      const artworkURL = bestThumb || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+      tracks.push({
+        id: `yt-${vid}`,
+        youtubeVideoId: vid,
+        externalURL: `https://music.youtube.com/watch?v=${vid}`,
+        title,
+        artist,
+        album: 'YouTube Music',
+        duration,
+        genre: 'YouTube Music',
+        artworkURL,
+        isDownloadable: false,
+        source: 'youtube' as const,
+        notes: '',
+        ...(viewCountText ? { viewCountText } : {}),
+      });
+      if (tracks.length >= maxResults) break;
+    }
+
+    // 2. Parse Songs & Music Videos (musicResponsiveListItemRenderer) in exact native order
+    const items = collectYTMusicListItems(data);
     for (const item of items) {
+      if (tracks.length >= maxResults) break;
       const vid =
         item?.playlistItemData?.videoId ||
         item?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
@@ -295,11 +392,7 @@ async function searchYouTubeMusicInnerTube(
             if (!duration) duration = parseDurationString(part);
             continue;
           }
-          if (
-            /\b\d+(?:[.,]\d+)?\s*[KMB]?\s*(?:plays?|views?)\b/i.test(part) ||
-            /\d+(?:[.,]\d+)?\s*(?:مليون|ألف|الف|مليار)?\s*(?:مشاهدة|مشاهدات|تشغيل|مرة)/i.test(part) ||
-            (ci >= 2 && /^\d+(?:[.,]\d+)?\s*[KMB]$/i.test(part))
-          ) {
+          if (isPlayOrViewCount(part, ci >= 2)) {
             if (!viewCountText) viewCountText = part;
             continue;
           }
@@ -327,7 +420,6 @@ async function searchYouTubeMusicInnerTube(
         notes: '',
         ...(viewCountText ? { viewCountText } : {}),
       });
-      if (tracks.length >= maxResults) break;
     }
 
     return { tracks };
@@ -338,8 +430,8 @@ async function searchYouTubeMusicInnerTube(
 }
 
 /**
- * YouTube Music search via WEB_REMIX InnerTube API (prioritizes Songs, falls back to
- * unfiltered YouTube Music search only if 0 results).
+ * YouTube Music search via unfiltered WEB_REMIX InnerTube API so YouTube Music's
+ * native ranking returns Top Result + Music Videos + Songs in exact official order.
  */
 export async function searchYouTubeMusicAPI(
   query: string,
@@ -364,15 +456,7 @@ export async function searchYouTubeMusicAPI(
   const timer = setTimeout(() => ctrl.abort(), 12000);
 
   try {
-    let res = await searchYouTubeMusicInnerTube(
-      q,
-      maxResults,
-      ctrl.signal,
-      'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D',
-    );
-    if (res.tracks.length === 0 && !ctrl.signal.aborted) {
-      res = await searchYouTubeMusicInnerTube(q, maxResults, ctrl.signal);
-    }
+    const res = await searchYouTubeMusicInnerTube(q, maxResults, ctrl.signal);
 
     if (res.tracks.length > 0) {
       if (ytmSearchCache.size >= YT_CACHE_MAX) {

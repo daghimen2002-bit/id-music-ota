@@ -16,13 +16,16 @@ import {
   IDVideoCoverNativeView,
   NativeAudioTools,
   NativeFileSystem,
+  NativeHaptics,
   NativeMediaPicker,
   NativeShare,
   NativeVideoCover,
 } from '../services/nativeV3';
 import { NativeAudio, NativeStorage } from '../services/native';
 import { useAppTheme } from '../theme/ThemeContext';
-import { PlayIcon } from './PlayerIcons';
+import { LiquidGlassLayer } from './LiquidGlass';
+import { PlayIcon, ShareTrayIcon } from './PlayerIcons';
+import { DownloadArrowIcon, TrashSvgIcon } from './SettingsIcons';
 
 export interface GalleryVideoItem {
   id: string;
@@ -529,7 +532,7 @@ export const VideosTab: React.FC<Props> = ({
         />
       )}
 
-      {/* Compact Action Menu Modal */}
+      {/* Apple Music Bottom-Anchored Liquid Glass Action Sheet */}
       <Modal
         visible={Boolean(menuItem)}
         transparent
@@ -539,65 +542,170 @@ export const VideosTab: React.FC<Props> = ({
           activeOpacity={1}
           onPress={() => setMenuItem(null)}
           style={styles.menuBackdrop}>
-          <View
+          <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={() => {}}
             style={[
               styles.menuSheet,
               {
-                backgroundColor: isDark ? '#1C1C22' : '#FFFFFF',
-                borderColor: colors.border,
+                backgroundColor: 'transparent',
+                overflow: 'hidden',
+                borderCurve: 'continuous',
+                shadowColor: '#000000',
+                shadowOpacity: isDark ? 0.44 : 0.14,
+                shadowRadius: 24,
+                shadowOffset: { width: 0, height: 10 },
               },
             ]}>
-            {menuItem && (
-              <>
-                <Text numberOfLines={1} style={[styles.menuTitle, { color: colors.text }]}>
-                  {menuItem.title}
-                </Text>
-                <TouchableOpacity
-                  onPress={() => {
+            <LiquidGlassLayer isDark={isDark} radius={28} variant="sheet" />
+            {menuItem && (() => {
+              const rowDir = isRTL ? ('row-reverse' as const) : ('row' as const);
+              const txtAlign = isRTL ? ('right' as const) : ('left' as const);
+              const dividerColor = isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.08)';
+              const groupBg = isDark ? 'rgba(255,255,255,0.055)' : 'rgba(255,255,255,0.58)';
+              const groupBorder = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.06)';
+              const delColor = isDark ? '#FF453A' : '#FF3B30';
+              const actions: Array<{ key: string; label: string; icon: React.ReactNode; onPress: () => void }> = [
+                {
+                  key: 'play',
+                  label: isRTL ? 'تشغيل بملء الشاشة' : 'Play Full Screen',
+                  icon: <PlayIcon size={17} color={colors.text} />,
+                  onPress: () => {
                     const it = menuItem;
                     setMenuItem(null);
                     handlePlayVideo(it);
-                  }}
-                  style={styles.menuRow}>
-                  <Text style={[styles.menuRowTxt, { color: colors.text }]}>
-                    {isRTL ? '▶ تشغيل بملء الشاشة' : '▶ Play Full Screen'}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => handleAddToDownloads(menuItem)}
-                  style={styles.menuRow}>
-                  <Text style={[styles.menuRowTxt, { color: accent }]}>
-                    {isRTL ? '↓ إضافة إلى التنزيلات' : '↓ Add to Downloads'}
-                  </Text>
-                </TouchableOpacity>
-                {NativeAudioTools?.extractAudioFromVideo && (
+                  },
+                },
+                {
+                  key: 'downloads',
+                  label: isRTL ? 'إضافة إلى التنزيلات' : 'Add to Downloads',
+                  icon: <DownloadArrowIcon size={20} color={colors.text} />,
+                  onPress: () => handleAddToDownloads(menuItem),
+                },
+              ];
+              if (NativeAudioTools?.extractAudioFromVideo) {
+                actions.push({
+                  key: 'extract',
+                  label: isRTL ? 'استخراج الصوت إلى ملفاتي' : 'Extract Audio to My Files',
+                  icon: <DownloadArrowIcon size={20} color={accent} />,
+                  onPress: () => handleExtractAudio(menuItem),
+                });
+              }
+              if (NativeShare?.shareAudioWithTitle) {
+                actions.push({
+                  key: 'share',
+                  label: isRTL ? 'مشاركة الفيديو' : 'Share Video',
+                  icon: <ShareTrayIcon size={19} color={colors.text} />,
+                  onPress: () => handleShareVideo(menuItem),
+                });
+              }
+              return (
+                <>
+                  <View
+                    style={{
+                      alignSelf: 'center',
+                      width: 38,
+                      height: 4.5,
+                      borderRadius: 2.5,
+                      backgroundColor: isDark ? 'rgba(255,255,255,0.26)' : 'rgba(60,60,67,0.20)',
+                      marginBottom: 2,
+                    }}
+                  />
+                  <View style={{ paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: dividerColor }}>
+                    <Text numberOfLines={1} style={[styles.menuTitle, { color: colors.text, textAlign: txtAlign }]}>
+                      {menuItem.title}
+                    </Text>
+                    <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13.5, fontWeight: '400', textAlign: txtAlign, marginTop: 2 }}>
+                      {formatShortDate(menuItem.addedAt, isRTL)}
+                      {menuItem.duration > 0 ? ` · ${fmtTime(menuItem.duration)}` : ''}
+                    </Text>
+                  </View>
+
+                  <View
+                    style={{
+                      borderRadius: 16,
+                      borderCurve: 'continuous',
+                      backgroundColor: groupBg,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: groupBorder,
+                      overflow: 'hidden',
+                    }}>
+                    {actions.map((act, idx) => (
+                      <React.Fragment key={act.key}>
+                        {idx > 0 && (
+                          <View
+                            style={{
+                              height: StyleSheet.hairlineWidth,
+                              backgroundColor: dividerColor,
+                              marginLeft: isRTL ? 14 : 48,
+                              marginRight: isRTL ? 48 : 14,
+                            }}
+                          />
+                        )}
+                        <TouchableOpacity
+                          activeOpacity={0.68}
+                          onPress={() => {
+                            try { NativeHaptics?.selection?.(); } catch {}
+                            act.onPress();
+                          }}
+                          style={[styles.menuRow, { flexDirection: rowDir }]}>
+                          <View style={{ width: 24, alignItems: 'center', justifyContent: 'center' }}>
+                            {act.icon}
+                          </View>
+                          <Text numberOfLines={1} style={[styles.menuRowTxt, { color: colors.text, textAlign: txtAlign }]}>
+                            {act.label}
+                          </Text>
+                        </TouchableOpacity>
+                      </React.Fragment>
+                    ))}
+                  </View>
+
                   <TouchableOpacity
-                    onPress={() => handleExtractAudio(menuItem)}
-                    style={styles.menuRow}>
-                    <Text style={[styles.menuRowTxt, { color: accent }]}>
-                      {isRTL ? '♪ استخراج الصوت إلى ملفاتي' : '♪ Extract Audio to My Files'}
+                    activeOpacity={0.68}
+                    onPress={() => {
+                      try { NativeHaptics?.selection?.(); } catch {}
+                      handleRemoveVideo(menuItem);
+                    }}
+                    style={[
+                      styles.menuRow,
+                      {
+                        flexDirection: rowDir,
+                        borderRadius: 16,
+                        borderCurve: 'continuous',
+                        backgroundColor: groupBg,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: groupBorder,
+                      },
+                    ]}>
+                    <View style={{ width: 24, alignItems: 'center', justifyContent: 'center' }}>
+                      <TrashSvgIcon size={20} color={delColor} />
+                    </View>
+                    <Text numberOfLines={1} style={[styles.menuRowTxt, { color: delColor, textAlign: txtAlign }]}>
+                      {isRTL ? 'حذف من الفيديوهات' : 'Remove from Videos'}
                     </Text>
                   </TouchableOpacity>
-                )}
-                {NativeShare?.shareAudioWithTitle && (
+
                   <TouchableOpacity
-                    onPress={() => handleShareVideo(menuItem)}
-                    style={styles.menuRow}>
-                    <Text style={[styles.menuRowTxt, { color: colors.text }]}>
-                      {isRTL ? '↗ مشاركة الفيديو' : '↗ Share Video'}
+                    activeOpacity={0.75}
+                    onPress={() => setMenuItem(null)}
+                    style={{
+                      height: 48,
+                      borderRadius: 16,
+                      borderCurve: 'continuous',
+                      backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.08)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      marginTop: 2,
+                    }}>
+                    <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.3 }}>
+                      {isRTL ? 'إلغاء' : 'Cancel'}
                     </Text>
                   </TouchableOpacity>
-                )}
-                <TouchableOpacity
-                  onPress={() => handleRemoveVideo(menuItem)}
-                  style={styles.menuRow}>
-                  <Text style={[styles.menuRowTxt, { color: '#EF4444' }]}>
-                    {isRTL ? 'حذف من الفيديوهات' : 'Remove from Videos'}
-                  </Text>
-                </TouchableOpacity>
-              </>
-            )}
-          </View>
+                </>
+              );
+            })()}
+          </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
     </View>
@@ -616,19 +724,20 @@ const styles = StyleSheet.create({
     marginTop: 18,
     padding: 24,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: 0.9,
     alignItems: 'center',
     gap: 12,
   },
   emptyIconCircle: { width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center' },
-  emptyTitle: { fontSize: 18, fontWeight: '800', textAlign: 'center' },
+  emptyTitle: { fontSize: 18, fontWeight: '700', letterSpacing: -0.3, textAlign: 'center' },
   emptySub: { fontSize: 13.5, lineHeight: 20, textAlign: 'center' },
   emptyCta: { marginTop: 4, paddingHorizontal: 22, paddingVertical: 12, borderRadius: 22 },
-  emptyCtaTxt: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  emptyCtaTxt: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
   honestNote: { fontSize: 11.5, lineHeight: 16, textAlign: 'center', opacity: 0.78, marginTop: 4 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -5 },
   gridCol: { width: '50%', paddingHorizontal: 5, marginBottom: 12 },
-  card: { borderRadius: 16, borderWidth: 0.8, overflow: 'hidden' },
+  card: { borderRadius: 16, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   thumbBox: { width: '100%', aspectRatio: 16 / 10, alignItems: 'center', justifyContent: 'center' },
   playOverlayCircle: {
     width: 44,
@@ -651,25 +760,27 @@ const styles = StyleSheet.create({
   },
   durBadgeTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
   cardFoot: { paddingHorizontal: 10, paddingVertical: 8, alignItems: 'center', gap: 6 },
-  cardTitle: { fontSize: 13, fontWeight: '700' },
-  cardDate: { fontSize: 11, marginTop: 1 },
+  cardTitle: { fontSize: 13.5, fontWeight: '600', letterSpacing: -0.2 },
+  cardDate: { fontSize: 11.5, marginTop: 1 },
   moreBtn: { padding: 4 },
   menuBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    justifyContent: 'center',
+    backgroundColor: 'transparent',
+    justifyContent: 'flex-end',
     alignItems: 'center',
-    paddingHorizontal: 28,
+    paddingHorizontal: 12,
+    paddingBottom: 28,
   },
   menuSheet: {
     width: '100%',
-    maxWidth: 340,
-    borderRadius: 22,
-    borderWidth: 0.9,
-    padding: 16,
-    gap: 4,
+    maxWidth: 420,
+    borderRadius: 28,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 16,
+    gap: 12,
   },
-  menuTitle: { fontSize: 15, fontWeight: '800', marginBottom: 8, textAlign: 'center' },
-  menuRow: { paddingVertical: 12, alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(128,128,128,0.2)' },
-  menuRowTxt: { fontSize: 14.5, fontWeight: '700' },
+  menuTitle: { fontSize: 16, fontWeight: '600', letterSpacing: -0.3 },
+  menuRow: { alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 13.5 },
+  menuRowTxt: { flex: 1, fontSize: 16, fontWeight: '400', letterSpacing: -0.3 },
 });

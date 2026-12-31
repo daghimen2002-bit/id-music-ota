@@ -627,6 +627,11 @@ function AppInner() {
   const [jamendoClientId, setJamendoClientId] = useState('');
   const [ytSearchErr, setYtSearchErr] = useState<string | null>(null);
   const [activeYTTrack, setActiveYTTrack] = useState<Track | null>(null);
+  const activeYTTrackRef = useRef<Track | null>(null);
+  useEffect(() => {
+    activeYTTrackRef.current = activeYTTrack;
+  }, [activeYTTrack]);
+  const [ytUpNextQueue, setYtUpNextQueue] = useState<Track[]>([]);
   const [ytExpanded, setYtExpanded] = useState(false);
   const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
   const [localVideoExpanded, setLocalVideoExpanded] = useState(false);
@@ -945,11 +950,11 @@ function AppInner() {
       ctxSheetY.setValue(0);
       return;
     }
-    ctxSheetY.setValue(48);
+    ctxSheetY.setValue(120);
     Animated.spring(ctxSheetY, {
       toValue: 0,
-      damping: 22,
-      stiffness: 280,
+      damping: 24,
+      stiffness: 300,
       mass: 0.72,
       useNativeDriver: true,
     }).start();
@@ -3248,14 +3253,21 @@ function AppInner() {
 
   const toggleFavorite = useCallback((track: Track) => {
     triggerTapHaptic();
+    const ar = stateRef.current.language === 'ar';
+    const exists = stateRef.current.favorites.some((x) => x.id === track.id);
     persist((prev) => {
-      const exists = prev.favorites.some((x) => x.id === track.id);
+      const has = prev.favorites.some((x) => x.id === track.id);
       return {
         ...prev,
-        favorites: exists ? prev.favorites.filter((x) => x.id !== track.id) : [track, ...prev.favorites],
+        favorites: has ? prev.favorites.filter((x) => x.id !== track.id) : [track, ...prev.favorites],
       };
     });
-  }, [persist]);
+    showToast(
+      exists
+        ? (ar ? 'تمت الإزالة من المفضلة' : 'Removed from Favorites')
+        : (ar ? 'تمت الإضافة إلى المفضلة' : 'Added to Favorites'),
+    );
+  }, [persist, showToast]);
 
   const recordSearchQuery = useCallback(
     (rawQuery: string) => {
@@ -3792,13 +3804,29 @@ function AppInner() {
 
   const handlePlayNext = useCallback((tr: Track) => {
     const resolved = resolveTrack(tr);
+    const ar = stateRef.current.language === 'ar';
+    triggerTapHaptic();
+    if (activeYTTrackRef.current) {
+      if (activeYTTrackRef.current.id === resolved.id) {
+        showToast(ar ? 'الأغنية قيد التشغيل حالياً' : 'Already playing');
+        return;
+      }
+      if (resolved.youtubeVideoId || resolved.source === 'youtube') {
+        setYtUpNextQueue((prev) => [resolved, ...prev.filter((x) => x.id !== resolved.id && x.youtubeVideoId !== resolved.youtubeVideoId)]);
+        showToast(ar ? 'سيتم تشغيلها تالياً' : 'Playing Next');
+        return;
+      }
+    }
     if (!currentTrackRef.current || queueRef.current.length === 0) {
       playTrack(resolved, [resolved]);
       return;
     }
     const nextQueue = [...queueRef.current];
     let curIdx = idxRef.current;
-    if (nextQueue[curIdx]?.id === resolved.id) return;
+    if (nextQueue[curIdx]?.id === resolved.id) {
+      showToast(ar ? 'الأغنية قيد التشغيل حالياً' : 'Already playing');
+      return;
+    }
     const existingIdx = nextQueue.findIndex((x) => x.id === resolved.id);
     if (existingIdx >= 0) {
       nextQueue.splice(existingIdx, 1);
@@ -3810,7 +3838,8 @@ function AppInner() {
     idxRef.current = curIdx;
     setQueue(nextQueue);
     setCurrentIndex(curIdx);
-  }, [playTrack, resolveTrack]);
+    showToast(ar ? 'سيتم تشغيلها تالياً' : 'Playing Next');
+  }, [playTrack, resolveTrack, showToast]);
 
   const handleShareTrack = useCallback(async (tr: Track) => {
     const resolved = resolveTrack(tr);
@@ -4450,6 +4479,8 @@ function AppInner() {
 
   const handleTogglePinTrack = useCallback((tr: Track) => {
     const resolved = resolveTrack(tr);
+    const ar = stateRef.current.language === 'ar';
+    const wasPinned = isTrackPinned(pinnedTracksRef.current, resolved.id);
     setPinnedTracks((prev) => {
       const exists = isTrackPinned(prev, resolved.id);
       const next = exists ? prev.filter((x) => x.id !== resolved.id) : [resolved, ...prev].slice(0, 27);
@@ -4458,7 +4489,12 @@ function AppInner() {
       refreshSpeedDial(false, next);
       return next;
     });
-  }, [refreshSpeedDial, resolveTrack]);
+    showToast(
+      wasPinned
+        ? (ar ? 'تم إلغاء التثبيت' : 'Unpinned from Home')
+        : (ar ? 'تم التثبيت في الرئيسية' : 'Pinned to Home'),
+    );
+  }, [refreshSpeedDial, resolveTrack, showToast]);
 
   const renderContextMenuContent = (insideModal: boolean) => {
     if (!contextMenuTrack) return null;
@@ -4472,7 +4508,7 @@ function AppInner() {
     const tileBorder = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)';
     const ink = colors.text;
 
-    const delColor = isDark ? '#EF4444' : '#DC2626';
+    const delColor = isDark ? '#FF453A' : '#FF3B30';
     const offlineMatch = downloaded ? findMatchingOfflineTrack(resolved, state.offlineTracks) || resolved : null;
 
     const handleCopyLinkTilePress = () => {
@@ -4636,8 +4672,8 @@ function AppInner() {
                   {editSearchingCover ? (
                     <ActivityIndicator color={theme.accent} size="small" />
                   ) : (
-                    <Text style={{ color: theme.accent, fontSize: 13.5, fontWeight: '700' }}>
-                      {isRTL ? '🔍 بحث عن غلاف تلقائياً' : '🔍 Search Cover Art'}
+                    <Text style={{ color: theme.accent, fontSize: 13.5, fontWeight: '600' }}>
+                      {isRTL ? 'بحث عن غلاف تلقائياً' : 'Search Cover Art'}
                     </Text>
                   )}
                 </TouchableOpacity>
@@ -4791,7 +4827,8 @@ function AppInner() {
             pendingBrowserTimerRef.current = null;
           }
           pendingBrowserURLRef.current = 'https://app.ytsave.to/en4/';
-          pendingBrowserTimerRef.current = setTimeout(flushPendingDeleteConfirm, 750);
+          pendingBrowserTimerRef.current = setTimeout(flushPendingDeleteConfirm, insideModal ? 320 : 650);
+          setContextMenuMode('menu');
           setContextMenuTrack(null);
           showToast(
             sourceUrl
@@ -4884,41 +4921,50 @@ function AppInner() {
       <TouchableOpacity
         activeOpacity={1}
         onPress={closeContextMenu}
-        style={[insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay, { backgroundColor: 'transparent' }]}>
+        style={[
+          insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay,
+          {
+            backgroundColor: 'transparent',
+            justifyContent: 'flex-end',
+            paddingHorizontal: 12,
+            paddingBottom: winH >= 812 ? 32 : 16,
+          },
+        ]}>
         <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
         <Animated.View
           {...ctxSheetPan.panHandlers}
-          style={{ width: '100%', transform: [{ translateY: ctxSheetY }] }}>
+          style={{ width: '100%', maxWidth: 420, alignSelf: 'center', transform: [{ translateY: ctxSheetY }] }}>
         <TouchableOpacity
           activeOpacity={1}
           onPress={() => {}}
           style={[
             styles.sheetBox,
             {
+              maxWidth: 420,
               backgroundColor: 'transparent',
               overflow: 'hidden',
-              borderRadius: 24,
+              borderRadius: 28,
               borderCurve: 'continuous',
               paddingHorizontal: 16,
-              paddingTop: 12,
+              paddingTop: 10,
               paddingBottom: 16,
               gap: 12,
               shadowColor: '#000000',
-              shadowOpacity: isDark ? 0.42 : 0.14,
-              shadowRadius: 22,
+              shadowOpacity: isDark ? 0.44 : 0.14,
+              shadowRadius: 24,
               shadowOffset: { width: 0, height: 10 },
             },
           ]}>
-          <LiquidGlassLayer isDark={isDark} radius={24} variant="sheet" />
+          <LiquidGlassLayer isDark={isDark} radius={28} variant="sheet" />
 
-          {/* Subtle drag handle */}
+          {/* Apple Music Drag Handle */}
           <View
             style={{
               alignSelf: 'center',
-              width: 36,
-              height: 4,
-              borderRadius: 2,
-              backgroundColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,67,0.18)',
+              width: 38,
+              height: 4.5,
+              borderRadius: 2.5,
+              backgroundColor: isDark ? 'rgba(255,255,255,0.26)' : 'rgba(60,60,67,0.20)',
               marginBottom: -2,
             }}
           />
@@ -4935,13 +4981,13 @@ function AppInner() {
             }}>
             <View
               style={{
-                borderRadius: 8,
+                borderRadius: 10,
                 borderCurve: 'continuous',
                 overflow: 'hidden',
                 borderWidth: StyleSheet.hairlineWidth,
                 borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.08)',
               }}>
-              <Artwork uri={resolved.artworkURL} videoUri={getTrackVideoThumbUri(resolved)} size={48} radius={8} accent={theme.accent} iconSize={20} />
+              <Artwork uri={resolved.artworkURL} videoUri={getTrackVideoThumbUri(resolved)} size={48} radius={10} accent={theme.accent} iconSize={20} />
             </View>
             <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
               <Text
@@ -4951,24 +4997,24 @@ function AppInner() {
               </Text>
               <Text
                 numberOfLines={1}
-                style={[styles.sheetTrackSub, { textAlign: txtAlign, fontSize: 14, fontWeight: '400', color: colors.textMuted, marginTop: 2 }]}>
+                style={[styles.sheetTrackSub, { textAlign: txtAlign, fontSize: 13.5, fontWeight: '400', color: colors.textSecondary, marginTop: 2 }]}>
                 {resolved.artist}
               </Text>
             </View>
           </View>
 
-          {/* 3 Sleek Quick-Action Pills */}
+          {/* 3 Sleek Apple Music Quick-Action Tonal Pills */}
           <View style={{ flexDirection: rowDir, gap: 9 }}>
             {renderQuickPill(
               'fav',
               fav ? (isRTL ? 'مفضلة' : 'Liked') : (isRTL ? 'المفضلة' : 'Favorite'),
-              <HeartVectorIcon size={20} color={fav ? '#FF3B30' : colors.text} filled={fav} />,
+              <HeartVectorIcon size={20} color={fav ? (isDark ? '#FF453A' : '#FF3B30') : colors.text} filled={fav} />,
               () => {
                 toggleFavorite(resolved);
                 setContextMenuTrack(null);
               },
               fav,
-              '#FF3B30',
+              isDark ? '#FF453A' : '#FF3B30',
             )}
             {renderQuickPill(
               'pin',
@@ -4987,8 +5033,9 @@ function AppInner() {
               <ShareTrayIcon size={20} color={colors.text} />,
               () => {
                 if (insideModal) {
+                  setContextMenuMode('menu');
                   setContextMenuTrack(null);
-                  setTimeout(() => handleShareTrack(resolved), 140);
+                  setTimeout(() => handleShareTrack(resolved), 160);
                   return;
                 }
                 if (pendingShareTimerRef.current) {
@@ -5026,7 +5073,7 @@ function AppInner() {
                   />
                 )}
                 <TouchableOpacity
-                  activeOpacity={0.7}
+                  activeOpacity={0.68}
                   onPress={() => {
                     try { NativeHaptics?.selection?.(); } catch {}
                     act.onPress();
@@ -5036,7 +5083,7 @@ function AppInner() {
                     alignItems: 'center',
                     gap: 12,
                     paddingHorizontal: 14,
-                    paddingVertical: 13,
+                    paddingVertical: 13.5,
                   }}>
                   <View
                     style={{
@@ -5052,9 +5099,9 @@ function AppInner() {
                     style={{
                       flex: 1,
                       color: act.labelColor || colors.text,
-                      fontSize: 16.5,
+                      fontSize: 16,
                       fontWeight: '400',
-                      letterSpacing: -0.35,
+                      letterSpacing: -0.3,
                       textAlign: txtAlign,
                     }}>
                     {act.label}
@@ -5067,7 +5114,7 @@ function AppInner() {
           {/* Separate Destructive Delete Row (when downloaded) */}
           {downloaded && (
             <TouchableOpacity
-              activeOpacity={0.72}
+              activeOpacity={0.68}
               onPress={() => {
                 try { NativeHaptics?.selection?.(); } catch {}
                 handleDeleteTilePress();
@@ -5077,7 +5124,7 @@ function AppInner() {
                 alignItems: 'center',
                 gap: 12,
                 paddingHorizontal: 14,
-                paddingVertical: 13,
+                paddingVertical: 13.5,
                 borderRadius: 16,
                 borderCurve: 'continuous',
                 backgroundColor: groupBg,
@@ -5097,9 +5144,9 @@ function AppInner() {
                 style={{
                   flex: 1,
                   color: delColor,
-                  fontSize: 16.5,
+                  fontSize: 16,
                   fontWeight: '400',
-                  letterSpacing: -0.35,
+                  letterSpacing: -0.3,
                   textAlign: txtAlign,
                 }}>
                 {isRTL ? 'حذف من الجهاز' : 'Delete from Device'}
@@ -5107,7 +5154,7 @@ function AppInner() {
             </TouchableOpacity>
           )}
 
-          {/* Sleek Cancel Capsule */}
+          {/* Sleek Apple Music Bottom Cancel Pill */}
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={closeContextMenu}
@@ -5115,12 +5162,12 @@ function AppInner() {
               height: 48,
               borderRadius: 16,
               borderCurve: 'continuous',
-              backgroundColor: isDark ? 'rgba(255,255,255,0.09)' : 'rgba(60,60,67,0.08)',
+              backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.08)',
               alignItems: 'center',
               justifyContent: 'center',
               marginTop: 2,
             }}>
-            <Text style={{ color: colors.text, fontSize: 16.5, fontWeight: '500', letterSpacing: -0.25 }}>
+            <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.3 }}>
               {s.cancel}
             </Text>
           </TouchableOpacity>
@@ -7278,8 +7325,9 @@ function AppInner() {
           bottomOffset={MINI_BOTTOM_OFFSET}
           upNextTracks={(() => {
             const seen = new Set<string>();
+            if (activeYTTrack?.youtubeVideoId) seen.add(activeYTTrack.youtubeVideoId);
             const list: Track[] = [];
-            for (const cand of [...(speedDialTracks || []), ...(state.recentlyPlayed || []), ...(state.favorites || [])]) {
+            for (const cand of [...ytUpNextQueue, ...(speedDialTracks || []), ...(state.recentlyPlayed || []), ...(state.favorites || [])]) {
               if (!cand?.youtubeVideoId || seen.has(cand.youtubeVideoId)) continue;
               seen.add(cand.youtubeVideoId);
               list.push(cand);
@@ -7288,6 +7336,7 @@ function AppInner() {
           })()}
           onSelectUpNext={(t) => {
             if (!t) return;
+            setYtUpNextQueue((prev) => prev.filter((x) => x.id !== t.id && x.youtubeVideoId !== t.youtubeVideoId));
             setActiveYTTrack(t);
             setYtExpanded(true);
             persist((prev) => ({
@@ -7296,7 +7345,7 @@ function AppInner() {
             }));
           }}
           onMorePress={(t) => {
-            setContextMenuTrack(t);
+            openTrackMenu(t);
           }}
           onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
           onExpand={() => setYtExpanded(true)}

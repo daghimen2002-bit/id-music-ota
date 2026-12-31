@@ -384,6 +384,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
           numberOfLines={cardStyle ? 2 : 1}
           style={[
             styles.title,
+            minimalMeta && { fontSize: 16, fontWeight: '600', letterSpacing: -0.3 },
             cardStyle && { fontSize: 16, fontWeight: '800', letterSpacing: -0.25, lineHeight: 20 },
             {
               color: isCurrent ? accent : colors.text,
@@ -395,13 +396,14 @@ export const TrackRow: React.FC<Props> = React.memo(({
         <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={12} />}
           {minimalMeta && !cardStyle && (searchBadge === 'Library' || (isDownloaded && searchBadge !== 'YT')) ? (
-            <View style={[styles.badge, { backgroundColor: '#30D1581F' }]}>
-              <Text style={[styles.badgeTxt, { color: '#30D158' }]}>Library</Text>
-            </View>
-          ) : minimalMeta && !cardStyle && (searchBadge === 'YT' || track.source === 'youtube') ? (
-            <View style={[styles.badge, { backgroundColor: '#FF00331A' }]}>
-              <Text style={[styles.badgeTxt, { color: '#FF0033' }]}>YT</Text>
-            </View>
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.artist,
+                { color: colors.textSecondary, fontSize: 13, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' },
+              ]}>
+              {isRTL ? 'المكتبة' : 'Library'}
+            </Text>
           ) : null}
           {!cardStyle && !minimalMeta && Boolean(badgeLabel) && (
             <View
@@ -433,7 +435,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
               numberOfLines={1}
               style={[
                 styles.artist,
-                { color: colors.textMuted, fontSize: 12, textAlign: isRTL ? 'right' : 'left' },
+                { color: colors.textSecondary, fontSize: 13, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' },
               ]}>
               {track.viewCountText}
             </Text>
@@ -491,7 +493,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
       {!selectMode &&
         ((!minimalMeta && dlProgress !== undefined && dlProgress > 0 && dlProgress < 1) ||
           (!minimalMeta && !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload) ||
-          onCopyLink ||
+          (!minimalMeta && onCopyLink) ||
           onOpenMenu) && (
           <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             {!minimalMeta && dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
@@ -505,7 +507,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
               </TouchableOpacity>
             ) : null}
 
-            {onCopyLink && (
+            {!minimalMeta && onCopyLink && (
               <TouchableOpacity
                 onPress={(e) => { e?.stopPropagation?.(); onCopyLink(); }}
                 accessibilityLabel="Copy link"
