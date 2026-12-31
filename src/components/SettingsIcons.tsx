@@ -333,6 +333,118 @@ export const ExternalLinkSvgIcon: React.FC<IconProps> = ({ size = 16, color }) =
   </Svg>
 );
 
+export const VolumeLowSvgIcon: React.FC<IconProps> = ({ size = 15, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M5.5 9.5h3.2L13 5.8v12.4l-4.3-3.7H5.5a1.5 1.5 0 0 1-1.5-1.5v-2a1.5 1.5 0 0 1 1.5-1.5Z"
+      fill={color}
+    />
+    <Path
+      d="M16.2 9.4a3.8 3.8 0 0 1 0 5.2"
+      stroke={color}
+      strokeWidth={1.8}
+      strokeLinecap="round"
+    />
+  </Svg>
+);
+
+export const VolumeHighSvgIcon: React.FC<IconProps> = ({ size = 16, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M4.2 9.5h3.1L11.5 5.8v12.4l-4.2-3.7H4.2a1.5 1.5 0 0 1-1.5-1.5v-2a1.5 1.5 0 0 1 1.5-1.5Z"
+      fill={color}
+    />
+    <Path
+      d="M14.6 9.3a3.9 3.9 0 0 1 0 5.4"
+      stroke={color}
+      strokeWidth={1.8}
+      strokeLinecap="round"
+    />
+    <Path
+      d="M17.4 6.6a7.7 7.7 0 0 1 0 10.8"
+      stroke={color}
+      strokeWidth={1.8}
+      strokeLinecap="round"
+    />
+  </Svg>
+);
+
+export const LyricsBubbleSvgIcon: React.FC<IconProps & { active?: boolean }> = ({
+  size = 21,
+  color,
+  active = false,
+}) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M5.5 4.2h13A2.7 2.7 0 0 1 21.2 6.9v8.4a2.7 2.7 0 0 1-2.7 2.7H11l-4.2 3.1v-3.1H5.5a2.7 2.7 0 0 1-2.7-2.7V6.9a2.7 2.7 0 0 1 2.7-2.7Z"
+      fill={active ? color : 'none'}
+      stroke={color}
+      strokeWidth={1.7}
+      strokeLinejoin="round"
+    />
+    <Path
+      d="M8.6 9.4h1.6v1.8c0 .9-.5 1.5-1.4 1.8"
+      stroke={active ? '#121216' : color}
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <Path
+      d="M13.5 9.4h1.6v1.8c0 .9-.5 1.5-1.4 1.8"
+      stroke={active ? '#121216' : color}
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </Svg>
+);
+
+export const QueueListSvgIcon: React.FC<IconProps> = ({ size = 21, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx="5.2" cy="7" r="1.4" fill={color} />
+    <Circle cx="5.2" cy="12" r="1.4" fill={color} />
+    <Circle cx="5.2" cy="17" r="1.4" fill={color} />
+    <Line x1="9.2" y1="7" x2="19.5" y2="7" stroke={color} strokeWidth={1.9} strokeLinecap="round" />
+    <Line x1="9.2" y1="12" x2="19.5" y2="12" stroke={color} strokeWidth={1.9} strokeLinecap="round" />
+    <Line x1="9.2" y1="17" x2="19.5" y2="17" stroke={color} strokeWidth={1.9} strokeLinecap="round" />
+  </Svg>
+);
+
+export const ShuffleSvgIcon: React.FC<IconProps> = ({ size = 18, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M16 4.5h4v4" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M4 18.5 19.6 4.9" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
+    <Path d="M20 15.5v4h-4" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M14.5 14.2 19.6 19.1" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
+    <Path d="M4 5.5 9.4 10.3" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
+  </Svg>
+);
+
+export const RepeatSvgIcon: React.FC<IconProps & { one?: boolean }> = ({
+  size = 18,
+  color,
+  one = false,
+}) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M17 3.8 20.2 7 17 10.2" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M4.2 11.2V9.5A2.5 2.5 0 0 1 6.7 7h13.2" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
+    <Path d="M7 20.2 3.8 17 7 13.8" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M19.8 12.8v1.7A2.5 2.5 0 0 1 17.3 17H4.1" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
+    {one ? (
+      <Path d="M11.6 10.2 12.6 9.5v4.8" stroke={color} strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" />
+    ) : null}
+  </Svg>
+);
+
+export const FullScreenSvgIcon: React.FC<IconProps> = ({ size = 18, color }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M4.5 9.2V5.8A1.3 1.3 0 0 1 5.8 4.5h3.4" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M19.5 9.2V5.8a1.3 1.3 0 0 0-1.3-1.3h-3.4" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M4.5 14.8v3.4a1.3 1.3 0 0 0 1.3 1.3h3.4" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M19.5 14.8v3.4a1.3 1.3 0 0 1-1.3 1.3h-3.4" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
 const styles = StyleSheet.create({
   badge: {
     alignItems: 'center',

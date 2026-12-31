@@ -48,6 +48,7 @@ interface Props {
   onAudioExtracted: (track: Track) => void;
   onAddToDownloads?: (track: Track) => void;
   onPlayVideo?: (item: GalleryVideoItem) => void;
+  onScroll?: (e: any) => void;
 }
 
 function cleanVideoTitle(fileName: string): string {
@@ -78,6 +79,7 @@ export const VideosTab: React.FC<Props> = ({
   onAudioExtracted,
   onAddToDownloads,
   onPlayVideo,
+  onScroll,
 }) => {
   const { colors, isDark } = useAppTheme();
   const [videos, setVideos] = useState<GalleryVideoItem[]>([]);
@@ -473,6 +475,8 @@ export const VideosTab: React.FC<Props> = ({
           windowSize={3}
           maxToRenderPerBatch={6}
           removeClippedSubviews
+          onScroll={onScroll}
+          scrollEventThrottle={16}
           ListHeaderComponent={renderToolbar}
           renderItem={renderVideoCard}
           ListEmptyComponent={

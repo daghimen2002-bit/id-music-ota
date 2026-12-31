@@ -16,6 +16,7 @@ import {
   TabVideosIcon,
 } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
+import { NativeHaptics } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
 
 export type TabId = 'home' | 'browse' | 'library' | 'search' | 'settings';
@@ -152,8 +153,8 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
 
       Animated.spring(dropletX, {
         toValue: targetX,
-        damping: 18,
-        stiffness: 260,
+        damping: 20,
+        stiffness: 280,
         mass: 0.7,
         useNativeDriver: true,
       }).start();
@@ -194,20 +195,20 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
 
           Animated.parallel([
             Animated.spring(dropletScaleX, {
-              toValue: 1.09,
-              damping: 16,
+              toValue: 1.12,
+              damping: 18,
               stiffness: 300,
               useNativeDriver: true,
             }),
             Animated.spring(dropletScaleY, {
-              toValue: 1.15,
-              damping: 16,
+              toValue: 1.08,
+              damping: 18,
               stiffness: 300,
               useNativeDriver: true,
             }),
             Animated.timing(dropletLift, {
               toValue: 1,
-              duration: 110,
+              duration: 100,
               useNativeDriver: true,
             }),
           ]).start();
@@ -229,17 +230,17 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           const targetX = Math.max(0, Math.min(innerW - itemW, safeInnerX - itemW / 2));
           dropletX.setValue(targetX);
 
-          // Squash & stretch physics driven by horizontal drag velocity
+          // Water-droplet stretch physics driven by horizontal drag velocity
           const speed = Math.min(1, Math.abs(g.vx) / 2.2);
-          dropletScaleX.setValue(1.08 + speed * 0.10);
-          dropletScaleY.setValue(1.15 - speed * 0.04);
+          dropletScaleX.setValue(1.12 + speed * 0.08);
+          dropletScaleY.setValue(1.08 - speed * 0.03);
 
           const vIdx = Math.max(0, Math.min(TABS.length - 1, Math.floor(safeInnerX / itemW)));
           const hovered = getTabFromVisualIndex(vIdx, isRTLRef.current);
           if (hovered !== lastDragTabRef.current) {
             lastDragTabRef.current = hovered;
             setDragTab(hovered);
-            triggerTapHaptic('light');
+            try { NativeHaptics?.selection?.(); } catch { triggerTapHaptic('soft'); }
           }
         },
         onPanResponderRelease: () => {

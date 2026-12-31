@@ -609,9 +609,49 @@ function AppInner() {
     try { Keyboard.dismiss(); } catch {}
   }, []);
 
+  const [tabBarCollapsed, setTabBarCollapsed] = useState(false);
+  const tabBarCollapsedRef = useRef(false);
+  const collapseAnim = useRef(new Animated.Value(0)).current;
+  const lastScrollYRef = useRef(0);
+
+  const setBottomBarCollapsed = useCallback(
+    (next: boolean) => {
+      if (tabBarCollapsedRef.current === next) return;
+      tabBarCollapsedRef.current = next;
+      setTabBarCollapsed(next);
+      Animated.spring(collapseAnim, {
+        toValue: next ? 1 : 0,
+        damping: 22,
+        stiffness: 260,
+        mass: 0.72,
+        useNativeDriver: true,
+      }).start();
+    },
+    [collapseAnim],
+  );
+
+  const handleMainScroll = useCallback(
+    (e: any) => {
+      const y = Number(e?.nativeEvent?.contentOffset?.y ?? 0);
+      if (!Number.isFinite(y)) return;
+      const prevY = lastScrollYRef.current;
+      lastScrollYRef.current = y;
+      if (y <= 16) {
+        setBottomBarCollapsed(false);
+      } else if (y > 42 && y - prevY > 8) {
+        setBottomBarCollapsed(true);
+      } else if (prevY - y > 10) {
+        setBottomBarCollapsed(false);
+      }
+    },
+    [setBottomBarCollapsed],
+  );
+
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
       const sameTab = tab === targetTab;
+      lastScrollYRef.current = 0;
+      setBottomBarCollapsed(false);
       if (!sameTab) {
         dismissAllInputs();
       }
@@ -740,6 +780,147 @@ function AppInner() {
     setContextMenuMode('menu');
     setContextMenuTrack(null);
   }, []);
+  const closeContextMenuRef = useRef(closeContextMenu);
+  closeContextMenuRef.current = closeContextMenu;
+
+  const ctxSheetY = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!contextMenuTrack) {
+      ctxSheetY.setValue(0);
+      return;
+    }
+    ctxSheetY.setValue(48);
+    Animated.spring(ctxSheetY, {
+      toValue: 0,
+      damping: 22,
+      stiffness: 280,
+      mass: 0.72,
+      useNativeDriver: true,
+    }).start();
+  }, [contextMenuTrack, ctxSheetY]);
+
+  const ctxSheetPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) => g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+      onPanResponderMove: (_evt, g) => {
+        ctxSheetY.setValue(Math.max(0, g.dy));
+      },
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dy > 75 || g.vy > 0.55) {
+          Animated.timing(ctxSheetY, {
+            toValue: 380,
+            duration: 165,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }).start(() => {
+            closeContextMenuRef.current();
+            ctxSheetY.setValue(0);
+          });
+        } else {
+          Animated.spring(ctxSheetY, {
+            toValue: 0,
+            damping: 22,
+            stiffness: 280,
+            mass: 0.72,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(ctxSheetY, {
+          toValue: 0,
+          damping: 22,
+          stiffness: 280,
+          mass: 0.72,
+          useNativeDriver: true,
+        }).start();
+      },
+    }),
+  ).current;
+
+  // Apple Music Push/Pop Library Navigation + Edge Swipe-Back
+  const libSlideAnim = useRef(new Animated.Value(0)).current;
+  const libFadeAnim = useRef(new Animated.Value(1)).current;
+  const librarySectionRef = useRef(librarySection);
+  librarySectionRef.current = librarySection;
+  const libEdgeWidthRef = useRef(390);
+
+  const navigateLibrarySection = useCallback(
+    (next: 'menu' | 'downloaded' | 'songs' | 'favorites' | 'playlists' | 'fetcher') => {
+      const prev = librarySectionRef.current;
+      if (next === prev) return;
+      const isPop = next === 'downloaded' || next === 'menu';
+      const rtlNow = stateRef.current?.language === 'ar';
+      const dir = (isPop ? -1 : 1) * (rtlNow ? -1 : 1);
+      libSlideAnim.setValue(dir * 38);
+      libFadeAnim.setValue(0.35);
+      setLibrarySection(next);
+      setFilesSelectMode(false);
+      setSelectedFileIds([]);
+      Animated.parallel([
+        Animated.spring(libSlideAnim, {
+          toValue: 0,
+          damping: 24,
+          stiffness: 280,
+          mass: 0.72,
+          useNativeDriver: true,
+        }),
+        Animated.timing(libFadeAnim, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    },
+    [libSlideAnim, libFadeAnim],
+  );
+  const navigateLibrarySectionRef = useRef(navigateLibrarySection);
+  navigateLibrarySectionRef.current = navigateLibrarySection;
+
+  const libEdgePan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) => {
+        const cur = librarySectionRef.current;
+        if (cur === 'downloaded' || cur === 'menu') return false;
+        const rtlNow = stateRef.current?.language === 'ar';
+        const fromEdge = rtlNow ? g.x0 > libEdgeWidthRef.current - 30 : g.x0 < 30;
+        if (!fromEdge) return false;
+        const swipeIn = rtlNow ? g.dx < -10 : g.dx > 10;
+        return swipeIn && Math.abs(g.dx) > Math.abs(g.dy) * 1.25;
+      },
+      onPanResponderMove: (_evt, g) => {
+        const rtlNow = stateRef.current?.language === 'ar';
+        const delta = rtlNow ? Math.min(0, g.dx) : Math.max(0, g.dx);
+        libSlideAnim.setValue(delta * 0.45);
+      },
+      onPanResponderRelease: (_evt, g) => {
+        const rtlNow = stateRef.current?.language === 'ar';
+        const triggered = rtlNow ? g.dx < -64 || g.vx < -0.45 : g.dx > 64 || g.vx > 0.45;
+        if (triggered) {
+          triggerTapHaptic();
+          navigateLibrarySectionRef.current('downloaded');
+        } else {
+          Animated.spring(libSlideAnim, {
+            toValue: 0,
+            damping: 22,
+            stiffness: 280,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(libSlideAnim, {
+          toValue: 0,
+          damping: 22,
+          stiffness: 280,
+          useNativeDriver: true,
+        }).start();
+      },
+    }),
+  ).current;
   useEffect(() => {
     if (editFocusTimerRef.current) {
       clearTimeout(editFocusTimerRef.current);
@@ -967,14 +1148,23 @@ function AppInner() {
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) =>
         !miniSwipeBusyRef.current &&
-        Math.abs(g.dx) > 10 &&
-        Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
+        ((Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.4) ||
+          (g.dy < -12 && Math.abs(g.dy) > Math.abs(g.dx) * 1.3)),
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_evt, g) => {
-        const clamped = Math.max(-110, Math.min(110, g.dx * 0.85));
-        miniSwipeX.setValue(clamped);
+        if (Math.abs(g.dx) >= Math.abs(g.dy)) {
+          const clamped = Math.max(-110, Math.min(110, g.dx * 0.85));
+          miniSwipeX.setValue(clamped);
+        }
       },
       onPanResponderRelease: (_evt, g) => {
+        if (g.dy < -36 || (g.vy < -0.45 && g.dy < -18)) {
+          miniSwipeX.setValue(0);
+          dismissAllInputs();
+          triggerTapHaptic('light');
+          setShowNowPlaying(true);
+          return;
+        }
         const isNext = g.dx < -52 || (g.vx < -0.45 && g.dx < -22);
         const isPrev = g.dx > 52 || (g.vx > 0.45 && g.dx > 22);
         if ((isNext || isPrev) && queueRef.current.length > 0) {
@@ -4425,6 +4615,9 @@ function AppInner() {
         onPress={closeContextMenu}
         style={[insideModal ? styles.sheetOverlayAbs : styles.sheetOverlay, { backgroundColor: 'transparent' }]}>
         <LiquidGlassLayer isDark={isDark} radius={0} variant="backdrop" />
+        <Animated.View
+          {...ctxSheetPan.panHandlers}
+          style={{ width: '100%', transform: [{ translateY: ctxSheetY }] }}>
         <TouchableOpacity
           activeOpacity={1}
           onPress={() => {}}
@@ -4650,6 +4843,7 @@ function AppInner() {
             </Text>
           </TouchableOpacity>
         </TouchableOpacity>
+        </Animated.View>
       </TouchableOpacity>
     );
   };
@@ -4858,6 +5052,8 @@ function AppInner() {
         <View style={{ flex: 1, display: tab === 'home' ? 'flex' : 'none' }}>
           <ScrollView
             ref={homeScrollRef}
+            onScroll={handleMainScroll}
+            scrollEventThrottle={16}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             refreshControl={
@@ -4984,6 +5180,7 @@ function AppInner() {
             isActive={tab === 'browse'}
             hasMiniPlayer={Boolean(currentTrack || activeYTTrack || activeLocalVideo)}
             onToast={showToast}
+            onScroll={handleMainScroll}
             onPlayVideo={(item) => {
               if (playCountTimerRef.current) {
                 clearTimeout(playCountTimerRef.current);
@@ -5020,9 +5217,14 @@ function AppInner() {
           />
         </View>
 
-        <View style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
+        <View
+          {...libEdgePan.panHandlers}
+          onLayout={(e) => { libEdgeWidthRef.current = e.nativeEvent.layout.width || 390; }}
+          style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
           <ScrollView
             ref={libraryScrollRef}
+            onScroll={handleMainScroll}
+            scrollEventThrottle={16}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             contentContainerStyle={{
@@ -5048,21 +5250,20 @@ function AppInner() {
                 { key: 'favorites' as const, label: s.favorites, count: state.favorites.length, icon: '♥' },
                 { key: 'songs' as const, label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
                 { key: 'fetcher' as const, label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
-                { key: 'stats' as const, label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: '✨' },
+                { key: 'stats' as const, label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
               ].map((item) => {
                 const active = item.key !== 'stats' && (librarySection === item.key || (librarySection === 'menu' && item.key === 'downloaded'));
                 return (
-                  <TouchableOpacity
+                  <SpringPressable
                     key={item.key}
-                    activeOpacity={0.78}
+                    pressScale={0.96}
                     onPress={() => {
+                      triggerTapHaptic();
                       if (item.key === 'stats') {
                         setShowStats(true);
                         return;
                       }
-                      setLibrarySection(item.key);
-                      setFilesSelectMode(false);
-                      setSelectedFileIds([]);
+                      navigateLibrarySection(item.key);
                     }}
                     style={{
                       borderRadius: 999,
@@ -5113,23 +5314,30 @@ function AppInner() {
                               ? (isDark ? 'rgba(255,255,255,0.24)' : theme.accent)
                               : (isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)'),
                           }}>
-                          <Text
-                            style={{
-                              fontSize: item.icon === '✨' ? 12 : 14,
-                              fontWeight: '800',
-                              color: active
-                                ? '#FFFFFF'
-                                : (isDark ? '#FFFFFF' : '#1C1C1E'),
-                              marginTop: item.icon === '♥' ? 1 : 0,
-                            }}>
-                            {item.icon}
-                          </Text>
+                          {item.icon === 'stats' ? (
+                            <SparklesSvgIcon
+                              size={14}
+                              color={active ? '#FFFFFF' : (isDark ? '#FFFFFF' : '#1C1C1E')}
+                            />
+                          ) : (
+                            <Text
+                              style={{
+                                fontSize: 14,
+                                fontWeight: '700',
+                                color: active
+                                  ? '#FFFFFF'
+                                  : (isDark ? '#FFFFFF' : '#1C1C1E'),
+                                marginTop: item.icon === '♥' ? 1 : 0,
+                              }}>
+                              {item.icon}
+                            </Text>
+                          )}
                         </View>
                         <Text
                           numberOfLines={1}
                           style={{
                             fontSize: 13.5,
-                            fontWeight: active ? '800' : '600',
+                            fontWeight: active ? '700' : '600',
                             color: active
                               ? (isDark ? '#FFFFFF' : theme.accent)
                               : colors.text,
@@ -5163,11 +5371,65 @@ function AppInner() {
                         ) : null}
                       </View>
                     </View>
-                  </TouchableOpacity>
+                  </SpringPressable>
                 );
               })}
             </ScrollView>
 
+            {/* Circular Liquid Glass Back Header when pushed into a Library sub-section */}
+            {librarySection !== 'downloaded' && librarySection !== 'menu' && (
+              <View
+                style={{
+                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  paddingHorizontal: isTablet ? 24 : 16,
+                  marginBottom: 10,
+                }}>
+                <SpringPressable
+                  pressScale={0.92}
+                  onPress={() => {
+                    triggerTapHaptic();
+                    navigateLibrarySection('downloaded');
+                  }}
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 18,
+                    shadowColor: '#000',
+                    shadowOpacity: isDark ? 0.28 : 0.10,
+                    shadowRadius: 8,
+                    shadowOffset: { width: 0, height: 2 },
+                    elevation: 4,
+                  }}>
+                  <View style={{ width: 36, height: 36, borderRadius: 18, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                    <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+                    <BackChevronIcon size={17} color={colors.text} isRTL={isRTL} />
+                  </View>
+                </SpringPressable>
+                <Text
+                  style={{
+                    fontSize: 22,
+                    fontWeight: '700',
+                    letterSpacing: -0.4,
+                    color: colors.text,
+                  }}>
+                  {librarySection === 'favorites'
+                    ? s.favorites
+                    : librarySection === 'songs'
+                    ? s.allSongs
+                    : librarySection === 'fetcher'
+                    ? (isRTL ? 'تنزيل' : 'Download')
+                    : s.tabLibrary}
+                </Text>
+              </View>
+            )}
+
+            <Animated.View
+              style={{
+                opacity: libFadeAnim,
+                transform: [{ translateX: libSlideAnim }],
+              }}>
             {librarySection === 'fetcher' && (
               <MediaFetcherSection
                 offlineTracks={state.offlineTracks}
@@ -5546,6 +5808,7 @@ function AppInner() {
                 </View>
               );
             })()}
+            </Animated.View>
           </ScrollView>
         </View>
 
@@ -5974,6 +6237,8 @@ function AppInner() {
         <View style={{ flex: 1, display: tab === 'settings' ? 'flex' : 'none' }}>
           <ScrollView
             ref={settingsScrollRef}
+            onScroll={handleMainScroll}
+            scrollEventThrottle={16}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             showsVerticalScrollIndicator={false}
@@ -7047,7 +7312,8 @@ function AppInner() {
 
         {/* Floating Liquid Glass Mini-Player Capsule (Exact Match to Tab Bar) */}
         {currentTrack && !activeYTTrack && !activeLocalVideo && (
-          <View
+          <Animated.View
+            pointerEvents={tabBarCollapsed ? 'none' : 'auto'}
             style={[
               styles.miniOuter,
               {
@@ -7055,6 +7321,24 @@ function AppInner() {
                 left: isTablet ? Math.round((winW - Math.min(560, winW - 32)) / 2) : 16,
                 width: isTablet ? Math.min(560, winW - 32) : winW - 32,
                 shadowOpacity: isDark ? 0.34 : 0.11,
+                opacity: collapseAnim.interpolate({
+                  inputRange: [0, 0.45, 1],
+                  outputRange: [1, 0, 0],
+                }),
+                transform: [
+                  {
+                    translateY: collapseAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0, MINI_BOTTOM_OFFSET - TAB_BAR_BOTTOM_OFFSET],
+                    }),
+                  },
+                  {
+                    scale: collapseAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 0.94],
+                    }),
+                  },
+                ],
               },
             ]}>
             <View style={styles.miniClip}>
@@ -7083,10 +7367,10 @@ function AppInner() {
                       <Artwork uri={currentTrack.artworkURL} videoUri={getTrackVideoThumbUri(currentTrack)} size={42} radius={11} accent={theme.accent} iconSize={18} />
                     </View>
                     <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#000000', fontWeight: '700' }]}>
+                      <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#000000', fontWeight: '600' }]}>
                         {cleanTrackTitle(currentTrack.title)}
                       </Text>
-                      <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.84)' : '#1F2937', fontWeight: '600' }]}>
+                      <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.72)' : 'rgba(60,60,67,0.72)', fontWeight: '400' }]}>
                         {currentTrack.artist}
                       </Text>
                     </View>
@@ -7126,7 +7410,7 @@ function AppInner() {
                 <MiniProgressBar duration={duration} accent={isDark ? '#22C55E' : '#0B6B32'} />
               </View>
             </View>
-          </View>
+          </Animated.View>
         )}
 
         {/* Persistent Built-in Official YouTube IFrame Player (Full Screen or Mini-Dock) */}
@@ -7241,8 +7525,8 @@ function AppInner() {
         />
 
         {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (Locked via static offset — never collapses on Modal dismiss) */}
-        <View
-          pointerEvents="box-none"
+        <Animated.View
+          pointerEvents={tabBarCollapsed ? 'none' : 'box-none'}
           style={{
             position: 'absolute',
             left: 0,
@@ -7251,6 +7535,24 @@ function AppInner() {
             zIndex: 30,
             elevation: 10,
             backgroundColor: 'transparent',
+            opacity: collapseAnim.interpolate({
+              inputRange: [0, 0.45, 1],
+              outputRange: [1, 0, 0],
+            }),
+            transform: [
+              {
+                translateY: collapseAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0, 22],
+                }),
+              },
+              {
+                scale: collapseAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [1, 0.88],
+                }),
+              },
+            ],
           }}>
           <View
             style={[
@@ -7277,7 +7579,177 @@ function AppInner() {
               />
             </View>
           </View>
-        </View>
+        </Animated.View>
+
+        {/* iOS 26 Scroll-to-Collapse Compact Single-Row Liquid Glass Dock */}
+        <Animated.View
+          pointerEvents={tabBarCollapsed ? 'box-none' : 'none'}
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: TAB_BAR_BOTTOM_OFFSET,
+            zIndex: 31,
+            elevation: 11,
+            backgroundColor: 'transparent',
+            opacity: collapseAnim.interpolate({
+              inputRange: [0, 0.45, 1],
+              outputRange: [0, 0, 1],
+            }),
+            transform: [
+              {
+                translateY: collapseAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [16, 0],
+                }),
+              },
+              {
+                scale: collapseAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.92, 1],
+                }),
+              },
+            ],
+          }}>
+          <View
+            pointerEvents="box-none"
+            style={{
+              flexDirection: isRTL ? 'row-reverse' : 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              paddingHorizontal: 16,
+              ...(isTablet ? { maxWidth: 560, width: '100%', alignSelf: 'center' as const } : {}),
+            }}>
+            {/* Leading Circular Liquid Glass Active-Tab Button (tapping expands full tab bar) */}
+            <SpringPressable
+              pressScale={0.92}
+              onPress={() => {
+                triggerTapHaptic();
+                setBottomBarCollapsed(false);
+              }}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 26,
+                shadowColor: '#000',
+                shadowOpacity: isDark ? 0.34 : 0.12,
+                shadowRadius: 16,
+                shadowOffset: { width: 0, height: 6 },
+                elevation: 8,
+              }}>
+              <View style={{ width: 52, height: 52, borderRadius: 26, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                <LiquidGlassLayer isDark={isDark} radius={26} variant="pill" />
+                {tab === 'home' ? (
+                  <TabHomeIcon size={21} color={theme.accent} active />
+                ) : tab === 'browse' ? (
+                  <TabVideosIcon size={21} color={theme.accent} active />
+                ) : tab === 'library' ? (
+                  <TabLibraryIcon size={21} color={theme.accent} active />
+                ) : tab === 'search' ? (
+                  <TabSearchIcon size={21} color={theme.accent} active />
+                ) : (
+                  <TabSettingsIcon size={21} color={theme.accent} active />
+                )}
+              </View>
+            </SpringPressable>
+
+            {/* Center Compact Mini-Player Pill (when audio track is active) */}
+            {currentTrack && !activeYTTrack && !activeLocalVideo ? (
+              <View
+                style={{
+                  flex: 1,
+                  height: 52,
+                  borderRadius: 26,
+                  shadowColor: '#000',
+                  shadowOpacity: isDark ? 0.34 : 0.12,
+                  shadowRadius: 16,
+                  shadowOffset: { width: 0, height: 6 },
+                  elevation: 8,
+                }}>
+                <View style={{ flex: 1, borderRadius: 26, overflow: 'hidden' }}>
+                  <LiquidGlassLayer isDark={isDark} radius={26} variant="pill" />
+                  <View
+                    {...miniPanResponder.panHandlers}
+                    style={{
+                      flex: 1,
+                      flexDirection: isRTL ? 'row-reverse' : 'row',
+                      alignItems: 'center',
+                      paddingHorizontal: 9,
+                      gap: 9,
+                    }}>
+                    <TouchableOpacity
+                      activeOpacity={0.86}
+                      onPressIn={() => triggerTapHaptic()}
+                      onPress={() => {
+                        dismissAllInputs();
+                        setShowNowPlaying(true);
+                      }}
+                      style={{
+                        flex: 1,
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        gap: 9,
+                        overflow: 'hidden',
+                      }}>
+                      <View style={{ borderRadius: 9, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
+                        <Artwork uri={currentTrack.artworkURL} videoUri={getTrackVideoThumbUri(currentTrack)} size={34} radius={9} accent={theme.accent} iconSize={15} />
+                      </View>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          flex: 1,
+                          fontSize: 14.5,
+                          fontWeight: '600',
+                          letterSpacing: -0.2,
+                          color: isDark ? '#FFFFFF' : '#000000',
+                          textAlign: isRTL ? 'right' : 'left',
+                        }}>
+                        {cleanTrackTitle(currentTrack.title)}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPressIn={() => triggerTapHaptic()}
+                      onPress={togglePlay}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      style={{ padding: 6 }}>
+                      {isPlaying ? (
+                        <PauseIcon size={18} color={isDark ? '#FFFFFF' : '#111827'} />
+                      ) : (
+                        <PlayIcon size={18} color={isDark ? '#FFFFFF' : '#111827'} />
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+            ) : (
+              <View style={{ flex: 1 }} pointerEvents="none" />
+            )}
+
+            {/* Trailing Circular Liquid Glass Search Button */}
+            <SpringPressable
+              pressScale={0.92}
+              onPress={() => {
+                triggerTapHaptic();
+                handleTabPress('search');
+              }}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 26,
+                shadowColor: '#000',
+                shadowOpacity: isDark ? 0.34 : 0.12,
+                shadowRadius: 16,
+                shadowOffset: { width: 0, height: 6 },
+                elevation: 8,
+              }}>
+              <View style={{ width: 52, height: 52, borderRadius: 26, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                <LiquidGlassLayer isDark={isDark} radius={26} variant="pill" />
+                <TabSearchIcon size={21} color={isDark ? '#FFFFFF' : '#111827'} active={tab === 'search'} />
+              </View>
+            </SpringPressable>
+          </View>
+        </Animated.View>
       </View>
 
       {/* Full Now Playing Modal */}
@@ -7776,7 +8248,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   otaBtn: { backgroundColor: '#FFF', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 14 },
   otaBtnTxt: { fontWeight: '800', fontSize: 12.5 },
   header: { alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 },
-  headerTitle: { fontSize: 32, fontWeight: '700', letterSpacing: -0.5, color: colors.text },
+  headerTitle: { fontSize: 34, fontWeight: '700', letterSpacing: -0.6, color: colors.text },
   gearBtn: {
     width: 36,
     height: 36,

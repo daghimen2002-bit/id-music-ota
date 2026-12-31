@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { cleanTrackTitle, getTrackVideoThumbUri, type Track } from '../types';
 import { Artwork } from './Artwork';
+import { SpringPressable } from './LiquidGlass';
 import { DownloadedCheckBadge, MoreDotsIcon, PinVectorIcon } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
 
@@ -137,9 +138,9 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                         (t.youtubeVideoId && (downloadedIds?.has(t.youtubeVideoId) || downloadedIds?.has(`yt-${t.youtubeVideoId}`))),
                     );
                 return (
-                  <TouchableOpacity
+                  <SpringPressable
                     key={t.id}
-                    activeOpacity={0.82}
+                    pressScale={0.96}
                     onPress={() => onPlayTrack(t, tracks)}
                     style={[styles.tile, { width: tileSize, height: tileSize, backgroundColor: colors.card }]}>
                     <Artwork
@@ -191,7 +192,7 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                         </View>
                       )}
                     </View>
-                  </TouchableOpacity>
+                  </SpringPressable>
                 );
               })}
             </View>
@@ -257,8 +258,9 @@ const styles = StyleSheet.create({
   },
   title: {
     color: '#FFFFFF',
-    fontSize: 21,
-    fontWeight: '900',
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: -0.4,
     marginTop: 1,
   },
   refreshBtn: {

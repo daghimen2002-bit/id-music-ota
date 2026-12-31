@@ -653,6 +653,7 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 16,
     fontWeight: '600',
+    letterSpacing: -0.25,
     width: '100%',
   },
   subRow: {
@@ -671,7 +672,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.2,
   },
   artist: {
-    fontSize: 12.5,
+    fontSize: 13.5,
+    fontWeight: '400',
     color: '#A1A1AA',
     flexShrink: 1,
   },

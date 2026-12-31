@@ -13,6 +13,7 @@ import {
   SafeAreaView,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -20,13 +21,35 @@ import {
   View,
 } from 'react-native';
 import { Artwork } from './Artwork';
-import { MiniShazamBars } from './MiniShazamBars';
+import { LiquidGlassLayer } from './LiquidGlass';
 import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { GeminiLyricsModal } from './GeminiLyricsModal';
 import { LyricsShareModal } from './LyricsShareModal';
-import { GlobeSvgIcon, WaveformSvgIcon } from './SettingsIcons';
-import { HapticsWaveIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon, SleepMoonIcon } from './PlayerIcons';
+import {
+  FullScreenSvgIcon,
+  GlobeSvgIcon,
+  LyricsBubbleSvgIcon,
+  QueueListSvgIcon,
+  RepeatSvgIcon,
+  ShuffleSvgIcon,
+  VolumeHighSvgIcon,
+  VolumeLowSvgIcon,
+  WaveformSvgIcon,
+} from './SettingsIcons';
+import {
+  DownloadTrayIcon,
+  HapticsWaveIcon,
+  HeartVectorIcon,
+  MoreDotsIcon,
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  SeekBack10Icon,
+  SeekForward10Icon,
+  SleepMoonIcon,
+} from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
 import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
@@ -37,7 +60,7 @@ import LinearGradient from 'react-native-linear-gradient';
 import {
   IDBlurView,
   IDRoutePickerView,
-  NativeAudioEngine,
+  IDVolumeSliderView,
   NativeAudioTools,
   NativeDevice,
   NativeFileSystem,
@@ -162,7 +185,6 @@ export const NowPlayingModal: React.FC<Props> = ({
   const trackRef = useRef(track);
   trackRef.current = track;
   const isSyncingThisTrack = Boolean(autoSyncing && autoSyncTrackId && autoSyncTrackId === track?.id);
-  const [showHapticPicker, setShowHapticPicker] = useState(false);
   const [draft, setDraft] = useState('');
   const [showLrcSearch, setShowLrcSearch] = useState(false);
   const [lrcSearchTitle, setLrcSearchTitle] = useState('');
@@ -175,15 +197,27 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [listenStatusMsg, setListenStatusMsg] = useState('');
   const [identifiedTrack, setIdentifiedTrack] = useState<{ title: string; artist: string } | null>(null);
 
-  // v3: Dynamic artwork colors, EQ/Bass Boost sheet, Keep-Awake & Haptics
+  // v3: Dynamic artwork colors, Liquid Glass tools sheet, Keep-Awake & Haptics
   const [domColors, setDomColors] = useState<{ primary: string; secondary: string; background: string } | null>(null);
-  const [showEQ, setShowEQ] = useState(false);
-  const [eqEnabled, setEqEnabled] = useState(false);
-  const [eqPreset, setEqPreset] = useState<'flat' | 'bass' | 'vocal' | 'treble' | 'night'>('flat');
-  const [bassBoostDb, setBassBoostDb] = useState(0);
   const [showToolsBar, setShowToolsBar] = useState(false);
   const [showSyncBar, setShowSyncBar] = useState(false);
   const toolsAnim = useRef(new Animated.Value(0)).current;
+  const toolsSheetDragY = useRef(new Animated.Value(0)).current;
+  const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.84)).current;
+  const favPop = useRef(new Animated.Value(1)).current;
+  const prevScale = useRef(new Animated.Value(1)).current;
+  const playScale = useRef(new Animated.Value(1)).current;
+  const nextScale = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    Animated.spring(artScale, {
+      toValue: isPlaying ? 1 : 0.84,
+      damping: 18,
+      stiffness: 220,
+      mass: 0.78,
+      useNativeDriver: true,
+    }).start();
+  }, [isPlaying, artScale]);
 
   useEffect(() => {
     setShowSyncBar(false);
@@ -463,22 +497,83 @@ export const NowPlayingModal: React.FC<Props> = ({
   const toggleToolsBar = (force?: boolean) => {
     const next = typeof force === 'boolean' ? force : !showToolsBar;
     hapticTap('selection');
-    setShowToolsBar(next);
-    Animated.spring(toolsAnim, {
-      toValue: next ? 1 : 0,
+    if (next) {
+      toolsSheetDragY.setValue(0);
+      setShowToolsBar(true);
+      toolsAnim.setValue(0);
+      Animated.spring(toolsAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        damping: 24,
+        stiffness: 280,
+        mass: 0.75,
+      }).start();
+    } else {
+      Animated.timing(toolsAnim, {
+        toValue: 0,
+        duration: 180,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }).start(() => {
+        toolsSheetDragY.setValue(0);
+        setShowToolsBar(false);
+      });
+    }
+  };
+
+  const toolsSheetPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
+      onPanResponderMove: (_evt, g) => {
+        toolsSheetDragY.setValue(g.dy > 0 ? g.dy : g.dy * 0.12);
+      },
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dy > 60 || g.vy > 0.45) {
+          toggleToolsBar(false);
+        } else {
+          Animated.spring(toolsSheetDragY, {
+            toValue: 0,
+            damping: 22,
+            stiffness: 280,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+    }),
+  ).current;
+
+  const pressSpringIn = (val: Animated.Value, toValue = 0.84) => {
+    Animated.spring(val, {
+      toValue,
+      damping: 20,
+      stiffness: 420,
+      mass: 0.5,
       useNativeDriver: true,
-      damping: 18,
-      stiffness: 240,
-      mass: 0.7,
     }).start();
   };
 
-  const cycleSpeed = () => {
-    const speeds = [1, 1.25, 1.5, 2, 0.75];
-    const idx = speeds.findIndex((x) => Math.abs(x - playbackSpeed) < 0.01);
-    const next = speeds[(idx + 1) % speeds.length];
+  const pressSpringOut = (val: Animated.Value) => {
+    Animated.spring(val, {
+      toValue: 1,
+      damping: 16,
+      stiffness: 320,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const triggerFavPop = () => {
     hapticTap('selection');
-    onChangeSpeed(next);
+    favPop.setValue(0.76);
+    Animated.spring(favPop, {
+      toValue: 1,
+      damping: 11,
+      stiffness: 340,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
+    onToggleFavorite();
   };
 
   const hapticTap = (kind: 'light' | 'medium' | 'selection' = 'light') => {
@@ -519,36 +614,6 @@ export const NowPlayingModal: React.FC<Props> = ({
       } catch {}
     };
   }, [visible, panel]);
-
-  const applyEQPreset = (preset: 'flat' | 'bass' | 'vocal' | 'treble' | 'night') => {
-    hapticTap('selection');
-    setEqPreset(preset);
-    const map: Record<string, number[]> = {
-      flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      bass: [6, 5, 4, 2, 0, 0, 0, 1, 2, 2],
-      vocal: [-2, -1, 0, 2, 4, 4, 3, 1, 0, -1],
-      treble: [-1, 0, 0, 0, 1, 2, 4, 5, 5, 4],
-      night: [2, 1, 0, -1, -1, 0, 1, 2, 1, 0],
-    };
-    const gains = map[preset] || map.flat;
-    const nextEnabled = preset !== 'flat' || bassBoostDb > 0;
-    setEqEnabled(nextEnabled);
-    try {
-      NativeAudioEngine?.setEQEnabled?.(nextEnabled);
-      NativeAudioEngine?.setEQBands?.(gains);
-    } catch {}
-  };
-
-  const applyBassBoost = (db: number) => {
-    hapticTap('light');
-    setBassBoostDb(db);
-    const nextEnabled = db > 0 || eqPreset !== 'flat';
-    setEqEnabled(nextEnabled);
-    try {
-      NativeAudioEngine?.setEQEnabled?.(nextEnabled);
-      NativeAudioEngine?.setBassBoost?.(db);
-    } catch {}
-  };
 
   const isVideoTrack = Boolean(
     track &&
@@ -982,10 +1047,18 @@ export const NowPlayingModal: React.FC<Props> = ({
     }),
     dragY,
   );
-  const overlayScale = sheetAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.78, 1],
+  const dragScale = dragY.interpolate({
+    inputRange: [0, winH * 0.5],
+    outputRange: [1, 0.93],
+    extrapolate: 'clamp',
   });
+  const overlayScale = Animated.multiply(
+    sheetAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0.82, 1],
+    }),
+    dragScale,
+  );
   const overlayOpacity = sheetAnim.interpolate({
     inputRange: [0, 0.35, 1],
     outputRange: [0, 0.94, 1],
@@ -1025,68 +1098,42 @@ export const NowPlayingModal: React.FC<Props> = ({
         <View style={styles.scrim} pointerEvents="none" />
 
         <SafeAreaView style={styles.safe}>
-          {/* Top Dismiss Bar (tap chevron or swipe down to minimize instantly onto Mini-Player) */}
-          <View {...topBarPan.panHandlers} style={[styles.topBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <TouchableOpacity onPress={() => handleDismissAnimated()} style={styles.closeBtn}>
-              <Text style={styles.closeTxt}>⌄</Text>
-            </TouchableOpacity>
-            <View style={[styles.switcher, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <TouchableOpacity
-                onPress={() => setPanel('lyrics')}
-                style={[styles.switchPill, panel === 'lyrics' && styles.switchActive]}>
-                <Text numberOfLines={1} style={[styles.switchTxt, panel === 'lyrics' && styles.switchTxtActive]}>
-                  {isRTL ? 'الكلمات' : 'Lyrics'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setPanel('art')}
-                style={[styles.switchPill, panel === 'art' && styles.switchActive]}>
-                <Text numberOfLines={1} style={[styles.switchTxt, panel === 'art' && styles.switchTxtActive]}>
-                  {isRTL ? 'الغلاف' : 'Cover'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setPanel('queue')}
-                style={[styles.switchPill, panel === 'queue' && styles.switchActive]}>
-                <Text numberOfLines={1} style={[styles.switchTxt, panel === 'queue' && styles.switchTxtActive]}>
-                  {isRTL ? 'الانتظار' : 'Queue'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-            <TouchableOpacity onPress={onToggleFavorite} style={styles.closeBtn}>
-              <Text style={{ fontSize: 20, color: isFavorite ? accent : '#FFFFFFDD' }}>
-                {isFavorite ? '♥' : '♡'}
-              </Text>
-            </TouchableOpacity>
+          {/* Apple Music Top Grabber Only (tap or swipe down to dismiss to Mini-Player) */}
+          <View {...topBarPan.panHandlers} style={styles.grabberZone}>
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => handleDismissAnimated()}
+              hitSlop={{ top: 14, bottom: 14, left: 48, right: 48 }}
+              accessibilityLabel={isRTL ? 'إغلاق المشغل' : 'Dismiss player'}
+              style={styles.grabberPill}
+            />
           </View>
 
-          {/* Compact Header when viewing Lyrics or Queue */}
+          {/* Compact Apple Music Mini-Header when viewing Lyrics or Queue */}
           {panel !== 'art' && (
-            <TouchableOpacity
-              onPress={() => setPanel('art')}
-              style={[styles.compactHead, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={50} radius={10} accent={accent} iconSize={22} />
-              <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                <Text numberOfLines={1} style={styles.compactTitle}>
-                  {cleanTrackTitle(track.title)}
-                </Text>
-                <Text numberOfLines={1} style={styles.compactSub}>
-                  {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
-                </Text>
-              </View>
-              <MiniShazamBars
-                active={isPlaying}
-                color="#FFFFFF"
-                trackId={track.id}
-                localPath={track.localPath}
-                duration={duration || track.duration || 0}
-              />
-              {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
-                <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
-                  <Text style={styles.circleIcon}>↓</Text>
-                </TouchableOpacity>
-              )}
-            </TouchableOpacity>
+            <View {...topBarPan.panHandlers} style={[styles.compactHead, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={() => setPanel('art')}
+                style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12 }}>
+                <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={48} radius={10} accent={accent} iconSize={20} />
+                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                  <Text numberOfLines={1} style={styles.compactTitle}>
+                    {cleanTrackTitle(track.title)}
+                  </Text>
+                  <Text numberOfLines={1} style={styles.compactSub}>
+                    {track.artist || ''}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => toggleToolsBar(true)}
+                accessibilityLabel={isRTL ? 'المزيد' : 'More options'}
+                style={styles.frostedCircleBtn}>
+                <MoreDotsIcon size={17} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
           )}
 
           {/* MAIN CONTENT: Synced Glowing Lyrics */}
@@ -1662,13 +1709,20 @@ export const NowPlayingModal: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Artwork View */}
+          {/* Hero Artwork View (Apple Music Default) */}
           {panel === 'art' && (
             <>
-              <View style={[styles.artWrap, { direction: 'ltr' }]}>
-                <View style={{ transform: [{ scale: isPlaying ? 1 : 0.90 }] }}>
-                  <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={artSize} radius={20} accent={accent} iconSize={72} />
-                </View>
+              <View {...topBarPan.panHandlers} style={[styles.artWrap, { direction: 'ltr' }]}>
+                <Animated.View
+                  style={[
+                    styles.artShadowBox,
+                    {
+                      shadowOpacity: isPlaying ? 0.48 : 0.22,
+                      transform: [{ scale: artScale }],
+                    },
+                  ]}>
+                  <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={artSize} radius={16} accent={accent} iconSize={72} />
+                </Animated.View>
                 {/* Physical LEFT double-tap zone (-10s even in RTL) */}
                 <TouchableOpacity
                   activeOpacity={1}
@@ -1687,7 +1741,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                   {doubleTapSide === 'left' && (
                     <View style={{ backgroundColor: 'rgba(0,0,0,0.68)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                       <SeekBack10Icon size={18} color="#FFFFFF" />
-                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>-10s</Text>
+                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>-10s</Text>
                     </View>
                   )}
                 </TouchableOpacity>
@@ -1709,7 +1763,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                   {doubleTapSide === 'right' && (
                     <View style={{ backgroundColor: 'rgba(0,0,0,0.68)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                       <SeekForward10Icon size={18} color="#FFFFFF" />
-                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>+10s</Text>
+                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>+10s</Text>
                     </View>
                   )}
                 </TouchableOpacity>
@@ -1718,21 +1772,27 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                   <Text numberOfLines={1} style={styles.mainTitle}>{cleanTrackTitle(track.title)}</Text>
                   <Text numberOfLines={1} style={styles.mainSub}>
-                    {track.artist} · {isDownloaded ? 'OFFLINE' : track.source.toUpperCase()}
+                    {track.artist || ''}
                   </Text>
                 </View>
-                <MiniShazamBars
-                  active={isPlaying}
-                  color="#FFFFFF"
-                  trackId={track.id}
-                  localPath={track.localPath}
-                  duration={duration || track.duration || 0}
-                />
-                {!isDownloaded && (track.isDownloadable || track.downloadURL) && (
-                  <TouchableOpacity onPress={onDownload} style={styles.circleBtn}>
-                    <Text style={styles.circleIcon}>↓</Text>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                  <TouchableOpacity
+                    activeOpacity={0.78}
+                    onPress={triggerFavPop}
+                    accessibilityLabel={isRTL ? 'المفضلة' : 'Favorite'}
+                    style={styles.frostedCircleBtn}>
+                    <Animated.View style={{ transform: [{ scale: favPop }] }}>
+                      <HeartVectorIcon size={18} color={isFavorite ? '#FF375F' : '#FFFFFF'} filled={isFavorite} />
+                    </Animated.View>
                   </TouchableOpacity>
-                )}
+                  <TouchableOpacity
+                    activeOpacity={0.78}
+                    onPress={() => toggleToolsBar(true)}
+                    accessibilityLabel={isRTL ? 'المزيد' : 'More options'}
+                    style={styles.frostedCircleBtn}>
+                    <MoreDotsIcon size={17} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </View>
               </View>
             </>
           )}
@@ -1742,11 +1802,33 @@ export const NowPlayingModal: React.FC<Props> = ({
             <View style={styles.midPanel}>
               <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <Text style={styles.panelTitle}>{s.playingNext}</Text>
-                {queue.length > 1 && (
-                  <TouchableOpacity onPress={onClearQueue} style={styles.pillBtn}>
-                    <Text style={styles.pillTxt}>{s.clearQueue}</Text>
+                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                  <TouchableOpacity
+                    activeOpacity={0.78}
+                    onPress={() => { hapticTap('selection'); onToggleShuffle(); }}
+                    accessibilityLabel={isRTL ? 'تبديل عشوائي' : 'Shuffle'}
+                    style={[
+                      styles.queueModePill,
+                      isShuffle && { backgroundColor: '#FFFFFF', borderColor: '#FFFFFF' },
+                    ]}>
+                    <ShuffleSvgIcon size={16} color={isShuffle ? '#121216' : '#FFFFFFEE'} />
                   </TouchableOpacity>
-                )}
+                  <TouchableOpacity
+                    activeOpacity={0.78}
+                    onPress={() => { hapticTap('selection'); onCycleRepeat(); }}
+                    accessibilityLabel={isRTL ? 'تكرار' : 'Repeat'}
+                    style={[
+                      styles.queueModePill,
+                      repeatMode !== 'off' && { backgroundColor: '#FFFFFF', borderColor: '#FFFFFF' },
+                    ]}>
+                    <RepeatSvgIcon size={16} color={repeatMode !== 'off' ? '#121216' : '#FFFFFFEE'} one={repeatMode === 'one'} />
+                  </TouchableOpacity>
+                  {queue.length > 1 && (
+                    <TouchableOpacity onPress={onClearQueue} style={styles.pillBtn}>
+                      <Text style={styles.pillTxt}>{s.clearQueue}</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
               <ScrollView showsVerticalScrollIndicator={false}>
                 {queue.map((item, idx) => (
@@ -1802,7 +1884,7 @@ export const NowPlayingModal: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Scrubber (hidden while typing in lyrics editor so TextInput sits cleanly above keyboard) */}
+          {/* Scrubber, 3-Button Transport, Native Volume Slider & 3-Icon Footer */}
           {!(editingLyrics && keyboardHeight > 0) && (
           <>
           <View style={styles.scrubWrap}>
@@ -1821,262 +1903,283 @@ export const NowPlayingModal: React.FC<Props> = ({
                 <View style={[styles.barFill, scrubPreview !== null && { height: 8, borderRadius: 4 }, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
               </View>
             </View>
-            <View style={styles.timeRow}>
+            <View style={[styles.timeRow, { direction: 'ltr' }]}>
               <Text style={styles.timeTxt}>{fmtTime(shownTime)}</Text>
               <Text style={styles.timeTxt}>
-                {isBuffering ? '•••' : playbackSpeed !== 1 ? `${playbackSpeed}×` : ''}
+                {isBuffering
+                  ? (isRTL ? 'جاري التحميل...' : 'Buffering')
+                  : playbackSpeed !== 1
+                  ? `${playbackSpeed}×`
+                  : sleepMinLeft > 0
+                  ? (isRTL ? `${sleepMinLeft}د` : `${sleepMinLeft}m`)
+                  : ''}
               </Text>
               <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - shownTime))}</Text>
             </View>
           </View>
 
-          {/* Clean Transport Controls (strict LTR: Shuffle | Prev | Play/Pause | Next | Repeat) */}
-          <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingHorizontal: 6 }]}>
-            <TouchableOpacity onPress={() => { hapticTap('selection'); onToggleShuffle(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 34, alignItems: 'center' }}>
-              <Text style={[styles.sideIcon, { fontSize: 19, padding: 4, color: isShuffle ? accent : '#FFFFFF99' }]}>⇄</Text>
+          {/* Apple Music Transport: ONLY 3 Large Clean Borderless Buttons (Strict LTR) */}
+          <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center' }]}>
+            <TouchableOpacity
+              activeOpacity={1}
+              onPressIn={() => pressSpringIn(prevScale)}
+              onPressOut={() => pressSpringOut(prevScale)}
+              onPress={() => { hapticTap('light'); onPrev(); }}
+              hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
+              accessibilityLabel="Previous"
+              style={styles.transportBtn}>
+              <Animated.View style={{ transform: [{ scale: prevScale }] }}>
+                <PrevIcon size={32} color="#FFFFFF" />
+              </Animated.View>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('light'); onPrev(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 42, height: 42, alignItems: 'center', justifyContent: 'center' }}>
-              <PrevIcon size={26} color="#FFFFFF" />
+            <TouchableOpacity
+              activeOpacity={1}
+              onPressIn={() => pressSpringIn(playScale)}
+              onPressOut={() => pressSpringOut(playScale)}
+              onPress={() => { hapticTap('light'); onTogglePlay(); }}
+              hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
+              accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+              style={styles.transportPlayBtn}>
+              <Animated.View style={{ transform: [{ scale: playScale }] }}>
+                {isPlaying ? <PauseIcon size={38} color="#FFFFFF" /> : <PlayIcon size={38} color="#FFFFFF" />}
+              </Animated.View>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('medium'); onTogglePlay(); }} activeOpacity={0.82} style={[styles.playBtn, { width: 64, height: 64, borderRadius: 32 }]}>
-              {isPlaying ? <PauseIcon size={28} color="#FFFFFF" /> : <PlayIcon size={28} color="#FFFFFF" />}
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('light'); onNext(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 42, height: 42, alignItems: 'center', justifyContent: 'center' }}>
-              <NextIcon size={26} color="#FFFFFF" />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => { hapticTap('selection'); onCycleRepeat(); }} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} style={{ width: 34, alignItems: 'center' }}>
-              <Text style={[styles.sideIcon, { fontSize: 19, padding: 4, color: repeatMode !== 'off' ? accent : '#FFFFFF99' }]}>
-                {repeatMode === 'one' ? '↻1' : '↻'}
-              </Text>
+            <TouchableOpacity
+              activeOpacity={1}
+              onPressIn={() => pressSpringIn(nextScale)}
+              onPressOut={() => pressSpringOut(nextScale)}
+              onPress={() => { hapticTap('light'); onNext(); }}
+              hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
+              accessibilityLabel="Next"
+              style={styles.transportBtn}>
+              <Animated.View style={{ transform: [{ scale: nextScale }] }}>
+                <NextIcon size={32} color="#FFFFFF" />
+              </Animated.View>
             </TouchableOpacity>
           </View>
 
-          {/* Single Sleek Expandable Tools Trigger (Default Minimal View) */}
-          <View style={styles.toolsAnchor}>
+          {/* Native iOS Volume Slider (MPVolumeView, Strict LTR) */}
+          {IDVolumeSliderView ? (
+            <View style={[styles.volumeRow, { direction: 'ltr' }]}>
+              <VolumeLowSvgIcon size={15} color="rgba(255,255,255,0.68)" />
+              <IDVolumeSliderView style={styles.volumeSlider} tintColor="#FFFFFF" />
+              <VolumeHighSvgIcon size={16} color="rgba(255,255,255,0.68)" />
+            </View>
+          ) : null}
+
+          {/* Exact Apple Music 3-Icon Footer: Lyrics | AirPlay | Queue */}
+          <View style={[styles.footerBar, { direction: 'ltr' }]}>
             <TouchableOpacity
-              onPress={() => toggleToolsBar()}
-              activeOpacity={0.8}
-              accessibilityLabel={isRTL ? 'الأدوات' : 'Player Tools'}
-              hitSlop={{ top: 10, bottom: 10, left: 16, right: 16 }}
-              style={[
-                styles.toolsToggleBtn,
-                showToolsBar && { backgroundColor: accent + '38', borderColor: accent },
-              ]}>
-              <Text style={{ color: showToolsBar ? '#FFFFFF' : 'rgba(255,255,255,0.85)', fontSize: 18, fontWeight: '700', letterSpacing: 1 }}>
-                {showToolsBar ? '✕' : '⋯'}
-              </Text>
+              activeOpacity={0.75}
+              onPress={() => {
+                hapticTap('selection');
+                setPanel((p) => (p === 'lyrics' ? 'art' : 'lyrics'));
+              }}
+              accessibilityLabel={isRTL ? 'الكلمات' : 'Lyrics'}
+              style={[styles.footerIconBtn, panel === 'lyrics' && styles.footerIconActive]}>
+              <LyricsBubbleSvgIcon size={21} color={panel === 'lyrics' ? '#FFFFFF' : 'rgba(255,255,255,0.68)'} active={panel === 'lyrics'} />
+            </TouchableOpacity>
+
+            <View style={styles.footerIconBtn}>
+              {IDRoutePickerView ? (
+                <IDRoutePickerView style={{ width: 24, height: 24 }} tintColor="rgba(255,255,255,0.78)" activeTintColor={accent} />
+              ) : null}
+            </View>
+
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => {
+                hapticTap('selection');
+                setPanel((p) => (p === 'queue' ? 'art' : 'queue'));
+              }}
+              accessibilityLabel={isRTL ? 'قائمة الانتظار' : 'Queue'}
+              style={[styles.footerIconBtn, panel === 'queue' && styles.footerIconActive]}>
+              <QueueListSvgIcon size={21} color={panel === 'queue' ? '#FFFFFF' : 'rgba(255,255,255,0.68)'} />
             </TouchableOpacity>
           </View>
           </>
           )}
         </SafeAreaView>
 
-        {/* Compact Floating Glass Icon Pill Bar (Tap outside or toggle to collapse) */}
+        {/* Liquid Glass ⋯ Player Tools Bottom Sheet */}
         {showToolsBar && (
-          <View style={styles.toolsBackdrop} pointerEvents="box-none">
-            <TouchableOpacity
-              activeOpacity={1}
-              onPress={() => toggleToolsBar(false)}
-              style={StyleSheet.absoluteFillObject}
-            />
+          <View style={styles.sheetBackdrop} pointerEvents="box-none">
             <Animated.View
               style={[
-                styles.toolsFloatingPill,
+                StyleSheet.absoluteFillObject,
+                {
+                  backgroundColor: 'rgba(0,0,0,0.48)',
+                  opacity: toolsAnim,
+                },
+              ]}>
+              <TouchableOpacity
+                activeOpacity={1}
+                onPress={() => toggleToolsBar(false)}
+                style={StyleSheet.absoluteFillObject}
+              />
+            </Animated.View>
+            <Animated.View
+              {...toolsSheetPan.panHandlers}
+              style={[
+                styles.toolsSheet,
                 {
                   opacity: toolsAnim,
                   transform: [
-                    { translateY: toolsAnim.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) },
-                    { scale: toolsAnim.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) },
+                    {
+                      translateY: Animated.add(
+                        toolsAnim.interpolate({ inputRange: [0, 1], outputRange: [260, 0] }),
+                        toolsSheetDragY,
+                      ),
+                    },
                   ],
                 },
               ]}>
-              {IDBlurView ? (
-                <IDBlurView
-                  blurType="ultraThinMaterialDark"
-                  style={[StyleSheet.absoluteFillObject, { borderRadius: 28 }]}
-                />
-              ) : null}
-              <TouchableOpacity
-                onPress={() => { hapticTap('selection'); onToggleHaptics(); }}
-                onLongPress={() => { toggleToolsBar(false); hapticTap('medium'); setShowHapticPicker(true); }}
-                delayLongPress={260}
-                activeOpacity={0.78}
-                accessibilityLabel={isRTL ? 'الاهتزاز' : 'Beat / Haptics'}
-                style={[styles.toolPillIcon, hapticsEnabled && { backgroundColor: accent + '40', borderColor: accent }]}>
-                <HapticsWaveIcon
-                  size={20}
-                  color={hapticsEnabled ? accent : 'rgba(255,255,255,0.82)'}
-                  active={hapticsEnabled}
-                />
-              </TouchableOpacity>
+              <LiquidGlassLayer isDark={true} radius={28} variant="sheet" />
+              <View style={styles.sheetGrabber} />
 
-              <TouchableOpacity
-                onPress={() => { hapticTap('selection'); onSetSleep(sleepMinLeft > 0 ? 0 : 30); }}
-                activeOpacity={0.78}
-                accessibilityLabel={isRTL ? 'مؤقت النوم' : 'Sleep Timer'}
-                style={[styles.toolPillIcon, sleepMinLeft > 0 && { backgroundColor: accent + '40', borderColor: accent }]}>
-                <SleepMoonIcon
-                  size={19}
-                  color={sleepMinLeft > 0 ? accent : 'rgba(255,255,255,0.82)'}
-                  bgColor={sleepMinLeft > 0 ? '#1A1A22' : '#181820'}
-                />
-                {sleepMinLeft > 0 && (
-                  <View style={[styles.sleepBadge, { backgroundColor: accent }]}>
-                    <Text style={[styles.sleepBadgeTxt, { color: getContrastTextColor(accent) }]}>
-                      {isRTL ? `${sleepMinLeft}د` : `${sleepMinLeft}m`}
-                    </Text>
+              {/* 1. Beat Haptics */}
+              <View style={styles.sheetGroup}>
+                <View style={[styles.sheetRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                    <HapticsWaveIcon size={20} color={hapticsEnabled ? accent : 'rgba(255,255,255,0.84)'} active={hapticsEnabled} />
+                    <Text style={styles.sheetLabel}>{isRTL ? 'اهتزاز الإيقاع' : 'Beat Haptics'}</Text>
+                  </View>
+                  <Switch
+                    value={hapticsEnabled}
+                    trackColor={{ true: accent, false: 'rgba(255,255,255,0.22)' }}
+                    ios_backgroundColor="rgba(255,255,255,0.22)"
+                    onValueChange={() => {
+                      hapticTap('selection');
+                      onToggleHaptics();
+                    }}
+                  />
+                </View>
+                {hapticsEnabled && (
+                  <View style={[styles.sheetPillRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    {([
+                      { key: 'light' as const, ar: 'خفيف', en: 'Light', ms: 12 },
+                      { key: 'medium' as const, ar: 'متوسط', en: 'Medium', ms: 24 },
+                      { key: 'strong' as const, ar: 'قوي', en: 'Strong', ms: 42 },
+                    ]).map((opt) => {
+                      const active = hapticsIntensity === opt.key;
+                      return (
+                        <TouchableOpacity
+                          key={opt.key}
+                          activeOpacity={0.78}
+                          onPress={() => {
+                            Vibration.vibrate(opt.ms);
+                            onChangeHapticsIntensity?.(opt.key);
+                          }}
+                          style={[styles.sheetPill, active && { backgroundColor: accent, borderColor: accent }]}>
+                          <Text style={[styles.sheetPillTxt, active && { color: getContrastTextColor(accent), fontWeight: '700' }]}>
+                            {isRTL ? opt.ar : opt.en}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
                 )}
-              </TouchableOpacity>
+              </View>
 
-              {IDRoutePickerView ? (
-                <View style={styles.toolPillIcon}>
-                  <IDRoutePickerView style={{ width: 24, height: 24 }} tintColor="#FFFFFFDD" activeTintColor={accent} />
+              <View style={styles.sheetDivider} />
+
+              {/* 2. Sleep Timer */}
+              <View style={styles.sheetGroup}>
+                <View style={[styles.sheetRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                    <SleepMoonIcon size={19} color={sleepMinLeft > 0 ? accent : 'rgba(255,255,255,0.84)'} bgColor="#1C1C22" />
+                    <Text style={styles.sheetLabel}>{isRTL ? 'مؤقت النوم' : 'Sleep Timer'}</Text>
+                  </View>
+                  {sleepMinLeft > 0 ? (
+                    <Text style={{ color: accent, fontSize: 13, fontWeight: '600' }}>
+                      {isRTL ? `متبقي ${sleepMinLeft}د` : `${sleepMinLeft}m left`}
+                    </Text>
+                  ) : null}
                 </View>
+                <View style={[styles.sheetPillRow, { flexDirection: 'row', direction: 'ltr' }]}>
+                  {[0, 15, 30, 45, 60].map((m) => {
+                    const active = m === 0 ? sleepMinLeft === 0 : sleepMinLeft > 0 && Math.abs(sleepMinLeft - m) <= 1;
+                    return (
+                      <TouchableOpacity
+                        key={`slp-${m}`}
+                        activeOpacity={0.78}
+                        onPress={() => {
+                          hapticTap('selection');
+                          onSetSleep(m);
+                        }}
+                        style={[styles.sheetPill, active && { backgroundColor: accent, borderColor: accent }]}>
+                        <Text style={[styles.sheetPillTxt, active && { color: getContrastTextColor(accent), fontWeight: '700' }]}>
+                          {m === 0 ? (isRTL ? 'إيقاف' : 'Off') : `${m}m`}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={styles.sheetDivider} />
+
+              {/* 3. Playback Speed */}
+              <View style={styles.sheetGroup}>
+                <View style={[styles.sheetRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <Text style={styles.sheetLabel}>{isRTL ? 'سرعة التشغيل' : 'Playback Speed'}</Text>
+                  <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 13, fontWeight: '600' }}>{playbackSpeed}×</Text>
+                </View>
+                <View style={[styles.sheetPillRow, { flexDirection: 'row', direction: 'ltr' }]}>
+                  {[0.75, 1, 1.25, 1.5, 2].map((spd) => {
+                    const active = Math.abs(playbackSpeed - spd) < 0.01;
+                    return (
+                      <TouchableOpacity
+                        key={`spd-${spd}`}
+                        activeOpacity={0.78}
+                        onPress={() => {
+                          hapticTap('selection');
+                          onChangeSpeed(spd);
+                        }}
+                        style={[styles.sheetPill, active && { backgroundColor: accent, borderColor: accent }]}>
+                        <Text style={[styles.sheetPillTxt, active && { color: getContrastTextColor(accent), fontWeight: '700' }]}>
+                          {spd}×
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 4. Download Track (online only, not yet downloaded) */}
+              {!isDownloaded && (track.isDownloadable || track.downloadURL) ? (
+                <>
+                  <View style={styles.sheetDivider} />
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      toggleToolsBar(false);
+                      onDownload();
+                    }}
+                    style={[styles.sheetActionBtn, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <DownloadTrayIcon size={19} color="#FFFFFF" />
+                    <Text style={styles.sheetLabel}>{isRTL ? 'تنزيل الأغنية' : 'Download Track'}</Text>
+                  </TouchableOpacity>
+                </>
               ) : null}
 
-              <TouchableOpacity
-                onPress={cycleSpeed}
-                activeOpacity={0.78}
-                accessibilityLabel={isRTL ? 'سرعة التشغيل' : 'Playback Speed'}
-                style={[styles.toolPillIcon, Math.abs(playbackSpeed - 1) > 0.01 && { backgroundColor: accent + '40', borderColor: accent }]}>
-                <Text style={{ color: Math.abs(playbackSpeed - 1) > 0.01 ? accent : '#FFFFFFEE', fontSize: 12, fontWeight: '800' }}>
-                  {playbackSpeed}×
-                </Text>
-              </TouchableOpacity>
-
-              {isVideoTrack && NativeVideoCover?.presentFullScreenVideo ? (
-                <TouchableOpacity
-                  onPress={() => { toggleToolsBar(false); openVideoFullScreen(); }}
-                  activeOpacity={0.78}
-                  accessibilityLabel={isRTL ? 'عرض الفيديو' : 'Full-Screen Video'}
-                  style={styles.toolPillIcon}>
-                  <Text style={{ color: '#FFFFFFEE', fontSize: 15 }}>⛶</Text>
-                </TouchableOpacity>
+              {/* 5. Full-Screen Video (video tracks only) */}
+              {isVideoTrack && (onOpenVideo || NativeVideoCover?.presentFullScreenVideo) ? (
+                <>
+                  <View style={styles.sheetDivider} />
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      toggleToolsBar(false);
+                      openVideoFullScreen();
+                    }}
+                    style={[styles.sheetActionBtn, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <FullScreenSvgIcon size={19} color="#FFFFFF" />
+                    <Text style={styles.sheetLabel}>{isRTL ? 'عرض الفيديو بملء الشاشة' : 'Full-Screen Video'}</Text>
+                  </TouchableOpacity>
+                </>
               ) : null}
             </Animated.View>
-          </View>
-        )}
-
-        {/* Compact Frosted Haptic Intensity Picker Popover (Long-Press) */}
-        {showHapticPicker && (
-          <View style={styles.hapticOverlay}>
-            <TouchableOpacity
-              activeOpacity={1}
-              onPress={() => setShowHapticPicker(false)}
-              style={StyleSheet.absoluteFillObject}
-            />
-            <View style={[styles.hapticPopover, { borderColor: accent + '55' }]}>
-              <Text style={styles.hapticPopTitle}>
-                {isRTL ? 'شدة الاهتزاز' : 'Haptic Intensity'}
-              </Text>
-              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
-                {([
-                  { key: 'light' as const, labelAr: 'خفيف', labelEn: 'Light', ms: 12 },
-                  { key: 'medium' as const, labelAr: 'متوسط', labelEn: 'Medium', ms: 24 },
-                  { key: 'strong' as const, labelAr: 'قوي', labelEn: 'Strong', ms: 42 },
-                ]).map((item) => {
-                  const active = hapticsIntensity === item.key;
-                  return (
-                    <TouchableOpacity
-                      key={item.key}
-                      activeOpacity={0.8}
-                      onPress={() => {
-                        Vibration.vibrate(item.ms);
-                        onChangeHapticsIntensity?.(item.key);
-                        setShowHapticPicker(false);
-                      }}
-                      style={[
-                        styles.hapticOpt,
-                        active && { backgroundColor: accent, borderColor: accent },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.hapticOptTxt,
-                          active && { color: getContrastTextColor(accent), fontWeight: '800' },
-                        ]}>
-                        {isRTL ? item.labelAr : item.labelEn}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-          </View>
-        )}
-
-        {/* Compact EQ & Bass Boost Popover (v3 IDAudioEngineModule) */}
-        {showEQ && (
-          <View style={styles.hapticOverlay}>
-            <TouchableOpacity
-              activeOpacity={1}
-              onPress={() => setShowEQ(false)}
-              style={StyleSheet.absoluteFillObject}
-            />
-            <View style={[styles.hapticPopover, { borderColor: accent + '55', maxWidth: 360 }]}>
-              <Text style={styles.hapticPopTitle}>
-                {isRTL ? 'معادل الصوت وزيادة البيس (EQ)' : 'Equalizer & Bass Boost'}
-              </Text>
-              <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 6 }}>
-                {([
-                  { key: 'flat' as const, labelAr: 'طبيعي', labelEn: 'Flat' },
-                  { key: 'bass' as const, labelAr: 'بيس', labelEn: 'Bass' },
-                  { key: 'vocal' as const, labelAr: 'صوت', labelEn: 'Vocal' },
-                  { key: 'treble' as const, labelAr: 'حاد', labelEn: 'Treble' },
-                  { key: 'night' as const, labelAr: 'ليلي', labelEn: 'Night' },
-                ]).map((p) => {
-                  const active = eqPreset === p.key;
-                  return (
-                    <TouchableOpacity
-                      key={p.key}
-                      activeOpacity={0.8}
-                      onPress={() => applyEQPreset(p.key)}
-                      style={[
-                        styles.hapticOpt,
-                        { minWidth: 58 },
-                        active && { backgroundColor: accent, borderColor: accent },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.hapticOptTxt,
-                          { fontSize: 12 },
-                          active && { color: getContrastTextColor(accent), fontWeight: '800' },
-                        ]}>
-                        {isRTL ? p.labelAr : p.labelEn}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-              <Text style={[styles.hapticPopTitle, { fontSize: 12.5, opacity: 0.8 }]}>
-                {isRTL ? `تعزيز البيس: +${bassBoostDb} dB` : `Bass Boost: +${bassBoostDb} dB`}
-              </Text>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {[0, 3, 6, 9, 12].map((db) => {
-                  const active = bassBoostDb === db;
-                  return (
-                    <TouchableOpacity
-                      key={db}
-                      activeOpacity={0.8}
-                      onPress={() => applyBassBoost(db)}
-                      style={[
-                        styles.hapticOpt,
-                        { paddingVertical: 8 },
-                        active && { backgroundColor: accent, borderColor: accent },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.hapticOptTxt,
-                          { fontSize: 12 },
-                          active && { color: getContrastTextColor(accent), fontWeight: '800' },
-                        ]}>
-                        +{db}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
           </View>
         )}
 
@@ -2136,31 +2239,51 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#0A0A0E' },
   safe: { flex: 1, paddingHorizontal: 22, paddingBottom: 14 },
   scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(6,6,12,0.58)' },
-  topBar: { alignItems: 'center', justifyContent: 'space-between', paddingTop: 6, paddingBottom: 8, gap: 8 },
-  closeBtn: {
+  grabberZone: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 8,
+    paddingBottom: 10,
+  },
+  grabberPill: {
     width: 38,
-    height: 38,
-    borderRadius: 19,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.34)',
+  },
+  frostedCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.14)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.24)',
-    borderTopColor: 'rgba(255,255,255,0.44)',
+    borderColor: 'rgba(255,255,255,0.22)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  closeTxt: { color: '#FFF', fontSize: 22, fontWeight: '700', marginTop: -6 },
-  switcher: { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.10)', borderRadius: 20, padding: 3, gap: 2 },
-  switchPill: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 16 },
-  switchActive: { backgroundColor: 'rgba(255,255,255,0.26)' },
-  switchTxt: { color: 'rgba(255,255,255,0.68)', fontSize: 12.5, fontWeight: '700' },
-  switchTxtActive: { color: '#FFFFFF' },
   artWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  artShadowBox: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 18 },
+    shadowRadius: 28,
+    elevation: 18,
+  },
   compactHead: { alignItems: 'center', gap: 12, paddingVertical: 8 },
-  compactTitle: { fontSize: 17, fontWeight: '800', color: '#FFF' },
-  compactSub: { fontSize: 12.5, color: '#CCCCDD', marginTop: 1 },
+  compactTitle: { fontSize: 16.5, fontWeight: '700', letterSpacing: -0.3, color: '#FFFFFF' },
+  compactSub: { fontSize: 14, fontWeight: '400', color: 'rgba(255,255,255,0.72)', marginTop: 1 },
   midPanel: { flex: 1, marginTop: 6, marginBottom: 6 },
   panelHeader: { alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
-  panelTitle: { fontSize: 17, fontWeight: '700', color: '#FFF' },
+  panelTitle: { fontSize: 18, fontWeight: '700', letterSpacing: -0.35, color: '#FFFFFF' },
+  queueModePill: {
+    width: 36,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   syncBadge: { color: 'rgba(255,255,255,0.78)', fontSize: 12.5, fontWeight: '700' },
   pillBtn: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
   pillTxt: { color: '#FFF', fontSize: 12, fontWeight: '600' },
@@ -2220,114 +2343,46 @@ const styles = StyleSheet.create({
   saveBtn: { paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
   saveTxt: { color: '#FFF', fontWeight: '700', fontSize: 15 },
   queueRow: { alignItems: 'center', gap: 12, paddingVertical: 7 },
-  titleRow: { alignItems: 'center', gap: 10, marginTop: 8 },
-  mainTitle: { fontSize: 22, fontWeight: '800', color: '#FFF' },
-  mainSub: { fontSize: 14, color: '#CCCCDD', marginTop: 2 },
-  circleBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', justifyContent: 'center' },
-  circleIcon: { fontSize: 19, color: '#FFF', fontWeight: '700' },
+  titleRow: { alignItems: 'center', gap: 12, marginTop: 12, marginBottom: 4 },
+  mainTitle: { fontSize: 21, fontWeight: '700', letterSpacing: -0.4, color: '#FFFFFF' },
+  mainSub: { fontSize: 17, fontWeight: '400', color: 'rgba(255,255,255,0.72)', marginTop: 2 },
   scrubWrap: { marginTop: 6 },
   barTouch: { paddingVertical: 10 },
   barTrack: { height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.22)', overflow: 'hidden' },
   barFill: { height: 5, borderRadius: 3 },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  timeTxt: { fontSize: 12, color: '#FFFFFFAA', fontVariant: ['tabular-nums'] },
-  debugPill: {
-    marginTop: 4,
-    textAlign: 'center',
-    fontSize: 10.5,
-    color: '#FFBF69',
-    backgroundColor: 'rgba(255,159,28,0.14)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    overflow: 'hidden',
+  timeTxt: { fontSize: 12, fontWeight: '500', color: 'rgba(255,255,255,0.68)', fontVariant: ['tabular-nums'] },
+  transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly', marginTop: 10, marginBottom: 14 },
+  transportBtn: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
+  transportPlayBtn: { width: 64, height: 64, alignItems: 'center', justifyContent: 'center' },
+  volumeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 4,
+    marginBottom: 12,
+    height: 28,
   },
-  transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginVertical: 10 },
-  sideIcon: { fontSize: 21, fontWeight: '700', padding: 8 },
-  stepTouch: { padding: 10, alignItems: 'center', justifyContent: 'center' },
-  stepIcon: { fontSize: 30, color: '#FFF', padding: 8 },
-  playBtn: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
-  playIcon: { fontSize: 30, color: '#FFF' },
-  utilRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginBottom: 10 },
-  tinyPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
-  tinyTxt: { color: '#FFF', fontSize: 11.5, fontWeight: '700' },
-  bottomBar: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 18, paddingTop: 4 },
-  iconCircleBtn: {
+  volumeSlider: {
+    flex: 1,
+    height: 28,
+  },
+  footerBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingTop: 2,
+    paddingBottom: 4,
+  },
+  footerIconBtn: {
     width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.11)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.20)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sleepBadge: {
-    position: 'absolute',
-    top: -5,
-    right: -8,
-    minWidth: 26,
-    height: 17,
-    borderRadius: 9,
-    paddingHorizontal: 5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sleepBadgeTxt: {
-    fontSize: 9.5,
-    fontWeight: '900',
-  },
-  modePill: {
-    flex: 1,
-    maxWidth: 180,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
+    height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.11)',
-    borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.22)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  modeTxt: { color: '#FFFFFFEE', fontSize: 13, fontWeight: '700' },
-  hapticOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.52)',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    paddingBottom: 96,
-    paddingHorizontal: 24,
-    zIndex: 40,
-  },
-  hapticPopover: {
-    width: '100%',
-    maxWidth: 340,
-    backgroundColor: 'rgba(24, 24, 30, 0.94)',
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 16,
-    gap: 12,
-  },
-  hapticPopTitle: {
-    color: '#FFFFFF',
-    fontSize: 14.5,
-    fontWeight: '800',
-    textAlign: 'center',
-  },
-  hapticOpt: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.10)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  hapticOptTxt: {
-    color: '#FFFFFF',
-    fontSize: 13.5,
-    fontWeight: '700',
+  footerIconActive: {
+    backgroundColor: 'rgba(255,255,255,0.22)',
   },
   lyricFadeTop: {
     position: 'absolute',
@@ -2343,69 +2398,76 @@ const styles = StyleSheet.create({
     right: 0,
     height: 54,
   },
-  volumeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 6,
-    marginBottom: 8,
-    height: 28,
-  },
-  volumeSlider: {
-    flex: 1,
-    height: 26,
-  },
-  volGlyph: {
-    fontSize: 12,
-    opacity: 0.72,
-  },
-  toolsAnchor: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingTop: 2,
-    paddingBottom: 4,
-  },
-  toolsToggleBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  toolsBackdrop: {
+  sheetBackdrop: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'flex-end',
-    alignItems: 'center',
-    paddingBottom: 92,
-    zIndex: 35,
+    zIndex: 45,
   },
-  toolsFloatingPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+  toolsSheet: {
+    marginHorizontal: 14,
+    marginBottom: 24,
     borderRadius: 28,
-    backgroundColor: 'rgba(20, 20, 28, 0.88)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.22)',
+    borderCurve: 'continuous',
     overflow: 'hidden',
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 18,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 14 },
+    shadowOpacity: 0.45,
+    shadowRadius: 26,
+    elevation: 24,
   },
-  toolPillIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: 'rgba(255,255,255,0.10)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
+  sheetGrabber: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4.5,
+    borderRadius: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.34)',
+    marginBottom: 14,
+  },
+  sheetGroup: {
+    gap: 10,
+    paddingVertical: 8,
+  },
+  sheetRow: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  sheetLabel: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '600',
+    letterSpacing: -0.25,
+  },
+  sheetPillRow: {
+    gap: 8,
+  },
+  sheetPill: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.18)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  sheetPillTxt: {
+    color: 'rgba(255,255,255,0.9)',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  sheetDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    marginVertical: 4,
+  },
+  sheetActionBtn: {
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 11,
   },
 });
