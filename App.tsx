@@ -62,17 +62,13 @@ import {
   fetchAudiusPlaylistTracks,
   fetchTrendingPlaylists,
   fetchTrendingTracks,
-  rankAndFilterSearchResults,
-  searchArchive,
   searchAudius,
-  searchFast,
 } from './src/services/api';
 import {
   loadJamendoClientId,
   loadYouTubeAPIKey,
   saveJamendoClientId,
   saveYouTubeAPIKey,
-  searchJamendoAPI,
   searchYouTubeAPI,
   searchYouTubeMusicAPI,
 } from './src/services/youtube';
@@ -623,7 +619,6 @@ function AppInner() {
   const [searchFilter, setSearchFilter] = useState<SearchFilter>('all');
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [searching, setSearching] = useState(false);
-  const [loadingArch, setLoadingArch] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const searchTokenRef = useRef(0);
   const searchDebounceRef = useRef<any>(null);
@@ -825,7 +820,6 @@ function AppInner() {
         setHasSearched(false);
         setSearchResults([]);
         setSearching(false);
-        setLoadingArch(false);
         setYtSearchErr(null);
         searchScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'settings') {
@@ -3309,9 +3303,8 @@ function AppInner() {
     return err;
   }, []);
 
-  const runSearch = useCallback(async (qOverride?: string, fOverride?: SearchFilter, saveHistory = true) => {
+  const runSearch = useCallback(async (qOverride?: string, _fOverride?: SearchFilter, saveHistory = true) => {
     const q = (qOverride ?? query).trim();
-    const f = fOverride ?? searchFilter;
     if (!q) return;
     if (searchAbortRef.current) {
       searchAbortRef.current.abort();
@@ -3321,69 +3314,18 @@ function AppInner() {
     const tok = ++searchTokenRef.current;
     setHasSearched(true);
     setSearching(true);
-    setLoadingArch(false);
     setYtSearchErr(null);
     setSearchResults([]);
     if (saveHistory) {
       recordSearchQuery(q);
     }
 
-    if (f === 'youtube') {
-      const res = await searchYouTubeMusicAPI(q, 18, { signal: ac.signal });
-      if (searchTokenRef.current !== tok) return;
-      if (res.error) setYtSearchErr(formatYtSearchError(res.error));
-      setSearchResults(res.tracks);
-      setSearching(false);
-      return;
-    }
-
-    if (f === 'jamendo') {
-      const res = await searchJamendoAPI(q, jamendoClientId, 18);
-      if (searchTokenRef.current !== tok) return;
-      if (res.error) setYtSearchErr(res.error);
-      setSearchResults(res.tracks);
-      setSearching(false);
-      return;
-    }
-
-    const ytPromise = f === 'all'
-      ? searchYouTubeMusicAPI(q, 10, { signal: ac.signal })
-      : Promise.resolve({ tracks: [] as Track[], error: undefined });
-    const jamPromise = f === 'all' && jamendoClientId ? searchJamendoAPI(q, jamendoClientId, 8) : Promise.resolve({ tracks: [] as Track[], error: undefined });
-
-    const [{ tracks: fast, expansionHints }, ytRes, jamRes] = await Promise.all([
-      searchFast(q, f),
-      ytPromise,
-      jamPromise,
-    ]);
+    const res = await searchYouTubeMusicAPI(q, 20, { signal: ac.signal });
     if (searchTokenRef.current !== tok) return;
-    if (ytRes.error && f === 'all' && ytRes.error !== 'youtube_proxy_not_configured') {
-      setYtSearchErr(formatYtSearchError(ytRes.error));
-    }
-
-    const combined = [...ytRes.tracks, ...jamRes.tracks, ...fast];
-    const ranked = ytRes.tracks.length > 0
-      ? [...ytRes.tracks.slice(0, 8), ...rankAndFilterSearchResults(fast.concat(jamRes.tracks), q, expansionHints), ...ytRes.tracks.slice(8)]
-      : rankAndFilterSearchResults(combined, q, expansionHints);
-    setSearchResults(ranked);
+    if (res.error) setYtSearchErr(formatYtSearchError(res.error));
+    setSearchResults(res.tracks);
     setSearching(false);
-
-    if (f === 'all') {
-      setLoadingArch(true);
-      const arch = await searchArchive(q, 10, expansionHints);
-      if (searchTokenRef.current !== tok) return;
-      if (arch.length > 0) {
-        setSearchResults((prev) => {
-          const ytTop = prev.filter((x) => x.source === 'youtube');
-          const nonYt = prev.filter((x) => x.source !== 'youtube');
-          const seen = new Set(nonYt.map((x) => x.id));
-          const mergedNonYt = rankAndFilterSearchResults([...nonYt, ...arch.filter((x) => !seen.has(x.id))], q, expansionHints);
-          return ytTop.length > 0 ? [...ytTop.slice(0, 8), ...mergedNonYt, ...ytTop.slice(8)] : mergedNonYt;
-        });
-      }
-      setLoadingArch(false);
-    }
-  }, [formatYtSearchError, jamendoClientId, persist, query, searchFilter, ytApiKey]);
+  }, [formatYtSearchError, persist, query]);
 
   const openPlaylist = useCallback(async (pl: Playlist) => {
     setActivePlaylist(pl);
@@ -6236,7 +6178,7 @@ function AppInner() {
                       if (trimmed.length >= 2) {
                         searchDebounceRef.current = setTimeout(() => {
                           runSearch(trimmed, searchFilter, false);
-                        }, 500);
+                        }, 250);
                       }
                     }}
                     onSubmitEditing={() => {
@@ -6366,7 +6308,7 @@ function AppInner() {
                 {searching && searchResults.length === 0 ? (
                   <ActivityIndicator color={theme.accent} style={{ marginVertical: 40 }} />
                 ) : hasSearched ? (
-                  searchResults.length === 0 && !loadingArch ? (
+                  searchResults.length === 0 ? (
                     <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
                       <Text style={{ color: colors.textSecondary, textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
                       <TouchableOpacity
@@ -6378,33 +6320,9 @@ function AppInner() {
                       </TouchableOpacity>
                     </View>
                   ) : (
-                    <>
-                      {loadingArch && (
-                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 }}>
-                          <ActivityIndicator size="small" color={theme.accent} />
-                          <Text style={{ color: colors.textSecondary, fontSize: 12 }}>{s.loadingArchive}</Text>
-                        </View>
-                      )}
-                      <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
-                        {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true)}
-                      </View>
-                      {searchFilter !== 'youtube' && (
-                        <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>
-                          <TouchableOpacity
-                            onPress={() => NativeStorage.openInAppBrowser(`https://music.youtube.com/search?q=${encodeURIComponent(query.trim())}`)}
-                            style={[styles.actionBtn, { backgroundColor: theme.card }]}>
-                            <Text style={{ color: '#FF453A', fontWeight: '700', fontSize: 14 }}>
-                              {isRTL ? '▶ فتح البحث في YouTube Music (داخل التطبيق)' : '▶ Open Search in YouTube Music (In-App)'}
-                            </Text>
-                          </TouchableOpacity>
-                          <Text style={{ color: colors.textMuted, fontSize: 11.5, textAlign: 'center', lineHeight: 16 }}>
-                            {isRTL
-                              ? 'ملاحظة: يفتح YouTube Music الآن داخل التطبيق مباشرة عبر متصفح مدمج آمن يدعم تسجيل الدخول بـ Google، بينما المقاطع القابلة للتنزيل والكلمات المتزامنة تعمل من Archive وAudius وملفاتك.'
-                              : 'YouTube Music now opens right inside the app via the built-in secure browser (supporting Google sign-in), while full downloads & synced lyrics work from Archive, Audius, and your Files.'}
-                          </Text>
-                        </View>
-                      )}
-                    </>
+                    <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
+                      {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true)}
+                    </View>
                   )
                 ) : (state.recentSearchTracks?.length || 0) > 0 || state.recentSearches.length > 0 ? (
                   <View style={{ paddingTop: 4 }}>

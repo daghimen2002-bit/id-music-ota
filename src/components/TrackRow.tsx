@@ -392,7 +392,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </Text>
         <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={12} />}
-          {!cardStyle && Boolean(badgeLabel) && (
+          {!cardStyle && !minimalMeta && Boolean(badgeLabel) && (
             <View
               style={[
                 styles.badge,
@@ -416,6 +416,16 @@ export const TrackRow: React.FC<Props> = React.memo(({
                 {badgeLabel}
               </Text>
             </View>
+          )}
+          {minimalMeta && Boolean(track.viewCountText) && (
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.artist,
+                { color: colors.textMuted, fontSize: 12, textAlign: isRTL ? 'right' : 'left' },
+              ]}>
+              {track.viewCountText}
+            </Text>
           )}
           {!minimalMeta && (
             <Text

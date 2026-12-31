@@ -97,6 +97,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [command, setCommand] = useState('');
   const [bgTint, setBgTint] = useState('#11131A');
   const [bottomTab, setBottomTab] = useState<'lyrics' | 'upnext'>('lyrics');
+  const [playerMode, setPlayerMode] = useState<'song' | 'video'>('song');
   const [showOffsetBar, setShowOffsetBar] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
   const controlsOpacity = useRef(new Animated.Value(0)).current;
@@ -310,6 +311,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     setLyricOffsetSec(0);
     setShowOffsetBar(false);
     setBottomTab('lyrics');
+    setPlayerMode('song');
     lineLayouts.current = {};
     lastScrolledIdx.current = -1;
 
@@ -457,6 +459,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const displayFrac = scrubFrac !== null ? scrubFrac : Math.max(0, Math.min(1, currentTime / totalDur));
   const videoW = Math.max(240, winW - 16);
   const videoH = Math.round((videoW * 9) / 16);
+  const songArtSize = Math.min(250, Math.max(196, Math.round(Math.min(winW * 0.62, winH * 0.30))));
 
   const isWideDock = isIPad || winW >= 768;
   const dockW = isWideDock ? Math.min(560, winW - 32) : winW - 32;
@@ -503,8 +506,31 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           <TouchableOpacity onPress={() => collapseYouTube()} style={styles.circleBtn} accessibilityLabel="Minimize player">
             <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -4 }}>⌄</Text>
           </TouchableOpacity>
-          <View style={styles.ytBadge}>
-            <Text style={styles.ytBadgeTxt}>▶ YouTube</Text>
+          <View style={[styles.modeSwitchPill, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => {
+                triggerTapHaptic();
+                setPlayerMode('song');
+                hideYTControls();
+              }}
+              style={[styles.modeSwitchBtn, playerMode === 'song' && styles.modeSwitchBtnActive]}>
+              <Text style={[styles.modeSwitchTxt, playerMode === 'song' && styles.modeSwitchTxtActive]}>
+                {isRTL ? 'أغنية' : 'Song'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => {
+                triggerTapHaptic();
+                setPlayerMode('video');
+                hideYTControls();
+              }}
+              style={[styles.modeSwitchBtn, playerMode === 'video' && styles.modeSwitchBtnActive]}>
+              <Text style={[styles.modeSwitchTxt, playerMode === 'video' && styles.modeSwitchTxtActive]}>
+                {isRTL ? 'فيديو' : 'Video'}
+              </Text>
+            </TouchableOpacity>
           </View>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TouchableOpacity onPress={onToggleFavorite} style={styles.circleBtn} accessibilityLabel="Favorite">
@@ -517,56 +543,70 @@ export const YouTubePlayerModal: React.FC<Props> = ({
         </View>
       ) : null}
 
-      {/* Slot 1: Persistent Official YouTube IFrame Player (Full-width 16:9 when expanded) */}
-      <View style={expanded ? styles.playerWrapFull : styles.playerWrapMini}>
+      {/* Slot 1: Persistent Official YouTube IFrame Player (Hidden behind clean artwork in Song mode, 16:9 in Video mode) */}
+      <View
+        style={
+          expanded
+            ? playerMode === 'song'
+              ? [styles.songStageFull, { height: songArtSize + 18 }]
+              : styles.playerWrapFull
+            : styles.playerWrapMini
+        }>
         {IDYouTubeNative ? (
-          <IDYouTubeNative
-            style={StyleSheet.absoluteFillObject}
-            videoId={track.youtubeVideoId}
-            command={command}
-            onYTEvent={(e) => {
-              const ev = e?.nativeEvent;
-              if (!ev) return;
-              if (ev.type === 'progress') {
-                if (typeof ev.currentTime === 'number') {
-                  const guard = seekGuardRef.current;
-                  if (Date.now() < guard.until) {
-                    if (Math.abs(ev.currentTime - guard.target) <= 2.5) {
-                      guard.until = 0;
+          <View
+            pointerEvents={expanded && playerMode === 'song' ? 'none' : 'auto'}
+            style={[
+              StyleSheet.absoluteFillObject,
+              expanded && playerMode === 'song' && { opacity: 0.01 },
+            ]}>
+            <IDYouTubeNative
+              style={StyleSheet.absoluteFillObject}
+              videoId={track.youtubeVideoId}
+              command={command}
+              onYTEvent={(e) => {
+                const ev = e?.nativeEvent;
+                if (!ev) return;
+                if (ev.type === 'progress') {
+                  if (typeof ev.currentTime === 'number') {
+                    const guard = seekGuardRef.current;
+                    if (Date.now() < guard.until) {
+                      if (Math.abs(ev.currentTime - guard.target) <= 2.5) {
+                        guard.until = 0;
+                        anchorRef.current = { base: ev.currentTime, at: Date.now() };
+                        setCurrentTime(ev.currentTime);
+                        setSmoothTime(ev.currentTime);
+                      }
+                    } else {
                       anchorRef.current = { base: ev.currentTime, at: Date.now() };
                       setCurrentTime(ev.currentTime);
                       setSmoothTime(ev.currentTime);
                     }
-                  } else {
-                    anchorRef.current = { base: ev.currentTime, at: Date.now() };
-                    setCurrentTime(ev.currentTime);
-                    setSmoothTime(ev.currentTime);
                   }
-                }
-                if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
-              } else if (ev.type === 'state') {
-                if (ev.state === 'playing') {
-                  setIsYTPlaying(true);
-                  setIsYTAdvancing(true);
+                  if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
+                } else if (ev.type === 'state') {
+                  if (ev.state === 'playing') {
+                    setIsYTPlaying(true);
+                    setIsYTAdvancing(true);
+                    fadeOutPoster();
+                  } else if (ev.state === 'buffering') {
+                    setIsYTPlaying(true);
+                    setIsYTAdvancing(false);
+                  } else if (ev.state === 'paused' || ev.state === 'ended') {
+                    setIsYTPlaying(false);
+                    setIsYTAdvancing(false);
+                    if (ev.state === 'ended' && nextTrack && onSelectUpNext && autoEndedVidRef.current !== (track.youtubeVideoId || '')) {
+                      autoEndedVidRef.current = track.youtubeVideoId || '';
+                      onSelectUpNext(nextTrack);
+                    }
+                  }
+                } else if (ev.type === 'error') {
+                  setIsYTAdvancing(false);
+                  setYtError(Number(ev.code || 0));
                   fadeOutPoster();
-                } else if (ev.state === 'buffering') {
-                  setIsYTPlaying(true);
-                  setIsYTAdvancing(false);
-                } else if (ev.state === 'paused' || ev.state === 'ended') {
-                  setIsYTPlaying(false);
-                  setIsYTAdvancing(false);
-                  if (ev.state === 'ended' && nextTrack && onSelectUpNext && autoEndedVidRef.current !== (track.youtubeVideoId || '')) {
-                    autoEndedVidRef.current = track.youtubeVideoId || '';
-                    onSelectUpNext(nextTrack);
-                  }
                 }
-              } else if (ev.type === 'error') {
-                setIsYTAdvancing(false);
-                setYtError(Number(ev.code || 0));
-                fadeOutPoster();
-              }
-            }}
-          />
+              }}
+            />
+          </View>
         ) : (
           <View style={styles.fallbackBox}>
             <Text numberOfLines={expanded ? 3 : 2} style={[styles.fallbackTxt, !expanded && { fontSize: 9.5 }]}>
@@ -587,7 +627,34 @@ export const YouTubePlayerModal: React.FC<Props> = ({
             )}
           </View>
         )}
-        {IDYouTubeNative && (
+        {expanded && playerMode === 'song' && (
+          <View
+            style={{
+              ...StyleSheet.absoluteFillObject,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <View
+              style={{
+                borderRadius: 16,
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 14 },
+                shadowOpacity: 0.48,
+                shadowRadius: 24,
+                elevation: 14,
+              }}>
+              <Artwork
+                uri={track.artworkURL}
+                width={songArtSize}
+                height={songArtSize}
+                radius={16}
+                accent={accent}
+                iconSize={52}
+              />
+            </View>
+          </View>
+        )}
+        {IDYouTubeNative && (!expanded || playerMode === 'video') && (
           <Animated.View
             pointerEvents="none"
             style={[StyleSheet.absoluteFillObject, { opacity: posterOpacity, backgroundColor: '#0A0A0E', alignItems: 'center', justifyContent: 'center' }]}>
@@ -595,13 +662,13 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               uri={track.artworkURL}
               width={expanded ? videoW : 104}
               height={expanded ? videoH : 58}
-              radius={expanded ? 12 : 12}
+              radius={12}
               accent={accent}
               iconSize={expanded ? 42 : 20}
             />
           </Animated.View>
         )}
-        {expanded && IDYouTubeNative && (
+        {expanded && playerMode === 'video' && IDYouTubeNative && (
           <>
             <TouchableOpacity
               activeOpacity={1}
@@ -1037,15 +1104,36 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  ytBadge: {
-    backgroundColor: 'rgba(255,0,51,0.16)',
-    paddingHorizontal: 13,
-    paddingVertical: 5,
-    borderRadius: 16,
-    borderWidth: 0.9,
-    borderColor: 'rgba(255,69,58,0.38)',
+  modeSwitchPill: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderRadius: 18,
+    padding: 3,
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.18)',
   },
-  ytBadgeTxt: { color: '#FF6B74', fontSize: 12, fontWeight: '800' },
+  modeSwitchBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: 15,
+  },
+  modeSwitchBtnActive: {
+    backgroundColor: 'rgba(255,255,255,0.22)',
+  },
+  modeSwitchTxt: {
+    color: 'rgba(255,255,255,0.68)',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  modeSwitchTxtActive: {
+    color: '#FFFFFF',
+  },
+  songStageFull: {
+    marginHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'visible',
+  },
   playerWrapFull: {
     marginHorizontal: 8,
     aspectRatio: 16 / 9,

@@ -29,6 +29,7 @@ export interface Track {
   folderId?: string;
   addedAt?: number;
   notes?: string;
+  viewCountText?: string;
 }
 
 export interface FileFolder {
