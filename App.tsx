@@ -34,7 +34,7 @@ import { LiquidGlassLayer, SpringPressable } from './src/components/LiquidGlass'
 import { MarqueeText } from './src/components/MarqueeText';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
-import { getCachedDominantColors } from './src/utils/dominantColorCache';
+import { getCachedDominantColors, peekCachedDominantColors } from './src/utils/dominantColorCache';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
 import { VirtualizedTrackList } from './src/components/VirtualizedTrackList';
 import { DraggableLibraryPillBar } from './src/components/DraggableLibraryPillBar';
@@ -123,6 +123,7 @@ import { upgradeArtworkUrl } from './src/utils/artworkUrl';
 import {
   clearTrackNotFound,
   exportLyricsCloudSnapshot,
+  findCachedLyricsForTrack,
   findFuzzyLyricsInRecord,
   getCanonicalLyricsKeys,
   mergeLyricsCloudSnapshot,
@@ -1615,28 +1616,31 @@ function AppInner() {
       return;
     }
     let active = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const handle = InteractionManager.runAfterInteractions(() => {
+    const cached = peekCachedDominantColors(art);
+    if (cached) {
+      const candidate = [cached?.primary, cached?.secondary].find(
+        (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
+      );
+      setOverrideAccent(candidate || null);
+      return;
+    }
+    const timer = setTimeout(() => {
       if (!active) return;
-      timer = setTimeout(() => {
-        if (!active) return;
-        getCachedDominantColors(art)
-          .then((res) => {
-            if (!active) return;
-            const candidate = [res?.primary, res?.secondary].find(
-              (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
-            );
-            setOverrideAccent(candidate || null);
-          })
-          .catch(() => {
-            if (active) setOverrideAccent(null);
-          });
-      }, 400);
-    });
+      getCachedDominantColors(art)
+        .then((res) => {
+          if (!active) return;
+          const candidate = [res?.primary, res?.secondary].find(
+            (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
+          );
+          setOverrideAccent(candidate || null);
+        })
+        .catch(() => {
+          if (active) setOverrideAccent(null);
+        });
+    }, 380);
     return () => {
       active = false;
-      try { handle?.cancel?.(); } catch {}
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
     };
   }, [dynamicAccent, currentTrack?.id, currentTrack?.artworkURL, setOverrideAccent]);
 
@@ -2071,23 +2075,26 @@ function AppInner() {
     const ar = stateRef.current.language === 'ar';
     let activeSes = ses;
     let pulledState: any = null;
+    let cloudPullErr: { error?: string; authExpired?: boolean } | null = null;
     if (ses.idToken) {
-      const pulled = await pullLibraryFromCloud(ses);
-      if (!pulled) return null;
-      if (pulled.error) {
-        return {
-          session: pulled.session || ses,
-          queuedCount: 0,
-          error: pulled.error,
-          authExpired: pulled.authExpired,
-        };
+      try {
+        const pulled = await pullLibraryFromCloud(ses);
+        if (!pulled) {
+          cloudPullErr = { error: 'Cloud pull failed' };
+        } else if (pulled.error) {
+          activeSes = pulled.session || ses;
+          cloudPullErr = { error: pulled.error, authExpired: pulled.authExpired };
+        } else {
+          activeSes = pulled.session || ses;
+          pulledState = pulled.state;
+          setCloudSession(activeSes);
+        }
+      } catch (e: any) {
+        cloudPullErr = { error: e?.message || 'Cloud pull failed' };
       }
-      activeSes = pulled.session || ses;
-      pulledState = pulled.state;
-      setCloudSession(activeSes);
     }
 
-    // Pull from Google Drive ID Music Cloud if Drive token is present
+    // Pull from Google Drive ID Music Cloud if Drive token is present (never blocked by cloudSync error)
     let driveSyncState: any = null;
     let driveLyricsDb: any = null;
     let driveOk = false;
@@ -2119,6 +2126,15 @@ function AppInner() {
       });
     }
 
+    if (cloudPullErr && !driveOk) {
+      return {
+        session: activeSes,
+        queuedCount: 0,
+        error: cloudPullErr.error,
+        authExpired: cloudPullErr.authExpired,
+      };
+    }
+
     let mergedSnapshot: PersistedState = stateRef.current;
     let finalPins = pinnedTracksRef.current || [];
 
@@ -2148,7 +2164,40 @@ function AppInner() {
           );
           if (byUrl) return byUrl;
         }
-        return catalogValues.find((ct) => tracksMatchByIdentity(ct, tr));
+        const exact = catalogValues.find((ct) => tracksMatchByIdentity(ct, tr));
+        if (exact) return exact;
+        const ltTitle = normMatchStr(cleanTrackTitle(tr.title || ''));
+        const ltArtist = normMatchStr(tr.artist || '').replace(/\s*\btopic\b$/i, '').trim();
+        const ltGeneric = isGenericArtistName(ltArtist);
+        const ltComb = normMatchStr(`${cleanTrackTitle(tr.title || '')} ${ltGeneric ? '' : ltArtist}`);
+        const ltToks = new Set(ltComb.split(' ').filter((w) => w.length >= 2));
+        return catalogValues.find((ct) => {
+          const ctTitle = normMatchStr(cleanTrackTitle(ct.title || ''));
+          const ctArtist = normMatchStr(ct.artist || '').replace(/\s*\btopic\b$/i, '').trim();
+          const ctGeneric = isGenericArtistName(ctArtist);
+          const bothDur = (tr.duration || 0) > 20 && (ct.duration || 0) > 20;
+          const durOk = !bothDur || Math.abs((tr.duration || 0) - (ct.duration || 0)) <= 15;
+          if (!durOk || !ltTitle || !ctTitle) return false;
+          const titleSub =
+            ltTitle === ctTitle ||
+            (ltTitle.length >= 5 && ctTitle.length >= 5 && (ltTitle.includes(ctTitle) || ctTitle.includes(ltTitle)));
+          const artistOk =
+            ltGeneric ||
+            ctGeneric ||
+            ltArtist === ctArtist ||
+            (ltArtist.length >= 3 && ctArtist.length >= 3 && (ltArtist.includes(ctArtist) || ctArtist.includes(ltArtist)));
+          if (titleSub && artistOk) return true;
+          const ctComb = normMatchStr(`${cleanTrackTitle(ct.title || '')} ${ctGeneric ? '' : ctArtist}`);
+          const ctToks = ctComb.split(' ').filter((w) => w.length >= 2);
+          if (
+            ltToks.size >= 2 &&
+            ctToks.length >= 2 &&
+            (ctToks.every((w) => ltToks.has(w)) || Array.from(ltToks).every((w) => ctComb.includes(w)))
+          ) {
+            return true;
+          }
+          return false;
+        });
       };
       const matchedLocalCatalogPairs: Array<{ lt: Track; catMatch: Track }> = [];
       const localTracks = (prev.offlineTracks || []).map((lt) => {
@@ -2312,6 +2361,39 @@ function AppInner() {
         }
       }
 
+      // Cross-enrich mergedMeta & driveLrcMap from trackCatalog so pre-215 entries lacking title/artist still fuzzy-match
+      const catalogMap = (driveSyncState?.trackCatalog || {}) as Record<string, Track>;
+      for (const [k, m] of Object.entries(mergedMeta)) {
+        if (!m || m.deleted) continue;
+        const ct = catalogMap[k];
+        if (ct && (!m.title || !m.artist || !m.youtubeVideoId || !m.titleNorm)) {
+          const yt = m.youtubeVideoId || ct.youtubeVideoId || extractYTIdFromTrack(ct) || undefined;
+          const tVal = m.title || ct.title;
+          const aVal = m.artist || ct.artist;
+          mergedMeta[k] = {
+            ...m,
+            ...(tVal ? { title: tVal, titleNorm: m.titleNorm || normalizeTrackKey(tVal) } : {}),
+            ...(aVal ? { artist: aVal, artistNorm: m.artistNorm || normalizeTrackKey(aVal) } : {}),
+            ...(yt ? { youtubeVideoId: yt } : {}),
+          };
+        }
+      }
+      for (const [k, e] of Object.entries(driveLrcMap)) {
+        if (!e) continue;
+        const ct = catalogMap[k];
+        if (ct && (!e.title || !e.artist || !e.youtubeVideoId || !e.titleNorm)) {
+          const yt = e.youtubeVideoId || ct.youtubeVideoId || extractYTIdFromTrack(ct) || undefined;
+          const tVal = e.title || ct.title;
+          const aVal = e.artist || ct.artist;
+          driveLrcMap[k] = {
+            ...e,
+            ...(tVal ? { title: tVal, titleNorm: e.titleNorm || normalizeTrackKey(tVal) } : {}),
+            ...(aVal ? { artist: aVal, artistNorm: e.artistNorm || normalizeTrackKey(aVal) } : {}),
+            ...(yt ? { youtubeVideoId: yt } : {}),
+          };
+        }
+      }
+
       const mergedCustomLyrics: Record<string, string> = {};
       for (const [k, entry] of Object.entries(mergedMeta)) {
         if (!entry.deleted && entry.text) {
@@ -2319,29 +2401,34 @@ function AppInner() {
         }
       }
 
-      // Alias synced lyrics from trackCatalog match (catMatch) onto every matched localTrack (lt)
-      if (matchedLocalCatalogPairs.length > 0) {
+      // Alias synced lyrics from trackCatalog, lyrics-db.json & LRC cache onto EVERY localTrack (even without exact ID match)
+      if (localTracks.length > 0) {
         const lrcCloudPool: Record<string, any> = {
           ...(remote.lrcCacheEntries || {}),
           ...driveLrcMap,
         };
+        const catByLocalId = new Map<string, Track>();
+        for (const pair of matchedLocalCatalogPairs) {
+          catByLocalId.set(pair.lt.id, pair.catMatch);
+        }
         const lrcCachePromises: Array<Promise<any>> = [];
 
-        for (const { lt, catMatch } of matchedLocalCatalogPairs) {
-          clearTrackNotFound(lt.id);
-          if (catMatch.id && catMatch.id !== lt.id) clearTrackNotFound(catMatch.id);
-
-          const catKeys = Array.from(
-            new Set([catMatch.id, ...getCanonicalLyricsKeys(catMatch), ...getTrackCanonicalKeys(catMatch)]),
-          ).filter(Boolean);
-          const ltKeys = Array.from(
-            new Set([lt.id, ...getCanonicalLyricsKeys(lt), ...getTrackCanonicalKeys(lt)]),
-          ).filter(Boolean);
+        for (const lt of localTracks) {
+          const catMatch = catByLocalId.get(lt.id);
+          if (catMatch) {
+            clearTrackNotFound(lt.id);
+            if (catMatch.id && catMatch.id !== lt.id) clearTrackNotFound(catMatch.id);
+          }
 
           if (mergedMeta[lt.id]?.deleted) continue;
 
+          const catKeys = catMatch
+            ? Array.from(new Set([catMatch.id, ...getCanonicalLyricsKeys(catMatch), ...getTrackCanonicalKeys(catMatch)])).filter(Boolean)
+            : [];
+          const ltKeys = Array.from(new Set([lt.id, ...getCanonicalLyricsKeys(lt), ...getTrackCanonicalKeys(lt)])).filter(Boolean);
+
           let foundText =
-            findCustomLyricsForTrack(catMatch, mergedCustomLyrics, mergedMeta) ||
+            (catMatch ? findCustomLyricsForTrack(catMatch, mergedCustomLyrics, mergedMeta) : '') ||
             findCustomLyricsForTrack(lt, mergedCustomLyrics, mergedMeta);
 
           let donorEntry: any = null;
@@ -2368,12 +2455,14 @@ function AppInner() {
 
           if (!foundText) {
             const fuzzyLrc =
-              findFuzzyLyricsInRecord(
-                catMatch,
-                lrcCloudPool,
-                (k) => lrcCloudPool[k],
-                (e: any) => Boolean(e && (e.rawSynced || e.plain || e.text)),
-              ) ||
+              (catMatch
+                ? findFuzzyLyricsInRecord(
+                    catMatch,
+                    lrcCloudPool,
+                    (k) => lrcCloudPool[k],
+                    (e: any) => Boolean(e && (e.rawSynced || e.plain || e.text)),
+                  )
+                : null) ||
               findFuzzyLyricsInRecord(
                 lt,
                 lrcCloudPool,
@@ -2386,11 +2475,34 @@ function AppInner() {
             }
           }
 
+          if (!foundText) {
+            const cachedRes = await findCachedLyricsForTrack(lt).catch(() => null);
+            if (cachedRes) {
+              if (cachedRes.synced && cachedRes.synced.length > 0) {
+                foundText = cachedRes.synced
+                  .map((l) => {
+                    const mm = String(Math.floor(l.timeSec / 60)).padStart(2, '0');
+                    const ss = (l.timeSec % 60).toFixed(2).padStart(5, '0');
+                    return `[${mm}:${ss}] ${l.text}`;
+                  })
+                  .join('\n');
+              } else if (cachedRes.plain && cachedRes.plain.trim().length > 15) {
+                foundText = cachedRes.plain;
+              }
+            }
+          }
+
           if (foundText && foundText.trim().length > 0) {
+            clearTrackNotFound(lt.id);
             const donorTs = Number(donorEntry?.updatedAt || donorEntry?.ts || now) || now;
-            const ytForEntry = lt.youtubeVideoId || catMatch.youtubeVideoId || extractYTIdFromTrack(lt) || extractYTIdFromTrack(catMatch) || undefined;
-            const titleVal = lt.title || catMatch.title;
-            const artistVal = lt.artist || catMatch.artist;
+            const ytForEntry =
+              lt.youtubeVideoId ||
+              catMatch?.youtubeVideoId ||
+              extractYTIdFromTrack(lt) ||
+              (catMatch ? extractYTIdFromTrack(catMatch) : null) ||
+              undefined;
+            const titleVal = lt.title || catMatch?.title;
+            const artistVal = lt.artist || catMatch?.artist;
             const titleNorm = titleVal ? normalizeTrackKey(titleVal) : undefined;
             const artistNorm = artistVal ? normalizeTrackKey(artistVal) : undefined;
 
@@ -2621,6 +2733,27 @@ function AppInner() {
       try { FastKV.set(STORE_KEY, rawMerged); } catch {}
       NativeStorage.setItem(STORE_KEY, rawMerged);
       setLyricsIndexRev((n) => n + 1);
+      setCurrentTrack((cur) => {
+        if (!cur) return cur;
+        const nextCur =
+          localById.get(cur.id) ||
+          findMatchingOfflineTrack(cur, localTracks) ||
+          sanitizeSyncedTrack(cur);
+        if (!nextCur) return cur;
+        const changed =
+          nextCur.artworkURL !== cur.artworkURL ||
+          nextCur.remoteArtworkURL !== cur.remoteArtworkURL ||
+          nextCur.youtubeVideoId !== cur.youtubeVideoId ||
+          nextCur.externalURL !== cur.externalURL ||
+          nextCur.title !== cur.title ||
+          nextCur.artist !== cur.artist;
+        if (changed) {
+          currentTrackRef.current = nextCur;
+          return nextCur;
+        }
+        return cur;
+      });
+      setActiveYTTrack((cur) => (cur ? sanitizeSyncedTrack(cur) : cur));
       if (overrideSpeedDial && overrideSpeedDial.length > 0) {
         const nextSD = overrideSpeedDial;
         setSpeedDialTracks((prev) => (sameIdList(prev, nextSD) ? prev : nextSD));
@@ -2635,19 +2768,22 @@ function AppInner() {
         exportListeningStatsSnapshot().catch(() => undefined),
       ]);
       if (activeSes.idToken) {
-        const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), extras);
-        if (pushed) {
-          if (pushed.error) {
-            return {
-              session: pushed.session || activeSes,
-              queuedCount: 0,
-              error: pushed.error,
-              authExpired: pushed.authExpired,
-            };
+        try {
+          const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), extras);
+          if (pushed?.error) {
+            if (!(driveOk && (activeSes.driveAccessToken || activeSes.driveRefreshToken))) {
+              return {
+                session: pushed.session || activeSes,
+                queuedCount: 0,
+                error: pushed.error,
+                authExpired: pushed.authExpired,
+              };
+            }
+          } else if (pushed?.session) {
+            activeSes = pushed.session;
+            setCloudSession(activeSes);
           }
-          activeSes = pushed.session;
-          setCloudSession(activeSes);
-        }
+        } catch {}
       }
 
       if (driveOk && (activeSes.driveAccessToken || activeSes.driveRefreshToken)) {

@@ -57,7 +57,7 @@ import {
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
 import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
-import { autoFetchLyricsCascade, cleanLyricsText, findActiveLyricIndex, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { autoFetchLyricsCascade, cleanLyricsText, clearTrackNotFound, findActiveLyricIndex, findCachedLyricsForTrack, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getCachedDominantColors, peekCachedDominantColors } from '../utils/dominantColorCache';
 import { getContrastTextColor } from '../theme/ThemeContext';
@@ -785,43 +785,35 @@ const NowPlayingModalInner: React.FC<Props> = ({
 
   useEffect(() => {
     let active = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let handle: { cancel?: () => void } | null = null;
     const art = track?.artworkURL;
     if (!visible || !art || !isCleanArtworkURL(art) || !NativeAudioTools?.extractDominantColors) {
       setDomColors(null);
       return;
     }
     const cached = peekCachedDominantColors(art);
-    if (cached !== undefined) {
-      if (
-        cached &&
-        typeof cached.primary === 'string' &&
-        typeof cached.secondary === 'string' &&
-        typeof cached.background === 'string'
-      ) {
-        setDomColors({ primary: cached.primary, secondary: cached.secondary, background: cached.background });
-      }
+    if (
+      cached &&
+      typeof cached.primary === 'string' &&
+      typeof cached.secondary === 'string' &&
+      typeof cached.background === 'string'
+    ) {
+      setDomColors({ primary: cached.primary, secondary: cached.secondary, background: cached.background });
       return;
     }
-    handle = InteractionManager.runAfterInteractions(() => {
+    const timer = setTimeout(() => {
       if (!active) return;
-      timer = setTimeout(() => {
-        if (!active) return;
-        getCachedDominantColors(art)
-          .then((res) => {
-            if (!active || !res) return;
-            if (typeof res.primary === 'string' && typeof res.secondary === 'string' && typeof res.background === 'string') {
-              setDomColors({ primary: res.primary, secondary: res.secondary, background: res.background });
-            }
-          })
-          .catch(() => {});
-      }, 400);
-    });
+      getCachedDominantColors(art)
+        .then((res) => {
+          if (!active || !res) return;
+          if (typeof res.primary === 'string' && typeof res.secondary === 'string' && typeof res.background === 'string') {
+            setDomColors({ primary: res.primary, secondary: res.secondary, background: res.background });
+          }
+        })
+        .catch(() => {});
+    }, 380);
     return () => {
       active = false;
-      try { handle?.cancel?.(); } catch {}
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
     };
   }, [visible, track?.id, track?.artworkURL]);
 
@@ -1026,12 +1018,14 @@ const NowPlayingModalInner: React.FC<Props> = ({
           toValue: 1,
           duration: 6200,
           easing: Easing.inOut(Easing.sin),
+          isInteraction: false,
           useNativeDriver: true,
         }),
         Animated.timing(ambientDrift1, {
           toValue: 0,
           duration: 6200,
           easing: Easing.inOut(Easing.sin),
+          isInteraction: false,
           useNativeDriver: true,
         }),
       ]),
@@ -1042,12 +1036,14 @@ const NowPlayingModalInner: React.FC<Props> = ({
           toValue: 1,
           duration: 7800,
           easing: Easing.inOut(Easing.sin),
+          isInteraction: false,
           useNativeDriver: true,
         }),
         Animated.timing(ambientDrift2, {
           toValue: 0,
           duration: 7800,
           easing: Easing.inOut(Easing.sin),
+          isInteraction: false,
           useNativeDriver: true,
         }),
       ]),
@@ -1234,6 +1230,18 @@ const NowPlayingModalInner: React.FC<Props> = ({
     if (!lyrics && cascadeRetryNonce === 0 && isTrackMarkedNotFound(targetTrack)) {
       cascadeStartedKeyRef.current = cascadeKey;
       setLoadingLyrics(false);
+      findCachedLyricsForTrack(targetTrack)
+        .then((cached) => {
+          if (!alive || !cached) return;
+          clearTrackNotFound(targetTrack.id);
+          setSyncedLines(cached.synced);
+          setPlainLyrics(cached.plain);
+          setLyricsSource(cached.source);
+          if (typeof cached.offsetSec === 'number' && cached.offsetSec !== 0) {
+            setLyricOffsetSec(cached.offsetSec);
+          }
+        })
+        .catch(() => {});
       return () => {
         alive = false;
       };
@@ -1279,14 +1287,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
     };
 
     if (isLyricsPanel) {
-      handle = InteractionManager.runAfterInteractions(() => {
-        startCascade();
-      });
+      startCascade();
     } else {
-      handle = InteractionManager.runAfterInteractions(() => {
-        if (!alive) return;
-        timer = setTimeout(startCascade, 600);
-      });
+      timer = setTimeout(startCascade, 520);
     }
 
     return () => {

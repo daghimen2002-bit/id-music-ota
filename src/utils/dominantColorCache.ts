@@ -1,3 +1,4 @@
+import { resolveLocalSandboxUri } from '../services/artworkCache';
 import { NativeAudioTools } from '../services/nativeV3';
 
 export interface DominantColorResult {
@@ -7,39 +8,56 @@ export interface DominantColorResult {
   [key: string]: any;
 }
 
-const colorCache = new Map<string, DominantColorResult | null>();
+const colorCache = new Map<string, DominantColorResult>();
 const inflightRequests = new Map<string, Promise<DominantColorResult | null>>();
 
-export function peekCachedDominantColors(artworkUrl?: string | null): DominantColorResult | null | undefined {
-  if (!artworkUrl) return undefined;
-  return colorCache.get(artworkUrl);
+function normalizeColorSourceUri(artworkUrl?: string | null): string | null {
+  if (!artworkUrl || typeof artworkUrl !== 'string') return null;
+  const resolved = resolveLocalSandboxUri(artworkUrl) || artworkUrl;
+  return resolved.trim() || null;
+}
+
+export function peekCachedDominantColors(artworkUrl?: string | null): DominantColorResult | undefined {
+  const key = normalizeColorSourceUri(artworkUrl);
+  if (!key) return undefined;
+  return colorCache.get(key) || (artworkUrl ? colorCache.get(artworkUrl) : undefined);
 }
 
 export async function getCachedDominantColors(artworkUrl?: string | null): Promise<DominantColorResult | null> {
-  if (!artworkUrl || !NativeAudioTools?.extractDominantColors) {
+  const targetUri = normalizeColorSourceUri(artworkUrl);
+  if (!targetUri || !NativeAudioTools?.extractDominantColors) {
     return null;
   }
-  if (colorCache.has(artworkUrl)) {
-    return colorCache.get(artworkUrl) ?? null;
+  const existing = colorCache.get(targetUri);
+  if (existing) {
+    return existing;
   }
-  const existingPromise = inflightRequests.get(artworkUrl);
+  const existingPromise = inflightRequests.get(targetUri);
   if (existingPromise) {
     return existingPromise;
   }
-  const promise = Promise.resolve(NativeAudioTools.extractDominantColors(artworkUrl))
+  const promise = Promise.resolve(NativeAudioTools.extractDominantColors(targetUri))
     .then((res: any) => {
-      const normalized = res && typeof res === 'object' ? (res as DominantColorResult) : null;
+      const hasValid =
+        res &&
+        typeof res === 'object' &&
+        (typeof res.primary === 'string' || typeof res.secondary === 'string');
+      if (!hasValid) return null;
+      const normalized = res as DominantColorResult;
       if (colorCache.size > 250) {
         const firstKey = colorCache.keys().next().value;
         if (firstKey !== undefined) colorCache.delete(firstKey);
       }
-      colorCache.set(artworkUrl, normalized);
+      colorCache.set(targetUri, normalized);
+      if (artworkUrl && artworkUrl !== targetUri) {
+        colorCache.set(artworkUrl, normalized);
+      }
       return normalized;
     })
     .catch(() => null)
     .finally(() => {
-      inflightRequests.delete(artworkUrl);
+      inflightRequests.delete(targetUri);
     });
-  inflightRequests.set(artworkUrl, promise);
+  inflightRequests.set(targetUri, promise);
   return promise;
 }

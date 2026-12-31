@@ -1194,22 +1194,8 @@ export interface LyricsCascadeResult extends LyricsResult {
   status: 'cached' | 'synced' | 'plain' | 'no_match' | 'retryable_error';
 }
 
-export async function fetchSyncedLyrics(
-  track: Track,
-  customText?: string,
-  cascadeOpts?: {
-    isRTL?: boolean;
-    onProgress?: (statusText: string) => void;
-    isCancelled?: () => boolean;
-    onTransientError?: () => void;
-  },
-): Promise<LyricsResult> {
-  if (customText && !isJunkSavedLyrics(customText)) {
-    const cleanedCustom = cleanLyricsText(customText);
-    const parsed = parseLRC(cleanedCustom);
-    return { synced: parsed, plain: cleanedCustom, source: 'custom' };
-  }
-
+export async function findCachedLyricsForTrack(track: Track): Promise<LyricsResult | null> {
+  if (!track) return null;
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   const cache = await loadCache();
   const savedOffset = await getSavedLyricOffset(track);
@@ -1218,12 +1204,13 @@ export async function fetchSyncedLyrics(
     const hit = cache[ck];
     if (
       hit &&
-      (ck !== track.id || hit.sig === sig) &&
+      (ck !== track.id || !hit.sig || hit.sig === sig || hit.src === 'custom' || hit.src === 'ai-transcribed') &&
       ((hit.rawSynced && hit.rawSynced.trim().length > 20) ||
         ((hit.src === 'shazam-lrclib' ||
           hit.src === 'shazam-plain' ||
           hit.src === 'ai-transcribed' ||
-          hit.src === 'recognized-lrclib') &&
+          hit.src === 'recognized-lrclib' ||
+          hit.src === 'custom') &&
           hit.plain &&
           hit.plain.trim().length > 15))
     ) {
@@ -1244,6 +1231,7 @@ export async function fetchSyncedLyrics(
       title: v.title,
       artist: v.artist,
       youtubeVideoId: v.youtubeVideoId,
+      driveAudioFileId: v.driveAudioFileId,
       titleNorm: v.titleNorm,
       artistNorm: v.artistNorm,
       sig: v.sig,
@@ -1280,6 +1268,33 @@ export async function fetchSyncedLyrics(
       source: hit.src || 'lrclib',
     };
   }
+  return null;
+}
+
+export async function fetchSyncedLyrics(
+  track: Track,
+  customText?: string,
+  cascadeOpts?: {
+    isRTL?: boolean;
+    onProgress?: (statusText: string) => void;
+    isCancelled?: () => boolean;
+    onTransientError?: () => void;
+  },
+): Promise<LyricsResult> {
+  if (customText && !isJunkSavedLyrics(customText)) {
+    const cleanedCustom = cleanLyricsText(customText);
+    const parsed = parseLRC(cleanedCustom);
+    return { synced: parsed, plain: cleanedCustom, source: 'custom' };
+  }
+
+  const cached = await findCachedLyricsForTrack(track);
+  if (cached) {
+    return cached;
+  }
+
+  const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
+  const savedOffset = await getSavedLyricOffset(track);
+  const cacheKeys = getLyricsCacheKeys(track);
 
   if (cascadeOpts?.isCancelled?.()) return { synced: [], plain: '', source: 'none' };
   cascadeOpts?.onProgress?.(
@@ -1813,6 +1828,15 @@ export async function autoFetchLyricsCascade(
       plain: cleanedCustom,
       source: 'custom',
       status: 'cached',
+    };
+  }
+
+  const cachedHit = await findCachedLyricsForTrack(track);
+  if (cachedHit) {
+    clearTrackNotFound(track.id);
+    return {
+      ...cachedHit,
+      status: cachedHit.synced.length > 0 ? 'synced' : 'plain',
     };
   }
 

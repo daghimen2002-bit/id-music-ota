@@ -34,6 +34,7 @@ export const MiniShazamBars: React.FC<Props> = React.memo(({ active, color }) =>
           toValue: SHAZAM_REST[i],
           duration: 200,
           easing: Easing.out(Easing.quad),
+          isInteraction: false,
           useNativeDriver: true,
         }),
       );
@@ -51,6 +52,7 @@ export const MiniShazamBars: React.FC<Props> = React.memo(({ active, color }) =>
               toValue: target,
               duration: d + ((sIdx * 23 + i * 19) % 55),
               easing: Easing.inOut(Easing.sin),
+              isInteraction: false,
               useNativeDriver: true,
             }),
           ),

@@ -29,10 +29,10 @@ export const LiveEqOverlay: React.FC<LiveEqOverlayProps> = React.memo(
     useEffect(() => {
       if (!isPlaying) {
         Animated.parallel([
-          Animated.timing(b1, { toValue: 0.28, duration: 180, useNativeDriver: true }),
-          Animated.timing(b2, { toValue: 0.42, duration: 180, useNativeDriver: true }),
-          Animated.timing(b3, { toValue: 0.24, duration: 180, useNativeDriver: true }),
-          Animated.timing(b4, { toValue: 0.34, duration: 180, useNativeDriver: true }),
+          Animated.timing(b1, { toValue: 0.28, duration: 180, isInteraction: false, useNativeDriver: true }),
+          Animated.timing(b2, { toValue: 0.42, duration: 180, isInteraction: false, useNativeDriver: true }),
+          Animated.timing(b3, { toValue: 0.24, duration: 180, isInteraction: false, useNativeDriver: true }),
+          Animated.timing(b4, { toValue: 0.34, duration: 180, isInteraction: false, useNativeDriver: true }),
         ]).start();
         return;
       }
@@ -44,12 +44,14 @@ export const LiveEqOverlay: React.FC<LiveEqOverlayProps> = React.memo(
               toValue: hi,
               duration: d1,
               easing: Easing.inOut(Easing.sin),
+              isInteraction: false,
               useNativeDriver: true,
             }),
             Animated.timing(val, {
               toValue: lo,
               duration: d2,
               easing: Easing.inOut(Easing.sin),
+              isInteraction: false,
               useNativeDriver: true,
             }),
           ]),

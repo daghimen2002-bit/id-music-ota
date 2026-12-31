@@ -56,18 +56,32 @@ export const MarqueeText: React.FC<MarqueeTextProps> = React.memo(
 
       const loop = Animated.loop(
         Animated.sequence([
-          Animated.delay(pauseMs),
+          Animated.timing(translateX, {
+            toValue: 0,
+            duration: pauseMs,
+            easing: Easing.linear,
+            isInteraction: false,
+            useNativeDriver: true,
+          }),
           Animated.timing(translateX, {
             toValue: targetX,
             duration: travelMs,
             easing: Easing.linear,
+            isInteraction: false,
             useNativeDriver: true,
           }),
-          Animated.delay(1100),
+          Animated.timing(translateX, {
+            toValue: targetX,
+            duration: 1100,
+            easing: Easing.linear,
+            isInteraction: false,
+            useNativeDriver: true,
+          }),
           Animated.timing(translateX, {
             toValue: 0,
             duration: Math.min(900, Math.round(travelMs * 0.35)),
             easing: Easing.inOut(Easing.quad),
+            isInteraction: false,
             useNativeDriver: true,
           }),
         ]),
