@@ -10,6 +10,8 @@ import type { CloudLrcEntry, CloudOffsetEntry } from './lyrics';
 import { NativeBackgroundDownload, BgDownloadEvents, NativeFileSystem } from './nativeV3';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const GOOGLE_DRIVE_CLIENT_ID = '126148816930-0juniq9sv050hqa1bsf71hlcvamictpg.apps.googleusercontent.com';
+export const GOOGLE_DRIVE_REDIRECT_URI = 'https://daghimen2002-bit.github.io/id-music-updates/ota/v3/drive-callback.html';
 export const DRIVE_ROOT_FOLDER_NAME = 'ID Music Cloud';
 export const DRIVE_TRACKS_FOLDER_NAME = 'tracks';
 export const DRIVE_COVERS_FOLDER_NAME = 'covers';

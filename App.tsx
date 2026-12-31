@@ -143,10 +143,13 @@ import {
   type CustomLyricsMetaEntry,
 } from './src/services/cloudSync';
 import {
+  buildDriveOAuthUrl,
   buildLyricsDbV3,
   buildSyncStateV3,
   downloadDriveAudioWithProgress,
   downloadDriveCoverToLocal,
+  GOOGLE_DRIVE_CLIENT_ID,
+  GOOGLE_DRIVE_REDIRECT_URI,
   pullDriveSyncFiles,
   pushDriveSyncFiles,
   uploadTrackToDrive,
@@ -7798,9 +7801,12 @@ function AppInner() {
                             pressScale={0.95}
                             onPress={() => {
                               setCloudMsg(null);
-                              lastTriedCodeRef.current = '';
-                              setAwaitingGoogleAuth(true);
-                              const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic&scope=${encodeURIComponent('https://www.googleapis.com/auth/drive.file')}&drive=1`;
+                              const authUrl = buildDriveOAuthUrl({
+                                clientId: GOOGLE_DRIVE_CLIENT_ID,
+                                redirectUri: GOOGLE_DRIVE_REDIRECT_URI,
+                                loginHint: cloudSession.email,
+                                useTokenFlow: true,
+                              });
                               Linking.openURL(authUrl).catch(() => {
                                 NativeStorage.openExternalURL(authUrl);
                               });
@@ -7823,9 +7829,12 @@ function AppInner() {
                           onPress={() => {
                             if (!cloudSession.driveAccessToken && !cloudSession.driveRefreshToken) {
                               setCloudMsg(null);
-                              lastTriedCodeRef.current = '';
-                              setAwaitingGoogleAuth(true);
-                              const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic&scope=${encodeURIComponent('https://www.googleapis.com/auth/drive.file')}&drive=1`;
+                              const authUrl = buildDriveOAuthUrl({
+                                clientId: GOOGLE_DRIVE_CLIENT_ID,
+                                redirectUri: GOOGLE_DRIVE_REDIRECT_URI,
+                                loginHint: cloudSession.email,
+                                useTokenFlow: true,
+                              });
                               Linking.openURL(authUrl).catch(() => {
                                 NativeStorage.openExternalURL(authUrl);
                               });
