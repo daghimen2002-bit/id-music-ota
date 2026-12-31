@@ -1454,6 +1454,8 @@ function AppInner() {
   const [showStats, setShowStats] = useState(false);
   const [pinnedTracks, setPinnedTracks] = useState<Track[]>([]);
   const [hiddenHomeIds, setHiddenHomeIds] = useState<string[]>([]);
+  const hiddenHomeIdsRef = useRef<string[]>(hiddenHomeIds);
+  hiddenHomeIdsRef.current = hiddenHomeIds;
   const [contextMenuFromHome, setContextMenuFromHome] = useState(false);
   const [contextMenuFromRecent, setContextMenuFromRecent] = useState(false);
   const removedRecentlyPlayedRef = useRef<Record<string, number>>((() => {
@@ -1474,6 +1476,25 @@ function AppInner() {
       try { FastKV.set(`idmusic_removed_recent_v1_${uid}`, raw); } catch {}
     }
     NativeStorage.setItem('idmusic_removed_recent_v1', raw).catch(() => {});
+  }, []);
+  const deletedTracksRef = useRef<Record<string, number>>((() => {
+    try {
+      const raw = FastKV.getString('idmusic_deleted_tracks_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  })());
+  const saveDeletedTracks = useCallback((nextMap: Record<string, number>, uid?: string | null) => {
+    deletedTracksRef.current = nextMap;
+    const raw = JSON.stringify(nextMap);
+    try { FastKV.set('idmusic_deleted_tracks_v1', raw); } catch {}
+    if (uid) {
+      try { FastKV.set(`idmusic_deleted_tracks_v1_${uid}`, raw); } catch {}
+    }
+    NativeStorage.setItem('idmusic_deleted_tracks_v1', raw).catch(() => {});
   }, []);
   const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>(() => readInitialSpeedDialSync());
   const speedDialTracksRef = useRef<Track[]>(speedDialTracks);
@@ -1871,6 +1892,8 @@ function AppInner() {
         playlistsUpdatedAt: now,
       });
       syncState.removedRecentlyPlayed = removedRecentlyPlayedRef.current;
+      syncState.deletedTracks = deletedTracksRef.current;
+      syncState.hiddenHomeIds = hiddenHomeIdsRef.current;
       const lyricsDb = buildLyricsDbV3({
         customLyrics: st.customLyrics || {},
         customLyricsMeta: extras.customLyricsMeta || customLyricsMetaRef.current || {},
@@ -2168,13 +2191,43 @@ function AppInner() {
         }
       }
 
-      // 3. Merge playlists & favorites by id (preserving local file paths when downloaded on this device)
+      // 3. Merge deletedTracks & hiddenHomeIds tombstones first so permanently deleted tracks never reappear
+      const mergedDeletedTracks: Record<string, number> = { ...(deletedTracksRef.current || {}) };
+      for (const srcDel of [(remote as any).deletedTracks, driveSyncState?.deletedTracks]) {
+        if (srcDel && typeof srcDel === 'object') {
+          for (const [k, ts] of Object.entries(srcDel)) {
+            if (typeof ts === 'number' && ts > (mergedDeletedTracks[k] || 0)) {
+              mergedDeletedTracks[k] = ts;
+            }
+          }
+        }
+      }
+      saveDeletedTracks(mergedDeletedTracks, uid);
+
+      if (Array.isArray(driveSyncState?.hiddenHomeIds) && driveSyncState.hiddenHomeIds.length > 0) {
+        const mergedHidden = Array.from(new Set([...(hiddenHomeIdsRef.current || []), ...driveSyncState.hiddenHomeIds]));
+        if (mergedHidden.length !== (hiddenHomeIdsRef.current || []).length) {
+          hiddenHomeIdsRef.current = mergedHidden;
+          setHiddenHomeIds(mergedHidden);
+          saveHiddenHomeIds(mergedHidden, uid);
+        }
+      }
+
+      const isPermanentlyDeleted = (t: Track): boolean => {
+        for (const k of getTrackCanonicalKeys(t)) {
+          const delTs = mergedDeletedTracks[k] || 0;
+          if (delTs > 0) return true;
+        }
+        return false;
+      };
+
+      // Merge playlists & favorites by id (preserving local file paths when downloaded on this device)
       const pMap = new Map<string, Playlist>();
       for (const p of prev.playlists || []) {
         if (p?.id && !pMap.has(p.id)) {
           pMap.set(p.id, {
             ...p,
-            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack) : [],
+            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t)) : [],
           });
         }
       }
@@ -2182,7 +2235,7 @@ function AppInner() {
         if (p?.id && !pMap.has(p.id)) {
           pMap.set(p.id, {
             ...p,
-            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack) : [],
+            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t)) : [],
           });
         }
       }
@@ -2190,10 +2243,12 @@ function AppInner() {
 
       const favMap = new Map<string, Track>();
       for (const t of prev.favorites || []) {
+        if (isPermanentlyDeleted(t)) continue;
         const key = getTrackIdentityKey(t);
         if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
       }
       for (const t of [...(remote.favorites || []), ...(driveSyncState?.favorites?.tracks || [])]) {
+        if (isPermanentlyDeleted(t)) continue;
         const key = getTrackIdentityKey(t);
         if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
       }
@@ -2213,6 +2268,7 @@ function AppInner() {
       saveRemovedRecentlyPlayed(mergedTombstones, uid);
 
       const isTombstonedRecent = (t: Track): boolean => {
+        if (isPermanentlyDeleted(t)) return true;
         const playedTs = (t as any).playedAt || t.addedAt || 0;
         for (const k of getTrackCanonicalKeys(t)) {
           const delTs = mergedTombstones[k] || 0;
@@ -2243,13 +2299,13 @@ function AppInner() {
           (localPins.length === 0 && remotePinObj.tracks.length > 0) ||
           (remotePinTs > localPinTs && (remotePinObj.tracks.length > 0 || remotePinTs > 0));
         if (shouldTakeRemotePins) {
-          finalPins = remotePinObj.tracks.map(sanitizeSyncedTrack);
+          finalPins = remotePinObj.tracks.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t));
           pinnedTracksRef.current = finalPins;
           setPinnedTracks(finalPins);
           try { FastKV.set(PINNED_TS_KEY, String(remotePinTs || now)); } catch {}
           await savePinnedTracks(finalPins, uid);
         } else if (localPins.length > 0) {
-          finalPins = localPins.map(sanitizeSyncedTrack);
+          finalPins = localPins.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t));
         }
       }
 
@@ -2271,12 +2327,12 @@ function AppInner() {
 
       // 7. Merge syncedLibraryTracks (metadata of tracks downloaded on user's other devices, NOT locally on this device)
       const remoteSyncedLib = catalogValues
-        .filter((ct) => Boolean(ct?.syncedFromOtherDevice))
+        .filter((ct) => Boolean(ct?.syncedFromOtherDevice) && !isPermanentlyDeleted(ct))
         .map(sanitizeSyncedTrack)
-        .filter((ct) => !ct.localPath && !ct.localFileName);
+        .filter((ct) => !ct.localPath && !ct.localFileName && !isPermanentlyDeleted(ct));
       const localSyncedLib = (prev.syncedLibraryTracks || [])
         .map(sanitizeSyncedTrack)
-        .filter((ct) => !ct.localPath && !ct.localFileName);
+        .filter((ct) => !ct.localPath && !ct.localFileName && !isPermanentlyDeleted(ct));
       const mergedSyncedLibraryTracks = dedupeTracksByIdentity(
         [...localSyncedLib, ...remoteSyncedLib],
         true,
@@ -2298,10 +2354,10 @@ function AppInner() {
         }
       }
       const remoteSearchTracks: Track[] = Array.isArray(driveSyncState?.searchHistory?.tracks)
-        ? driveSyncState.searchHistory.tracks.map(sanitizeSyncedTrack)
+        ? driveSyncState.searchHistory.tracks.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t))
         : [];
       const mergedSearchTracks = dedupeTracksByIdentity(
-        [...(prev.recentSearchTracks || []).map(sanitizeSyncedTrack), ...remoteSearchTracks],
+        [...(prev.recentSearchTracks || []).map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t)), ...remoteSearchTracks],
         true,
       ).slice(0, 30);
 
@@ -2313,7 +2369,7 @@ function AppInner() {
       // 10. Merge Speed Dial order if remote has a newer arrangement
       let overrideSpeedDial: Track[] | undefined;
       if (Array.isArray(driveSyncState?.speedDialOrder?.tracks) && driveSyncState.speedDialOrder.tracks.length > 0) {
-        overrideSpeedDial = driveSyncState.speedDialOrder.tracks.map(sanitizeSyncedTrack);
+        overrideSpeedDial = driveSyncState.speedDialOrder.tracks.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t));
       }
 
       mergedSnapshot = {
@@ -4832,38 +4888,72 @@ function AppInner() {
     const ar = stateRef.current.language === 'ar';
     const title = cleanTrackTitle(tr.title);
     Alert.alert(
-      ar ? 'حذف الأغنية؟' : 'Delete Song?',
+      ar ? 'حذف الأغنية نهائياً؟' : 'Delete Song Permanently?',
       ar
-        ? `سيتم حذف «${title}» من التخزين المحلي على هذا الجهاز.`
-        : `"${title}" will be deleted from offline storage on this device.`,
+        ? `سيتم حذف «${title}» نهائياً من المكتبة والرئيسية والمفضلة وجميع الأجهزة.`
+        : `"${title}" will be permanently deleted from your library, Home, and all synced devices.`,
       [
         { text: ar ? 'إلغاء' : 'Cancel', style: 'cancel' },
         {
           text: ar ? 'حذف' : 'Delete',
           style: 'destructive',
           onPress: async () => {
-            if (tr.localFileName) await NativeStorage.deleteFile(tr.localFileName);
-            const cleanOrStrip = (list: Track[]) =>
-              list
-                .map((x) => {
-                  const match = x.id === tr.id || (tr.localFileName && x.localFileName === tr.localFileName);
-                  if (!match) return x;
-                  const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
-                  return hasOnline ? { ...x, localPath: undefined, localFileName: undefined, isOffline: false } : null;
-                })
-                .filter((x): x is Track => Boolean(x));
+            const uid = cloudSessionRef.current?.uid || null;
+            const now = Date.now();
+            const isMatch = (x: Track) =>
+              x.id === tr.id ||
+              (Boolean(tr.localFileName) && x.localFileName === tr.localFileName) ||
+              tracksMatchByIdentity(x, tr);
+
+            // Delete local file(s) if present
+            if (tr.localFileName) {
+              await NativeStorage.deleteFile(tr.localFileName).catch(() => {});
+            }
+            for (const off of stateRef.current.offlineTracks || []) {
+              if (off.localFileName && isMatch(off) && off.localFileName !== tr.localFileName) {
+                await NativeStorage.deleteFile(off.localFileName).catch(() => {});
+              }
+            }
+
+            // Record permanent deletion tombstones across deletedTracks, removedRecentlyPlayed, and hiddenHomeIds
+            const nextDeleted = { ...(deletedTracksRef.current || {}) };
+            const nextRemovedRecent = { ...(removedRecentlyPlayedRef.current || {}) };
+            for (const k of getTrackCanonicalKeys(tr)) {
+              nextDeleted[k] = now;
+              nextRemovedRecent[k] = now;
+            }
+            saveDeletedTracks(nextDeleted, uid);
+            saveRemovedRecentlyPlayed(nextRemovedRecent, uid);
+
+            const ytId = extractYTIdFromTrack(tr);
+            const keysToHide = [tr.id, ...(ytId ? [ytId] : [])].filter(Boolean);
+            setHiddenHomeIds((prev) => {
+              const nextHidden = Array.from(new Set([...prev, ...keysToHide]));
+              hiddenHomeIdsRef.current = nextHidden;
+              saveHiddenHomeIds(nextHidden, uid);
+              return nextHidden;
+            });
+
+            // Remove from Speed Dial & Pins
+            const nextPins = (pinnedTracksRef.current || []).filter((x) => !isMatch(x));
+            pinnedTracksRef.current = nextPins;
+            setPinnedTracks(nextPins);
+            try { FastKV.set(PINNED_TS_KEY, String(now)); } catch {}
+            savePinnedTracks(nextPins, uid).catch(() => {});
+            setSpeedDialTracks((prev) => prev.filter((x) => !isMatch(x)));
+
+            // Remove from all persisted lists
             persist((prev) => ({
               ...prev,
-              offlineTracks: prev.offlineTracks.filter(
-                (x) => x.id !== tr.id && (!tr.localFileName || x.localFileName !== tr.localFileName),
-              ),
-              recentlyPlayed: cleanOrStrip(prev.recentlyPlayed),
-              favorites: cleanOrStrip(prev.favorites),
-              recentSearchTracks: cleanOrStrip(prev.recentSearchTracks || []),
-              playlists: prev.playlists.map((pl) => ({ ...pl, tracks: cleanOrStrip(pl.tracks) })),
+              offlineTracks: prev.offlineTracks.filter((x) => !isMatch(x)),
+              syncedLibraryTracks: (prev.syncedLibraryTracks || []).filter((x) => !isMatch(x)),
+              recentlyPlayed: prev.recentlyPlayed.filter((x) => !isMatch(x)),
+              favorites: prev.favorites.filter((x) => !isMatch(x)),
+              recentSearchTracks: (prev.recentSearchTracks || []).filter((x) => !isMatch(x)),
+              playlists: prev.playlists.map((pl) => ({ ...pl, tracks: pl.tracks.filter((x) => !isMatch(x)) })),
             }));
-            setSpeedDialTracks((prev) => cleanOrStrip(prev));
-            if (currentTrackRef.current?.id === tr.id) {
+
+            if (currentTrackRef.current && isMatch(currentTrackRef.current)) {
               if (queueRef.current.length > 1) {
                 playNextRef.current?.();
               } else {
@@ -4875,12 +4965,12 @@ function AppInner() {
               }
             }
             setStorageBytes(await NativeStorage.getStorageUsage());
-            showToast(ar ? 'تم حذف الأغنية من الجهاز' : 'Deleted from device');
+            showToast(ar ? 'تم حذف الأغنية نهائياً' : 'Permanently deleted');
           },
         },
       ],
     );
-  }, [persist, showToast]);
+  }, [persist, saveDeletedTracks, saveRemovedRecentlyPlayed, showToast]);
   confirmDeleteRef.current = confirmDeleteOfflineTrack;
 
   const openTrackMenu = useCallback((tr: Track) => {
@@ -4960,9 +5050,11 @@ function AppInner() {
     setContextMenuTrack(null);
     setHiddenHomeIds((prev) => {
       const next = Array.from(new Set([...prev, ...keysToHide]));
+      hiddenHomeIdsRef.current = next;
       saveHiddenHomeIds(next, uid);
       return next;
     });
+    scheduleCloudPush();
     showToast(isRTL ? 'تمت الإزالة من الرئيسية' : 'Removed from Home', {
       label: isRTL ? 'تراجع' : 'Undo',
       onPress: () => {
@@ -4972,12 +5064,14 @@ function AppInner() {
         const removeSet = new Set(keysToHide);
         setHiddenHomeIds((prev) => {
           const restored = prev.filter((id) => !removeSet.has(id));
+          hiddenHomeIdsRef.current = restored;
           saveHiddenHomeIds(restored, uid);
           return restored;
         });
+        scheduleCloudPush();
       },
     });
-  }, [isRTL, showToast]);
+  }, [isRTL, scheduleCloudPush, showToast]);
 
   const openTrackEdit = useCallback((tr: Track) => {
     const resolved = resolveTrack(tr);
@@ -6357,48 +6451,46 @@ function AppInner() {
             ))}
           </View>
 
-          {/* Separate Destructive Delete Row (when downloaded) */}
-          {downloaded && (
-            <TouchableOpacity
-              activeOpacity={0.68}
-              onPress={() => {
-                try { NativeHaptics?.selection?.(); } catch {}
-                handleDeleteTilePress();
-              }}
+          {/* Separate Destructive Delete Row (Everywhere) */}
+          <TouchableOpacity
+            activeOpacity={0.68}
+            onPress={() => {
+              try { NativeHaptics?.selection?.(); } catch {}
+              handleDeleteTilePress();
+            }}
+            style={{
+              flexDirection: rowDir,
+              alignItems: 'center',
+              gap: 12,
+              paddingHorizontal: 14,
+              paddingVertical: 13.5,
+              borderRadius: 16,
+              borderCurve: 'continuous',
+              backgroundColor: groupBg,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: quickBorder,
+            }}>
+            <View
               style={{
-                flexDirection: rowDir,
+                width: 24,
                 alignItems: 'center',
-                gap: 12,
-                paddingHorizontal: 14,
-                paddingVertical: 13.5,
-                borderRadius: 16,
-                borderCurve: 'continuous',
-                backgroundColor: groupBg,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: quickBorder,
+                justifyContent: 'center',
+                flexShrink: 0,
               }}>
-              <View
-                style={{
-                  width: 24,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}>
-                <TrashSvgIcon size={20} color={delColor} />
-              </View>
-              <Text
-                style={{
-                  flex: 1,
-                  color: delColor,
-                  fontSize: 16,
-                  fontWeight: '400',
-                  letterSpacing: -0.3,
-                  textAlign: txtAlign,
-                }}>
-                {isRTL ? 'حذف من الجهاز' : 'Delete from Device'}
-              </Text>
-            </TouchableOpacity>
-          )}
+              <TrashSvgIcon size={20} color={delColor} />
+            </View>
+            <Text
+              style={{
+                flex: 1,
+                color: delColor,
+                fontSize: 16,
+                fontWeight: '400',
+                letterSpacing: -0.3,
+                textAlign: txtAlign,
+              }}>
+              {isRTL ? 'حذف' : 'Delete'}
+            </Text>
+          </TouchableOpacity>
 
           {/* Sleek Apple Music Bottom Cancel Pill */}
           <TouchableOpacity
@@ -8249,31 +8341,6 @@ function AppInner() {
                       </>
                     )}
                   </View>
-                  {hiddenHomeIds.length > 0 && (
-                    <>
-                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                      <TouchableOpacity
-                        activeOpacity={0.75}
-                        onPress={() => {
-                          const uid = cloudSessionRef.current?.uid || null;
-                          try { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); } catch {}
-                          setHiddenHomeIds([]);
-                          saveHiddenHomeIds([], uid);
-                          showToast(isRTL ? 'تمت استعادة العناصر المخفية ✓' : 'Hidden Home items restored ✓');
-                        }}
-                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 50, paddingVertical: 11 }}>
-                        <SettingsIconBadge size={24}>
-                          <SparklesSvgIcon size={19} color={theme.accent} />
-                        </SettingsIconBadge>
-                        <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                          {isRTL ? 'استعادة العناصر المخفية من الرئيسية' : 'Restore Hidden Home Items'}
-                        </Text>
-                        <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '600' }}>
-                          {hiddenHomeIds.length}
-                        </Text>
-                      </TouchableOpacity>
-                    </>
-                  )}
                 </View>
               </View>
             ) : null}

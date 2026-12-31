@@ -49,6 +49,8 @@ export interface SyncStateV3 {
   searchHistory?: { queries: string[]; tracks: Track[]; updatedAt: number };
   listeningStats?: { stats: ListeningStats; updatedAt: number };
   removedRecentlyPlayed?: Record<string, number>;
+  deletedTracks?: Record<string, number>;
+  hiddenHomeIds?: string[];
 }
 
 export interface LyricsDbEntry {
@@ -570,6 +572,15 @@ export async function pushDriveSyncFiles(
         };
       }
     }
+    const mergedDeleted: Record<string, number> = { ...(r.deletedTracks || {}) };
+    for (const [dk, dts] of Object.entries(syncState.deletedTracks || {})) {
+      if (typeof dts === 'number' && dts > (mergedDeleted[dk] || 0)) mergedDeleted[dk] = dts;
+    }
+    const mergedRemovedRecent: Record<string, number> = { ...(r.removedRecentlyPlayed || {}) };
+    for (const [rk, rts] of Object.entries(syncState.removedRecentlyPlayed || {})) {
+      if (typeof rts === 'number' && rts > (mergedRemovedRecent[rk] || 0)) mergedRemovedRecent[rk] = rts;
+    }
+    const mergedHiddenHome = Array.from(new Set([...(r.hiddenHomeIds || []), ...(syncState.hiddenHomeIds || [])]));
     finalSyncState = {
       ...syncState,
       pinnedSpeedDial:
@@ -579,6 +590,9 @@ export async function pushDriveSyncFiles(
             ? r.pinnedSpeedDial
             : syncState.pinnedSpeedDial,
       trackCatalog: mergedCatalog,
+      deletedTracks: mergedDeleted,
+      removedRecentlyPlayed: mergedRemovedRecent,
+      hiddenHomeIds: mergedHiddenHome,
     };
   }
 
