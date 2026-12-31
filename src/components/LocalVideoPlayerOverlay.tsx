@@ -34,7 +34,7 @@ interface Props {
   onClose: () => void;
 }
 
-export const LocalVideoPlayerOverlay: React.FC<Props> = ({
+export const LocalVideoPlayerOverlay: React.FC<Props> = React.memo(({
   video,
   expanded,
   accent,
@@ -675,7 +675,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       )}
     </Animated.View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   rootFull: {

@@ -835,9 +835,9 @@ function AppInner() {
   const homeScrollRef = useRef<ScrollView>(null);
   const browseScrollRef = useRef<ScrollView>(null);
   const libraryScrollRef = useRef<ScrollView>(null);
-  const libraryFlatListRef = useRef<FlatList<Track>>(null);
+  const libraryFlatListRef = useRef<any>(null);
   const searchScrollRef = useRef<ScrollView>(null);
-  const searchFlatListRef = useRef<FlatList<Track>>(null);
+  const searchFlatListRef = useRef<any>(null);
   const settingsScrollRef = useRef<ScrollView>(null);
   const [loadingHome, setLoadingHome] = useState(false);
 
@@ -979,16 +979,22 @@ function AppInner() {
     try { Keyboard.dismiss(); } catch {}
   }, []);
 
-  const [tabBarCollapsed, setTabBarCollapsed] = useState(false);
   const tabBarCollapsedRef = useRef(false);
   const collapseAnim = useRef(new Animated.Value(0)).current;
+  const miniPlayerWrapRef = useRef<any>(null);
+  const tabBarWrapRef = useRef<any>(null);
+  const collapsedDockWrapRef = useRef<any>(null);
   const lastScrollYRef = useRef(0);
 
   const setBottomBarCollapsed = useCallback(
     (next: boolean) => {
       if (tabBarCollapsedRef.current === next) return;
       tabBarCollapsedRef.current = next;
-      setTabBarCollapsed(next);
+      try {
+        miniPlayerWrapRef.current?.setNativeProps?.({ pointerEvents: next ? 'none' : 'auto' });
+        tabBarWrapRef.current?.setNativeProps?.({ pointerEvents: next ? 'none' : 'box-none' });
+        collapsedDockWrapRef.current?.setNativeProps?.({ pointerEvents: next ? 'box-none' : 'none' });
+      } catch {}
       Animated.spring(collapseAnim, {
         toValue: next ? 1 : 0,
         damping: 22,
@@ -1954,7 +1960,7 @@ function AppInner() {
           setDriveStatus({ state: 'ok', message: null });
         }
       }
-    }, 2500);
+    }, 8000);
   }, [buildCloudSyncPayload, buildCloudSyncV2Extras, buildDrivePayloadsForState]);
 
   useEffect(() => {
@@ -1969,10 +1975,12 @@ function AppInner() {
       stateRef.current = next;
       if (kvWriteTimerRef.current) clearTimeout(kvWriteTimerRef.current);
       kvWriteTimerRef.current = setTimeout(() => {
-        const raw = JSON.stringify(stateRef.current);
-        try { FastKV.set(STORE_KEY, raw); } catch {}
-        NativeStorage.setItem(STORE_KEY, raw);
-      }, 180);
+        InteractionManager.runAfterInteractions(() => {
+          const raw = JSON.stringify(stateRef.current);
+          try { FastKV.set(STORE_KEY, raw); } catch {}
+          NativeStorage.setItem(STORE_KEY, raw);
+        });
+      }, 600);
       if (cloudSessionRef.current) {
         scheduleCloudPush(next);
       }
@@ -4814,62 +4822,76 @@ function AppInner() {
     });
   }, [state.offlineTracks]);
 
+  const isTrackDownloadedCache = useMemo(
+    () => new Map<string, boolean>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [downloadedIdSet, offlineIndex, resumeTick],
+  );
+
   const isTrackDownloaded = useCallback(
     (t: Track | null | undefined): boolean => {
       if (!t) return false;
       if (t.localPath || t.localFileName) return true;
-      if (downloadedIdSet.has(t.id)) return true;
-      if (t.youtubeVideoId && (downloadedIdSet.has(t.youtubeVideoId) || downloadedIdSet.has(`yt-${t.youtubeVideoId}`))) {
-        return true;
+      if (t.id) {
+        const cached = isTrackDownloadedCache.get(t.id);
+        if (cached !== undefined) return cached;
       }
-      if (!offlineIndex.length) return false;
-      const tYt = extractYTIdFromTrack(t);
-      const tExt = (t.externalURL || t.downloadURL || '').trim();
-      if (
-        offlineIndex.some(
-          (entry) =>
-            entry.track.id === t.id ||
-            (tYt && entry.ytId && tYt === entry.ytId) ||
-            (tExt && entry.extUrl && tExt === entry.extUrl),
-        )
-      ) {
-        return true;
-      }
-      const tt = normMatchStr(cleanTrackTitle(t.title));
-      const ta = normMatchStr(t.artist).replace(/\s*\btopic\b$/i, '').trim();
-      const taGeneric = isGenericArtistName(ta);
-      const tCombined = normMatchStr(`${cleanTrackTitle(t.title)} ${taGeneric ? '' : ta}`);
-      const tAllTokens = new Set(tCombined.split(' ').filter((w) => w.length >= 2));
+      let result = false;
+      if (downloadedIdSet.has(t.id)) {
+        result = true;
+      } else if (t.youtubeVideoId && (downloadedIdSet.has(t.youtubeVideoId) || downloadedIdSet.has(`yt-${t.youtubeVideoId}`))) {
+        result = true;
+      } else if (offlineIndex.length > 0) {
+        const tYt = extractYTIdFromTrack(t);
+        const tExt = (t.externalURL || t.downloadURL || '').trim();
+        if (
+          offlineIndex.some(
+            (entry) =>
+              entry.track.id === t.id ||
+              (tYt && entry.ytId && tYt === entry.ytId) ||
+              (tExt && entry.extUrl && tExt === entry.extUrl),
+          )
+        ) {
+          result = true;
+        } else {
+          const tt = normMatchStr(cleanTrackTitle(t.title));
+          const ta = normMatchStr(t.artist).replace(/\s*\btopic\b$/i, '').trim();
+          const taGeneric = isGenericArtistName(ta);
+          const tCombined = normMatchStr(`${cleanTrackTitle(t.title)} ${taGeneric ? '' : ta}`);
+          const tAllTokens = new Set(tCombined.split(' ').filter((w) => w.length >= 2));
 
-      return offlineIndex.some((entry) => {
-        const bothDur = t.duration > 20 && entry.duration > 20;
-        const durWithin3s = !bothDur || Math.abs(t.duration - entry.duration) <= 3;
-        const durPlausible = !bothDur || Math.abs(t.duration - entry.duration) <= 15;
-        const artistMatch =
-          !taGeneric &&
-          !entry.isGenericArtist &&
-          (entry.normArtist === ta ||
-            (entry.normArtist.length >= 4 && ta.length >= 4 && (entry.normArtist.includes(ta) || ta.includes(entry.normArtist))));
-        const titleMatch =
-          Boolean(tt && entry.normTitle) &&
-          (tt === entry.normTitle ||
-            (tt.length >= 4 && entry.normTitle.length >= 4 && (entry.normTitle.includes(tt) || tt.includes(entry.normTitle))));
-        if (artistMatch && titleMatch && durPlausible) return true;
-        if (artistMatch && bothDur && Math.abs(t.duration - entry.duration) <= 3) return true;
-        if (tCombined.length >= 6 && entry.normCombined.length >= 6 && tCombined === entry.normCombined && durWithin3s) {
-          return true;
+          result = offlineIndex.some((entry) => {
+            const bothDur = t.duration > 20 && entry.duration > 20;
+            const durWithin3s = !bothDur || Math.abs(t.duration - entry.duration) <= 3;
+            const durPlausible = !bothDur || Math.abs(t.duration - entry.duration) <= 15;
+            const artistMatch =
+              !taGeneric &&
+              !entry.isGenericArtist &&
+              (entry.normArtist === ta ||
+                (entry.normArtist.length >= 4 && ta.length >= 4 && (entry.normArtist.includes(ta) || ta.includes(entry.normArtist))));
+            const titleMatch =
+              Boolean(tt && entry.normTitle) &&
+              (tt === entry.normTitle ||
+                (tt.length >= 4 && entry.normTitle.length >= 4 && (entry.normTitle.includes(tt) || tt.includes(entry.normTitle))));
+            if (artistMatch && titleMatch && durPlausible) return true;
+            if (artistMatch && bothDur && Math.abs(t.duration - entry.duration) <= 3) return true;
+            if (tCombined.length >= 6 && entry.normCombined.length >= 6 && tCombined === entry.normCombined && durWithin3s) {
+              return true;
+            }
+            if (!entry.isGenericArtist && entry.normTitle.length >= 3 && entry.normArtist.length >= 3 && durPlausible) {
+              if (entry.tokens.length >= 2 && entry.tokens.every((tok) => tAllTokens.has(tok))) return true;
+            }
+            if (tt.length >= 4 && entry.normTitle.length >= 4 && tt === entry.normTitle && (taGeneric || entry.isGenericArtist) && durWithin3s) {
+              return true;
+            }
+            return false;
+          });
         }
-        if (!entry.isGenericArtist && entry.normTitle.length >= 3 && entry.normArtist.length >= 3 && durPlausible) {
-          if (entry.tokens.length >= 2 && entry.tokens.every((tok) => tAllTokens.has(tok))) return true;
-        }
-        if (tt.length >= 4 && entry.normTitle.length >= 4 && tt === entry.normTitle && (taGeneric || entry.isGenericArtist) && durWithin3s) {
-          return true;
-        }
-        return false;
-      });
+      }
+      if (t.id) isTrackDownloadedCache.set(t.id, result);
+      return result;
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [downloadedIdSet, offlineIndex, resumeTick],
+    [downloadedIdSet, offlineIndex, isTrackDownloadedCache],
   );
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -8537,7 +8559,8 @@ function AppInner() {
         {/* Floating Liquid Glass Mini-Player Capsule (Exact Match to Tab Bar) */}
         {currentTrack && !activeYTTrack && !activeLocalVideo && (
           <Animated.View
-            pointerEvents={tabBarCollapsed ? 'none' : 'auto'}
+            ref={miniPlayerWrapRef}
+            pointerEvents="auto"
             style={[
               styles.miniOuter,
               {
@@ -8754,7 +8777,8 @@ function AppInner() {
 
         {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (Locked via static offset — never collapses on Modal dismiss) */}
         <Animated.View
-          pointerEvents={tabBarCollapsed ? 'none' : 'box-none'}
+          ref={tabBarWrapRef}
+          pointerEvents="box-none"
           style={{
             position: 'absolute',
             left: 0,
@@ -8811,7 +8835,8 @@ function AppInner() {
 
         {/* iOS 26 Scroll-to-Collapse Compact Single-Row Liquid Glass Dock */}
         <Animated.View
-          pointerEvents={tabBarCollapsed ? 'box-none' : 'none'}
+          ref={collapsedDockWrapRef}
+          pointerEvents="none"
           style={{
             position: 'absolute',
             left: 0,

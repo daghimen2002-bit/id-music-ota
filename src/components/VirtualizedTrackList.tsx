@@ -3,6 +3,11 @@ import { FlatList, type NativeScrollEvent, type NativeSyntheticEvent, type Style
 import { TrackRow } from './TrackRow';
 import type { Track } from '../types';
 
+let FlashList: any = null;
+try {
+  FlashList = require('@shopify/flash-list').FlashList;
+} catch {}
+
 interface MemoItemProps {
   track: Track;
   tracks: Track[];
@@ -131,7 +136,7 @@ export interface VirtualizedTrackListProps {
   ListEmptyComponent?: React.ReactElement | null;
   contentContainerStyle?: StyleProp<ViewStyle>;
   onScroll?: (e: NativeSyntheticEvent<NativeScrollEvent>) => void;
-  listRef?: React.RefObject<FlatList<Track>>;
+  listRef?: React.RefObject<any>;
   keyboardShouldPersistTaps?: 'always' | 'never' | 'handled';
   keyboardDismissMode?: 'none' | 'interactive' | 'on-drag';
 }
@@ -230,6 +235,26 @@ export const VirtualizedTrackList: React.FC<VirtualizedTrackListProps> = React.m
       onDelete,
     ],
   );
+
+  if (FlashList) {
+    return (
+      <FlashList
+        ref={listRef}
+        data={tracks}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        estimatedItemSize={76}
+        ListHeaderComponent={ListHeaderComponent}
+        ListFooterComponent={ListFooterComponent}
+        ListEmptyComponent={ListEmptyComponent}
+        contentContainerStyle={contentContainerStyle}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        keyboardShouldPersistTaps={keyboardShouldPersistTaps}
+        keyboardDismissMode={keyboardDismissMode}
+      />
+    );
+  }
 
   return (
     <FlatList

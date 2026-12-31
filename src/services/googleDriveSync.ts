@@ -496,6 +496,15 @@ async function writeDriveJsonFile(
   return { session: r.session, fileId: created.id };
 }
 
+let lastDrivePullCache: {
+  at: number;
+  uid?: string;
+  syncState: SyncStateV3 | null;
+  lyricsDb: LyricsDbV3 | null;
+  syncStateFileId?: string;
+  lyricsDbFileId?: string;
+} | null = null;
+
 export async function pullDriveSyncFiles(session: CloudSession): Promise<{
   session: CloudSession;
   syncState: SyncStateV3 | null;
@@ -521,6 +530,15 @@ export async function pullDriveSyncFiles(session: CloudSession): Promise<{
   if (ld.error) {
     return { session: cur, syncState: ss.data, lyricsDb: null, syncStateFileId: ss.fileId, error: ld.error };
   }
+
+  lastDrivePullCache = {
+    at: Date.now(),
+    uid: cur.uid,
+    syncState: ss.data,
+    lyricsDb: ld.data,
+    syncStateFileId: ss.fileId,
+    lyricsDbFileId: ld.fileId,
+  };
 
   return {
     session: cur,
@@ -549,7 +567,20 @@ export async function pushDriveSyncFiles(
   }
 
   // STRICT DATA SAFETY: Never overwrite non-empty remote lyrics-db.json or sync-state.json with empty local data
-  const remoteCheck = await pullDriveSyncFiles(cur);
+  const canReusePull =
+    lastDrivePullCache &&
+    lastDrivePullCache.uid === cur.uid &&
+    Date.now() - lastDrivePullCache.at < 60_000;
+  const remoteCheck = canReusePull
+    ? {
+        session: cur,
+        syncState: lastDrivePullCache!.syncState,
+        lyricsDb: lastDrivePullCache!.lyricsDb,
+        syncStateFileId: lastDrivePullCache!.syncStateFileId,
+        lyricsDbFileId: lastDrivePullCache!.lyricsDbFileId,
+        error: undefined,
+      }
+    : await pullDriveSyncFiles(cur);
   cur = remoteCheck.session;
   if (remoteCheck.error) {
     return { session: cur, error: remoteCheck.error };
@@ -631,6 +662,15 @@ export async function pushDriveSyncFiles(
   );
   cur = w2.session;
   if (w2.error) return { session: cur, syncStateFileId: w1.fileId, error: w2.error };
+
+  lastDrivePullCache = {
+    at: Date.now(),
+    uid: cur.uid,
+    syncState: finalSyncState,
+    lyricsDb: finalLyricsDb,
+    syncStateFileId: w1.fileId,
+    lyricsDbFileId: w2.fileId,
+  };
 
   return {
     session: cur,

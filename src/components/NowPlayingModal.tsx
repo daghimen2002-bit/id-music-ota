@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -123,7 +123,196 @@ interface Props {
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
 
-export const NowPlayingModal: React.FC<Props> = ({
+interface SyncedLyricsListProps {
+  syncedLines: LyricLine[];
+  trackId?: string;
+  currentTime: number;
+  total: number;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  playbackSpeed: number;
+  outputLatency: number;
+  lyricOffsetSec: number;
+  editingLyrics: boolean;
+  bgHex: string;
+  isRTL: boolean;
+  onSeek: (targetSec: number, fromUser?: boolean) => void;
+  onHapticTap: (kind?: 'light' | 'medium' | 'selection') => void;
+}
+
+const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
+  syncedLines,
+  trackId,
+  currentTime,
+  total,
+  isPlaying,
+  isBuffering,
+  playbackSpeed,
+  outputLatency,
+  lyricOffsetSec,
+  editingLyrics,
+  bgHex,
+  isRTL,
+  onSeek,
+  onHapticTap,
+}) => {
+  const [smoothTime, setSmoothTime] = useState(currentTime);
+  const anchorRef = useRef({ base: currentTime, at: Date.now() });
+  const scrollRef = useRef<ScrollView>(null);
+  const lineLayouts = useRef<Record<number, { y: number; h: number }>>({});
+  const scrollViewH = useRef<number>(360);
+  const lastScrolledIdx = useRef<number>(-1);
+  const userScrolling = useRef<boolean>(false);
+  const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeLyricScale = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    lineLayouts.current = {};
+    lastScrolledIdx.current = -1;
+  }, [trackId, syncedLines]);
+
+  useEffect(() => {
+    anchorRef.current = { base: currentTime, at: Date.now() };
+    setSmoothTime(currentTime);
+  }, [currentTime, trackId]);
+
+  useEffect(() => {
+    if (!isPlaying || isBuffering || syncedLines.length === 0) return;
+    const iv = setInterval(() => {
+      const dt = (Date.now() - anchorRef.current.at) / 1000;
+      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.45)) * playbackSpeed);
+    }, 50);
+    return () => clearInterval(iv);
+  }, [isPlaying, isBuffering, playbackSpeed, syncedLines.length]);
+
+  const effectiveLyricTime = Math.max(0, smoothTime - outputLatency + lyricOffsetSec);
+  const activeIdx = useMemo(
+    () => findActiveLyricIndex(syncedLines, effectiveLyricTime),
+    [syncedLines, effectiveLyricTime],
+  );
+
+  useEffect(() => {
+    if (editingLyrics) return;
+    if (activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
+    activeLyricScale.setValue(0.95);
+    Animated.spring(activeLyricScale, {
+      toValue: 1,
+      damping: 14,
+      stiffness: 280,
+      mass: 0.65,
+      useNativeDriver: true,
+    }).start();
+    if (userScrolling.current) return;
+    const layout = lineLayouts.current[activeIdx];
+    if (!layout || !scrollRef.current) return;
+    lastScrolledIdx.current = activeIdx;
+    const targetY = Math.max(0, layout.y - scrollViewH.current * 0.36 + layout.h * 0.5);
+    scrollRef.current.scrollTo({ y: targetY, animated: true });
+  }, [activeIdx, editingLyrics, activeLyricScale]);
+
+  useEffect(() => {
+    return () => {
+      if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+    };
+  }, []);
+
+  const handleUserScrollStart = useCallback(() => {
+    userScrolling.current = true;
+    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+  }, []);
+
+  const handleUserScrollEnd = useCallback(() => {
+    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+    resumeScrollTimer.current = setTimeout(() => {
+      userScrolling.current = false;
+    }, 3500);
+  }, []);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        ref={scrollRef}
+        keyboardShouldPersistTaps="handled"
+        onLayout={(e) => {
+          scrollViewH.current = e.nativeEvent.layout.height;
+        }}
+        onScrollBeginDrag={handleUserScrollStart}
+        onScrollEndDrag={handleUserScrollEnd}
+        onMomentumScrollEnd={handleUserScrollEnd}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
+        {syncedLines.map((line, i) => {
+          const isActive = i === activeIdx;
+          const isNear = activeIdx >= 0 && Math.abs(i - activeIdx) === 1;
+          const rtlLine = isArabicLine(line.text);
+          return (
+            <TouchableOpacity
+              key={`${i}-${line.timeSec}`}
+              activeOpacity={0.75}
+              hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+              onLayout={(e) => {
+                lineLayouts.current[i] = {
+                  y: e.nativeEvent.layout.y,
+                  h: e.nativeEvent.layout.height,
+                };
+              }}
+              onPress={() => {
+                onHapticTap('selection');
+                const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
+                userScrolling.current = false;
+                lastScrolledIdx.current = -1;
+                anchorRef.current = { base: targetSec, at: Date.now() };
+                setSmoothTime(targetSec);
+                onSeek(targetSec, true);
+              }}
+              style={styles.lyricRow}>
+              {isActive ? (
+                <Animated.View style={{ transform: [{ scale: activeLyricScale }] }}>
+                  <GlowingLyricLine
+                    text={line.text}
+                    startSec={line.timeSec}
+                    endSec={syncedLines[i + 1]?.timeSec ?? total}
+                    currentTime={effectiveLyricTime}
+                    isRTL={rtlLine}
+                    fontSize={26}
+                    lineHeight={39}
+                    words={line.words}
+                  />
+                </Animated.View>
+              ) : (
+                <Text
+                  style={[
+                    styles.syncedLine,
+                    {
+                      textAlign: rtlLine ? 'right' : 'left',
+                      fontSize: isNear ? 21 : 20,
+                      fontWeight: '800',
+                      color: isNear ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.36)',
+                    },
+                  ]}>
+                  {line.text}
+                </Text>
+              )}
+            </TouchableOpacity>
+          );
+        })}
+        <Text style={styles.lrcCredit}>LRCLIB / Kugou Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
+      </ScrollView>
+      <LinearGradient
+        colors={[bgHex + 'E6', 'transparent']}
+        style={styles.lyricFadeTop}
+        pointerEvents="none"
+      />
+      <LinearGradient
+        colors={['transparent', bgHex + 'E6']}
+        style={styles.lyricFadeBottom}
+        pointerEvents="none"
+      />
+    </View>
+  );
+});
+
+const NowPlayingModalInner: React.FC<Props> = ({
   visible,
   track,
   queue,
@@ -795,7 +984,6 @@ export const NowPlayingModal: React.FC<Props> = ({
   const playMorphAnim = useRef(new Animated.Value(isPlaying ? 1 : 0)).current;
   const scrubThickAnim = useRef(new Animated.Value(1)).current;
   const volIconScale = useRef(new Animated.Value(1)).current;
-  const activeLyricScale = useRef(new Animated.Value(1)).current;
   const onNextRef = useRef(onNext);
   const onPrevRef = useRef(onPrev);
   const handleDismissRef = useRef(() => {});
@@ -971,13 +1159,6 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [lyricsSource, setLyricsSource] = useState<LyricsResult['source']>('none');
   const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
 
-  const scrollRef = useRef<ScrollView>(null);
-  const lineLayouts = useRef<Record<number, { y: number; h: number }>>({});
-  const scrollViewH = useRef<number>(360);
-  const lastScrolledIdx = useRef<number>(-1);
-  const userScrolling = useRef<boolean>(false);
-  const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   // Default to Cover (artwork) whenever a new song starts or modal opens
   useEffect(() => {
     if (visible) {
@@ -995,8 +1176,6 @@ export const NowPlayingModal: React.FC<Props> = ({
     setLyricOffsetSec(0);
     setScrubPreview(null);
     scrubTargetRef.current = null;
-    lineLayouts.current = {};
-    lastScrolledIdx.current = -1;
   }, [track?.id]);
 
   // Auto-fetch time-synced LRC lyrics via multi-source background cascade (or use saved custom lyrics)
@@ -1008,8 +1187,6 @@ export const NowPlayingModal: React.FC<Props> = ({
     setSyncedLines([]);
     setPlainLyrics('');
     setLyricsSource('none');
-    lineLayouts.current = {};
-    lastScrolledIdx.current = -1;
 
     if (!lyrics && cascadeRetryNonce === 0 && isTrackMarkedNotFound(targetTrack)) {
       setLoadingLyrics(false);
@@ -1081,62 +1258,12 @@ export const NowPlayingModal: React.FC<Props> = ({
   }, [visible]);
   const currentTime = propCurrentTime !== undefined ? propCurrentTime : liveTime;
 
-  const [smoothTime, setSmoothTime] = useState(currentTime);
-  const anchorRef = useRef({ base: currentTime, at: Date.now() });
-
-  useEffect(() => {
-    anchorRef.current = { base: currentTime, at: Date.now() };
-    setSmoothTime(currentTime);
-  }, [currentTime, track?.id]);
-
-  useEffect(() => {
-    if (!visible || !isPlaying || isBuffering || panel !== 'lyrics' || syncedLines.length === 0) return;
-    const iv = setInterval(() => {
-      const dt = (Date.now() - anchorRef.current.at) / 1000;
-      // Never extrapolate more than 0.45s past the last real native playback tick!
-      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.45)) * playbackSpeed);
-    }, 50);
-    return () => clearInterval(iv);
-  }, [visible, isPlaying, isBuffering, panel, playbackSpeed, syncedLines.length]);
-
-  const effectiveLyricTime = Math.max(0, smoothTime - outputLatency + lyricOffsetSec);
-  const activeIdx = useMemo(
-    () => findActiveLyricIndex(syncedLines, effectiveLyricTime),
-    [syncedLines, effectiveLyricTime],
-  );
-
   useEffect(() => {
     setActiveLyricTimestamps(
       track?.id || null,
       syncedLines.length > 0 ? syncedLines.map((l) => l.timeSec) : [],
     );
   }, [track?.id, syncedLines]);
-
-  // Smoothly auto-scroll to keep the active line centered + #21 Elastic Lyric Focus pop!
-  useEffect(() => {
-    if (!visible || panel !== 'lyrics' || editingLyrics) return;
-    if (activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
-    activeLyricScale.setValue(0.95);
-    Animated.spring(activeLyricScale, {
-      toValue: 1,
-      damping: 14,
-      stiffness: 280,
-      mass: 0.65,
-      useNativeDriver: true,
-    }).start();
-    if (userScrolling.current) return;
-    const layout = lineLayouts.current[activeIdx];
-    if (!layout || !scrollRef.current) return;
-    lastScrolledIdx.current = activeIdx;
-    const targetY = Math.max(0, layout.y - scrollViewH.current * 0.36 + layout.h * 0.5);
-    scrollRef.current.scrollTo({ y: targetY, animated: true });
-  }, [activeIdx, visible, panel, editingLyrics, activeLyricScale]);
-
-  useEffect(() => {
-    return () => {
-      if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
-    };
-  }, []);
 
   handleDismissRef.current = handleDismissAnimated;
 
@@ -1192,23 +1319,7 @@ export const NowPlayingModal: React.FC<Props> = ({
     const targetSec = scrubTargetRef.current !== null ? scrubTargetRef.current : computeScrubSecFromX(fallbackX);
     scrubTargetRef.current = null;
     setScrubPreview(null);
-    userScrolling.current = false;
-    lastScrolledIdx.current = -1;
-    anchorRef.current = { base: targetSec, at: Date.now() };
-    setSmoothTime(targetSec);
     onSeek(targetSec, false);
-  };
-
-  const handleUserScrollStart = () => {
-    userScrolling.current = true;
-    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
-  };
-
-  const handleUserScrollEnd = () => {
-    if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
-    resumeScrollTimer.current = setTimeout(() => {
-      userScrolling.current = false;
-    }, 3500);
   };
 
   const seekBy = (deltaSeconds: number) => {
@@ -1216,10 +1327,6 @@ export const NowPlayingModal: React.FC<Props> = ({
     const maxDur = total > 0 ? total : duration || track.duration || 0;
     const rawTarget = Math.max(0, base + deltaSeconds);
     const targetSec = maxDur > 0 ? Math.min(maxDur, rawTarget) : rawTarget;
-    userScrolling.current = false;
-    lastScrolledIdx.current = -1;
-    anchorRef.current = { base: targetSec, at: Date.now() };
-    setSmoothTime(targetSec);
     onSeek(targetSec, false);
   };
 
@@ -1871,86 +1978,22 @@ export const NowPlayingModal: React.FC<Props> = ({
                   </Text>
                 </View>
               ) : syncedLines.length > 0 ? (
-                <View style={{ flex: 1 }}>
-                  <ScrollView
-                    ref={scrollRef}
-                    keyboardShouldPersistTaps="handled"
-                    onLayout={(e) => {
-                      scrollViewH.current = e.nativeEvent.layout.height;
-                    }}
-                    onScrollBeginDrag={handleUserScrollStart}
-                    onScrollEndDrag={handleUserScrollEnd}
-                    onMomentumScrollEnd={handleUserScrollEnd}
-                    showsVerticalScrollIndicator={false}
-                    contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
-                    {syncedLines.map((line, i) => {
-                      const isActive = i === activeIdx;
-                      const isNear = activeIdx >= 0 && Math.abs(i - activeIdx) === 1;
-                      const rtlLine = isArabicLine(line.text);
-                      return (
-                        <TouchableOpacity
-                          key={`${i}-${line.timeSec}`}
-                          activeOpacity={0.75}
-                          hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
-                          onLayout={(e) => {
-                            lineLayouts.current[i] = {
-                              y: e.nativeEvent.layout.y,
-                              h: e.nativeEvent.layout.height,
-                            };
-                          }}
-                          onPress={() => {
-                            hapticTap('selection');
-                            const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
-                            userScrolling.current = false;
-                            lastScrolledIdx.current = -1;
-                            anchorRef.current = { base: targetSec, at: Date.now() };
-                            setSmoothTime(targetSec);
-                            onSeek(targetSec, true);
-                          }}
-                          style={styles.lyricRow}>
-                          {isActive ? (
-                            <Animated.View style={{ transform: [{ scale: activeLyricScale }] }}>
-                              <GlowingLyricLine
-                                text={line.text}
-                                startSec={line.timeSec}
-                                endSec={syncedLines[i + 1]?.timeSec ?? total}
-                                currentTime={effectiveLyricTime}
-                                isRTL={rtlLine}
-                                fontSize={26}
-                                lineHeight={39}
-                                words={line.words}
-                              />
-                            </Animated.View>
-                          ) : (
-                            <Text
-                              style={[
-                                styles.syncedLine,
-                                {
-                                  textAlign: rtlLine ? 'right' : 'left',
-                                  fontSize: isNear ? 21 : 20,
-                                  fontWeight: '800',
-                                  color: isNear ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.36)',
-                                },
-                              ]}>
-                              {line.text}
-                            </Text>
-                          )}
-                        </TouchableOpacity>
-                      );
-                    })}
-                    <Text style={styles.lrcCredit}>LRCLIB / Kugou Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
-                  </ScrollView>
-                  <LinearGradient
-                    colors={[(domColors?.background || '#0A0A0E') + 'E6', 'transparent']}
-                    style={styles.lyricFadeTop}
-                    pointerEvents="none"
-                  />
-                  <LinearGradient
-                    colors={['transparent', (domColors?.background || '#0A0A0E') + 'E6']}
-                    style={styles.lyricFadeBottom}
-                    pointerEvents="none"
-                  />
-                </View>
+                <SyncedLyricsList
+                  syncedLines={syncedLines}
+                  trackId={track.id}
+                  currentTime={currentTime}
+                  total={total}
+                  isPlaying={isPlaying}
+                  isBuffering={isBuffering}
+                  playbackSpeed={playbackSpeed}
+                  outputLatency={outputLatency}
+                  lyricOffsetSec={lyricOffsetSec}
+                  editingLyrics={editingLyrics}
+                  bgHex={domColors?.background || '#0A0A0E'}
+                  isRTL={isRTL}
+                  onSeek={onSeek}
+                  onHapticTap={hapticTap}
+                />
               ) : plainLyrics ? (
                 <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 14, paddingBottom: 60 }}>
                   <Text style={[styles.lyricsBody, { textAlign: isArabicLine(plainLyrics) ? 'right' : 'left' }]}>
@@ -2699,6 +2742,11 @@ export const NowPlayingModal: React.FC<Props> = ({
     </Animated.View>
   );
 };
+
+export const NowPlayingModal: React.FC<Props> = React.memo((props) => {
+  if (!props.visible || !props.track) return null;
+  return <NowPlayingModalInner {...props} />;
+});
 
 const styles = StyleSheet.create({
   modalHost: {

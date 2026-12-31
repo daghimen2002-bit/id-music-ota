@@ -56,7 +56,7 @@ interface Props {
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
 
-export const YouTubePlayerModal: React.FC<Props> = ({
+export const YouTubePlayerModal: React.FC<Props> = React.memo(({
   track,
   expanded,
   accent,
@@ -1099,7 +1099,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       )}
     </Animated.View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   rootFull: {
