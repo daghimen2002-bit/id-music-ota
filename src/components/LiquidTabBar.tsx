@@ -36,6 +36,8 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     const { colors } = useAppTheme();
     const [rowW, setRowW] = useState(0);
     const [dragTab, setDragTab] = useState<TabId | null>(null);
+    const [optimisticTab, setOptimisticTab] = useState<TabId | null>(null);
+    const optimisticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const rowRef = useRef<View | null>(null);
     const rowWRef = useRef(0);
     const rowPageXRef = useRef<number | null>(null);
@@ -49,6 +51,16 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     isRTLRef.current = isRTL;
     activeTabRef.current = activeTab;
     onSelectRef.current = onSelectTab;
+
+    useEffect(() => {
+      if (optimisticTab && activeTab === optimisticTab) {
+        setOptimisticTab(null);
+        if (optimisticTimerRef.current) {
+          clearTimeout(optimisticTimerRef.current);
+          optimisticTimerRef.current = null;
+        }
+      }
+    }, [activeTab, optimisticTab]);
 
     const dropletX = useRef(new Animated.Value(0)).current;
     const dropletScaleX = useRef(new Animated.Value(1)).current;
@@ -64,12 +76,13 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     }).current;
     const settingsRot = useRef(new Animated.Value(0)).current;
     const prevTabAnimRef = useRef<TabId>(activeTab);
+    const effectiveTab = optimisticTab || activeTab;
 
     useEffect(() => {
-      if (prevTabAnimRef.current === activeTab) return;
-      prevTabAnimRef.current = activeTab;
-      const sc = iconScales[activeTab];
-      if (activeTab === 'settings') {
+      if (prevTabAnimRef.current === effectiveTab) return;
+      prevTabAnimRef.current = effectiveTab;
+      const sc = iconScales[effectiveTab];
+      if (effectiveTab === 'settings') {
         settingsRot.setValue(0);
         sc.setValue(0.92);
         Animated.parallel([
@@ -79,7 +92,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           ]),
           Animated.spring(sc, { toValue: 1, damping: 12, stiffness: 260, mass: 0.6, useNativeDriver: true }),
         ]).start();
-      } else if (activeTab === 'search') {
+      } else if (effectiveTab === 'search') {
         sc.setValue(0.9);
         Animated.sequence([
           Animated.timing(sc, { toValue: 1.18, duration: 110, useNativeDriver: true }),
@@ -89,7 +102,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
         sc.setValue(0.86);
         Animated.spring(sc, { toValue: 1, damping: 12, stiffness: 280, mass: 0.58, useNativeDriver: true }).start();
       }
-    }, [activeTab, iconScales, settingsRot]);
+    }, [effectiveTab, iconScales, settingsRot]);
 
     const getVisualIndex = (id: TabId, rtl: boolean): number => {
       const idx = TABS.indexOf(id);
@@ -196,11 +209,14 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
       }).start();
     };
 
+    const lastDropletTabRef = useRef<TabId>(activeTab);
     useEffect(() => {
       if (rowW <= 0 || draggingRef.current) return;
-      animateDropletTo(activeTab, true);
+      if (lastDropletTabRef.current === effectiveTab) return;
+      lastDropletTabRef.current = effectiveTab;
+      animateDropletTo(effectiveTab, true);
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeTab, isRTL, rowW]);
+    }, [effectiveTab, isRTL, rowW]);
 
     const panResponder = useRef(
       PanResponder.create({
@@ -298,7 +314,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
       }),
     ).current;
 
-    const highlightedTab = dragTab || activeTab;
+    const highlightedTab = dragTab || optimisticTab || activeTab;
     const { itemW } = getInnerMetrics(rowW);
 
     return (
@@ -393,7 +409,14 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
             <TouchableOpacity
               key={id}
               onPressIn={() => triggerTapHaptic()}
-              onPress={() => onSelectTab(id)}
+              onPress={() => {
+                if (id !== activeTabRef.current) {
+                  setOptimisticTab(id);
+                  if (optimisticTimerRef.current) clearTimeout(optimisticTimerRef.current);
+                  optimisticTimerRef.current = setTimeout(() => setOptimisticTab(null), 500);
+                }
+                onSelectRef.current(id);
+              }}
               activeOpacity={0.78}
               accessibilityLabel={label}
               style={styles.tabItem}>

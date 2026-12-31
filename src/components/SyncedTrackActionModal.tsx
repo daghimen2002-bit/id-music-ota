@@ -106,7 +106,7 @@ export const SyncedTrackActionModal: React.FC<Props> = ({
             </Text>
           ) : null}
 
-          <View style={[styles.actionsRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+          <View style={styles.actionsCol}>
             <TouchableOpacity
               activeOpacity={0.85}
               disabled={downloading}
@@ -220,12 +220,13 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 12,
   },
-  actionsRow: {
+  actionsCol: {
+    flexDirection: 'column',
     gap: 10,
   },
   btn: {
-    flex: 1,
-    height: 46,
+    width: '100%',
+    height: 48,
     borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',

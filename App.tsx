@@ -6,6 +6,7 @@ import {
   AppState,
   Clipboard,
   Easing,
+  FlatList,
   Image,
   InteractionManager,
   Keyboard,
@@ -34,6 +35,7 @@ import { MarqueeText } from './src/components/MarqueeText';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
+import { VirtualizedTrackList } from './src/components/VirtualizedTrackList';
 import { DraggableLibraryPillBar } from './src/components/DraggableLibraryPillBar';
 import {
   ChevronIcon,
@@ -753,6 +755,8 @@ function AppInner() {
     return () => clearTimeout(t);
   }, [bootSplashReady]);
   const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
   const [faceIdEnabled] = useState<boolean>(false);
   const [appLocked, setAppLocked] = useState<boolean>(false);
   useEffect(() => {
@@ -832,12 +836,16 @@ function AppInner() {
   const homeScrollRef = useRef<ScrollView>(null);
   const browseScrollRef = useRef<ScrollView>(null);
   const libraryScrollRef = useRef<ScrollView>(null);
+  const libraryFlatListRef = useRef<FlatList<Track>>(null);
   const searchScrollRef = useRef<ScrollView>(null);
+  const searchFlatListRef = useRef<FlatList<Track>>(null);
   const settingsScrollRef = useRef<ScrollView>(null);
   const [loadingHome, setLoadingHome] = useState(false);
 
   // Search state
   const [query, setQuery] = useState('');
+  const queryRef = useRef(query);
+  queryRef.current = query;
   const [searchFilter, setSearchFilter] = useState<SearchFilter>('all');
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [searching, setSearching] = useState(false);
@@ -1049,26 +1057,88 @@ function AppInner() {
 
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
-      const sameTab = tab === targetTab;
-      lastScrollYRef.current = 0;
-      setBottomBarCollapsed(false);
-      setHeaderCollapsed(false);
+      const curTab = tabRef.current;
+      const sameTab = curTab === targetTab;
       if (!sameTab) {
-        dismissAllInputs();
+        if (targetTab === 'search') {
+          prevTabRef.current = curTab;
+        }
+        const order = ['home', 'browse', 'library', 'search', 'settings'] as const;
+        const fromIdx = order.indexOf(curTab);
+        const toIdx = order.indexOf(targetTab);
+        const rtlNow = stateRef.current?.language === 'ar';
+        const dir = (toIdx >= fromIdx ? 1 : -1) * (rtlNow ? -1 : 1);
+        tabFadeAnim.setValue(0.9);
+        tabSlideAnim.setValue(dir * 10);
+        setTab(targetTab);
+        Animated.parallel([
+          Animated.timing(tabFadeAnim, {
+            toValue: 1,
+            duration: 140,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(tabSlideAnim, {
+            toValue: 0,
+            duration: 155,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]).start();
+
+        requestAnimationFrame(() => {
+          lastScrollYRef.current = 0;
+          if (tabBarCollapsedRef.current) setBottomBarCollapsed(false);
+          if (headerCollapsedRef.current) setHeaderCollapsed(false);
+          dismissAllInputs();
+          setActivePlaylist(null);
+          setShowStats(false);
+          if (targetTab === 'home') {
+            homeScrollRef.current?.scrollTo({ y: 0, animated: false });
+          } else if (targetTab === 'browse') {
+            browseScrollRef.current?.scrollTo({ y: 0, animated: false });
+          } else if (targetTab === 'library') {
+            if (!librarySectionUserPickedRef.current) {
+              librarySectionUserPickedRef.current = false;
+              setLibrarySection(getDefaultLibraryTab());
+            }
+            libraryScrollRef.current?.scrollTo({ y: 0, animated: false });
+            libraryFlatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+          } else if (targetTab === 'search') {
+            if (searchDebounceRef.current) {
+              clearTimeout(searchDebounceRef.current);
+              searchDebounceRef.current = null;
+            }
+            setQuery('');
+            setHasSearched(false);
+            setSearchResults([]);
+            setSearching(false);
+            setYtSearchErr(null);
+            searchScrollRef.current?.scrollTo({ y: 0, animated: false });
+            searchFlatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+          } else if (targetTab === 'settings') {
+            settingsScrollRef.current?.scrollTo({ y: 0, animated: false });
+          }
+        });
+        return;
       }
-      if (!sameTab && targetTab === 'search' && tab !== 'search') {
-        prevTabRef.current = tab;
-      }
+
+      lastScrollYRef.current = 0;
+      if (tabBarCollapsedRef.current) setBottomBarCollapsed(false);
+      if (headerCollapsedRef.current) setHeaderCollapsed(false);
+      setActivePlaylist(null);
+      setShowStats(false);
       if (targetTab === 'home') {
-        homeScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+        homeScrollRef.current?.scrollTo({ y: 0, animated: true });
       } else if (targetTab === 'browse') {
-        browseScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+        browseScrollRef.current?.scrollTo({ y: 0, animated: true });
       } else if (targetTab === 'library') {
-        if (!sameTab || !librarySectionUserPickedRef.current) {
+        if (!librarySectionUserPickedRef.current) {
           librarySectionUserPickedRef.current = false;
           setLibrarySection(getDefaultLibraryTab());
         }
-        libraryScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+        libraryScrollRef.current?.scrollTo({ y: 0, animated: true });
+        libraryFlatListRef.current?.scrollToOffset({ offset: 0, animated: true });
       } else if (targetTab === 'search') {
         if (searchDebounceRef.current) {
           clearTimeout(searchDebounceRef.current);
@@ -1079,38 +1149,13 @@ function AppInner() {
         setSearchResults([]);
         setSearching(false);
         setYtSearchErr(null);
-        searchScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
+        searchScrollRef.current?.scrollTo({ y: 0, animated: true });
+        searchFlatListRef.current?.scrollToOffset({ offset: 0, animated: true });
       } else if (targetTab === 'settings') {
-        settingsScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
-      }
-      setActivePlaylist(null);
-      setShowStats(false);
-      if (!sameTab) {
-        const order = ['home', 'browse', 'library', 'search', 'settings'] as const;
-        const fromIdx = order.indexOf(tab);
-        const toIdx = order.indexOf(targetTab);
-        const rtlNow = stateRef.current?.language === 'ar';
-        const dir = (toIdx >= fromIdx ? 1 : -1) * (rtlNow ? -1 : 1);
-        tabFadeAnim.setValue(0.86);
-        tabSlideAnim.setValue(dir * 12);
-        setTab(targetTab);
-        Animated.parallel([
-          Animated.timing(tabFadeAnim, {
-            toValue: 1,
-            duration: 170,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-          Animated.timing(tabSlideAnim, {
-            toValue: 0,
-            duration: 190,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-        ]).start();
+        settingsScrollRef.current?.scrollTo({ y: 0, animated: true });
       }
     },
-    [tab, tabFadeAnim, tabSlideAnim, dismissAllInputs],
+    [tabFadeAnim, tabSlideAnim, dismissAllInputs, getDefaultLibraryTab, setBottomBarCollapsed, setHeaderCollapsed],
   );
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [contextMenuTrack, setContextMenuTrack] = useState<Track | null>(null);
@@ -1123,6 +1168,8 @@ function AppInner() {
   const editTitleInputRef = useRef<TextInput | null>(null);
   const editFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [filesSelectMode, setFilesSelectMode] = useState(false);
+  const filesSelectModeRef = useRef(filesSelectMode);
+  filesSelectModeRef.current = filesSelectMode;
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
   const [librarySortKey, setLibrarySortKey] = useState<'newest' | 'name' | 'duration'>('newest');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -3036,9 +3083,6 @@ function AppInner() {
         setPairingCode('');
         setAwaitingGoogleAuth(false);
         const synced = await reconcileAndSyncCloud(ses, true);
-        if (ses.driveAccessToken || ses.driveRefreshToken) {
-          runDriveBackgroundUpload();
-        }
         setCloudMsg(
           synced && synced.queuedCount > 0
             ? isRTL
@@ -3055,7 +3099,7 @@ function AppInner() {
         setCloudBusy(false);
       }
     },
-    [isRTL, reconcileAndSyncCloud, runDriveBackgroundUpload],
+    [isRTL, reconcileAndSyncCloud],
   );
 
   // Auto-detect 6-digit verification code from clipboard when returning from Google Sign-In or Drive re-auth
@@ -3545,7 +3589,6 @@ function AppInner() {
             setAwaitingGoogleAuth(false);
             setDriveStatus({ state: 'ok', message: null });
             await reconcileAndSyncCloud(updated, true);
-            runDriveBackgroundUpload();
             showToast(stateRef.current.language === 'ar' ? 'تم تسجيل الدخول وتفعيل Google Drive ✓' : 'Signed in & Google Drive connected ✓');
           } finally {
             setCloudBusy(false);
@@ -3562,7 +3605,7 @@ function AppInner() {
         await completeGoogleCodeLogin(code);
       }
     },
-    [completeGoogleCodeLogin, consumeIncomingItems, reconcileAndSyncCloud, runDriveBackgroundUpload, showToast],
+    [completeGoogleCodeLogin, consumeIncomingItems, reconcileAndSyncCloud, showToast],
   );
 
   useEffect(() => {
@@ -4649,7 +4692,51 @@ function AppInner() {
     return out;
   }, [state.favorites, state.offlineTracks, state.playlists]);
 
-  const isFav = (id: string) => state.favorites.some((x) => x.id === id);
+  const favoriteIdSet = useMemo(() => new Set(state.favorites.map((x) => x.id)), [state.favorites]);
+  const selectedIdSet = useMemo(
+    () => (filesSelectMode ? new Set(selectedFileIds) : null),
+    [filesSelectMode, selectedFileIds],
+  );
+  const isFav = useCallback((id: string) => favoriteIdSet.has(id), [favoriteIdSet]);
+  const visibleSpeedDialTracks = useMemo(
+    () =>
+      speedDialTracks.filter((t) => {
+        const ytId = extractYTIdFromTrack(t);
+        return !hiddenHomeIds.includes(t.id) && (!ytId || !hiddenHomeIds.includes(ytId));
+      }),
+    [speedDialTracks, hiddenHomeIds],
+  );
+  const visibleRecent = useMemo(
+    () =>
+      dedupeTracksByIdentity(state.recentlyPlayed, true)
+        .filter((t) => {
+          const ytId = extractYTIdFromTrack(t);
+          return !hiddenHomeIds.includes(t.id) && (!ytId || !hiddenHomeIds.includes(ytId));
+        })
+        .slice(0, 12),
+    [state.recentlyPlayed, hiddenHomeIds],
+  );
+  const downloadedShelfTracks = useMemo(() => state.offlineTracks.slice(0, 12), [state.offlineTracks]);
+  const topPicksTracks = useMemo(() => trendingTracks.slice(0, 8), [trendingTracks]);
+  const trendingShelfTracks = useMemo(() => trendingTracks.slice(0, 12), [trendingTracks]);
+  const librarySortedTracks = useMemo(() => {
+    const effectiveSec = librarySection === 'menu' ? getDefaultLibraryTab() : librarySection;
+    const baseList =
+      effectiveSec === 'downloaded'
+        ? state.offlineTracks
+        : effectiveSec === 'favorites'
+        ? state.favorites
+        : allLibraryTracks;
+    return [...baseList].sort((a, b) => {
+      if (librarySortKey === 'name') {
+        return cleanTrackTitle(a.title).localeCompare(cleanTrackTitle(b.title));
+      }
+      if (librarySortKey === 'duration') {
+        return (b.duration || 0) - (a.duration || 0);
+      }
+      return (b.addedAt || 0) - (a.addedAt || 0);
+    });
+  }, [librarySection, getDefaultLibraryTab, state.offlineTracks, state.favorites, allLibraryTracks, librarySortKey]);
   const downloadedIdSet = useMemo(() => {
     const set = new Set<string>();
     for (const x of state.offlineTracks) {
@@ -6351,6 +6438,27 @@ function AppInner() {
     );
   };
 
+  const handleLibraryListTrackPress = useCallback(
+    (tr: Track, list: Track[]) => {
+      if (filesSelectModeRef.current) {
+        handleToggleSelectFile(tr.id);
+        return;
+      }
+      isAutoTransitionRef.current = false;
+      playTrack(tr, list);
+    },
+    [handleToggleSelectFile, playTrack],
+  );
+  const handleSearchListTrackPress = useCallback(
+    (tr: Track, list: Track[]) => {
+      recordSearchResultTap(tr, queryRef.current);
+      isAutoTransitionRef.current = false;
+      playTrack(tr, list);
+    },
+    [playTrack, recordSearchResultTap],
+  );
+  const handleAddToPlaylistRow = useCallback((tr: Track) => setPlaylistPickerTrack(tr), []);
+
   const renderTrackList = (
     tracks: Track[],
     numbered = false,
@@ -6635,10 +6743,7 @@ function AppInner() {
             }
             contentContainerStyle={{ paddingBottom: listBottomPad }}>
             <SpeedDialGrid
-              tracks={speedDialTracks.filter((t) => {
-                const ytId = extractYTIdFromTrack(t);
-                return !hiddenHomeIds.includes(t.id) && (!ytId || !hiddenHomeIds.includes(ytId));
-              })}
+              tracks={visibleSpeedDialTracks}
               pinnedIds={pinnedIdSet}
               downloadedIds={downloadedIdSet}
               currentTrackId={currentTrack?.id}
@@ -6651,14 +6756,7 @@ function AppInner() {
             />
             <View style={styles.section}>
               <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
-              {(() => {
-                const visibleRecent = dedupeTracksByIdentity(state.recentlyPlayed, true)
-                  .filter((t) => {
-                    const ytId = extractYTIdFromTrack(t);
-                    return !hiddenHomeIds.includes(t.id) && (!ytId || !hiddenHomeIds.includes(ytId));
-                  })
-                  .slice(0, 12);
-                return visibleRecent.length > 0 ? (
+              {visibleRecent.length > 0 ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
                   {visibleRecent.map((t) => {
                     const isActiveRec = Boolean(currentTrack?.id && t.id === currentTrack.id);
@@ -6706,15 +6804,14 @@ function AppInner() {
                     ? 'الأغاني التي تشغّلها ستظهر هنا فوراً للوصول السريع.'
                     : 'Songs you play will appear right here for quick access.'}
                 </Text>
-              );
-              })()}
+              )}
             </View>
-            {state.offlineTracks.length > 0 && renderShelf(s.downloadedShelf, state.offlineTracks.slice(0, 12))}
-            {trendingTracks.length > 0 && (
+            {downloadedShelfTracks.length > 0 && renderShelf(s.downloadedShelf, downloadedShelfTracks)}
+            {topPicksTracks.length > 0 && (
               <View style={styles.section}>
                 <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.topPicks}</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
-                  {trendingTracks.slice(0, 8).map((t) => (
+                  {topPicksTracks.map((t) => (
                     <SpringPressable
                       key={t.id}
                       onPress={() => playTrack(t, trendingTracks)}
@@ -6758,11 +6855,11 @@ function AppInner() {
                 </ScrollView>
               </View>
             )}
-            {trendingTracks.length > 0 && (
+            {trendingShelfTracks.length > 0 && (
               <View style={styles.section}>
                 <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.trendingNow}</Text>
                 <View style={{ width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
-                  {renderTrackList(trendingTracks.slice(0, 12), true)}
+                  {renderTrackList(trendingShelfTracks, true)}
                 </View>
               </View>
             )}
@@ -6824,420 +6921,455 @@ function AppInner() {
           {...libEdgePan.panHandlers}
           onLayout={(e) => { libEdgeWidthRef.current = e.nativeEvent.layout.width || 390; }}
           style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
-          <ScrollView
-            ref={libraryScrollRef}
-            onScroll={handleMainScroll}
-            scrollEventThrottle={16}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            contentContainerStyle={{
-              paddingBottom: listBottomPad,
-              width: '100%',
-              maxWidth: contentMaxW,
-              alignSelf: 'center',
-            }}>
-            {/* Modern Liquid Glass Circular/Pill Category Bar (unified View Responder drag-to-reorder) */}
-            {(() => {
-              const orderedKeys = normalizeLibraryCatOrder(libraryCategoryOrder);
-              const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'songs';
-              const activePillKey = librarySection === 'menu' ? firstNonStats : librarySection;
-              const pillItems: Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }> = {
-                downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
-                favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
-                songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
-                fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
-                stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
-              };
+          {(() => {
+            const orderedKeys = normalizeLibraryCatOrder(libraryCategoryOrder);
+            const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'songs';
+            const activePillKey = librarySection === 'menu' ? firstNonStats : librarySection;
+            const pillItems: Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }> = {
+              downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
+              favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
+              songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
+              fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
+              stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
+            };
+            const libraryPillBarNode = (
+              <DraggableLibraryPillBar
+                order={orderedKeys}
+                items={pillItems}
+                activeKey={activePillKey}
+                isDark={isDark}
+                isRTL={isRTL}
+                accent={theme.accent}
+                textColor={colors.text}
+                textSecondaryColor={colors.textSecondary}
+                isTablet={isTablet}
+                onSelectTab={(key) => {
+                  if (key === 'stats') {
+                    setShowStats(true);
+                    return;
+                  }
+                  navigateLibrarySection(key);
+                }}
+                onOrderChange={(nextOrder) => {
+                  const normalized = normalizeLibraryCatOrder(nextOrder);
+                  libOrderRef.current = normalized;
+                  setLibraryCategoryOrder(normalized);
+                }}
+                onOrderCommit={(finalOrder) => {
+                  const normalized = normalizeLibraryCatOrder(finalOrder);
+                  libOrderRef.current = normalized;
+                  setLibraryCategoryOrder(normalized);
+                  saveLibraryCatOrder(normalized);
+                  scheduleCloudPush();
+                }}
+              />
+            );
+
+            const isTrackSection =
+              librarySection === 'downloaded' ||
+              librarySection === 'menu' ||
+              librarySection === 'favorites' ||
+              librarySection === 'songs';
+
+            if (isTrackSection) {
+              const allVisibleSelected =
+                librarySortedTracks.length > 0 &&
+                Boolean(selectedIdSet) &&
+                librarySortedTracks.every((t) => selectedIdSet!.has(t.id));
               return (
-                <DraggableLibraryPillBar
-                  order={orderedKeys}
-                  items={pillItems}
-                  activeKey={activePillKey}
-                  isDark={isDark}
-                  isRTL={isRTL}
+                <VirtualizedTrackList
+                  listRef={libraryFlatListRef}
+                  tracks={librarySortedTracks}
+                  currentTrackId={currentTrack?.id}
+                  isPlaying={isPlaying}
+                  favoriteIds={favoriteIdSet}
+                  isTrackDownloaded={isTrackDownloaded}
+                  dlProgress={dlProgress}
                   accent={theme.accent}
-                  textColor={colors.text}
-                  textSecondaryColor={colors.textSecondary}
-                  isTablet={isTablet}
-                  onSelectTab={(key) => {
-                    if (key === 'stats') {
-                      setShowStats(true);
-                      return;
-                    }
-                    navigateLibrarySection(key);
+                  isRTL={isRTL}
+                  allowDelete={librarySection === 'downloaded'}
+                  selectMode={filesSelectMode}
+                  selectedIdSet={selectedIdSet}
+                  cardStyle
+                  copiedTrackId={copiedTrackId}
+                  onPressTrack={handleLibraryListTrackPress}
+                  onOpenMenu={openTrackMenu}
+                  onDownload={startDownload}
+                  onFavorite={toggleFavorite}
+                  onPlayNext={handlePlayNext}
+                  onAddToPlaylist={handleAddToPlaylistRow}
+                  onCopyLink={handleCopyLink}
+                  onDelete={confirmDeleteOfflineTrack}
+                  onScroll={handleMainScroll}
+                  contentContainerStyle={{
+                    paddingBottom: listBottomPad,
+                    width: '100%',
+                    maxWidth: contentMaxW,
+                    alignSelf: 'center',
                   }}
-                  onOrderChange={(nextOrder) => {
-                    const normalized = normalizeLibraryCatOrder(nextOrder);
-                    libOrderRef.current = normalized;
-                    setLibraryCategoryOrder(normalized);
-                  }}
-                  onOrderCommit={(finalOrder) => {
-                    const normalized = normalizeLibraryCatOrder(finalOrder);
-                    libOrderRef.current = normalized;
-                    setLibraryCategoryOrder(normalized);
-                    saveLibraryCatOrder(normalized);
-                    scheduleCloudPush();
-                  }}
+                  ListHeaderComponent={
+                    <View>
+                      {libraryPillBarNode}
+                      <Animated.View
+                        style={{
+                          opacity: libFadeAnim,
+                          transform: [{ translateX: libSlideAnim }],
+                          gap: 8,
+                        }}>
+                        {filesSelectMode && (
+                          <View
+                            style={{
+                              marginHorizontal: 16,
+                              marginBottom: 8,
+                              flexDirection: isRTL ? 'row-reverse' : 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              paddingVertical: 8,
+                              paddingHorizontal: 10,
+                              borderRadius: 12,
+                              backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
+                              borderWidth: 1,
+                              borderColor: 'rgba(34,197,94,0.35)',
+                              gap: 8,
+                            }}>
+                            <Text style={{ color: '#22C55E', fontSize: 13.5, fontWeight: '800' }}>
+                              {isRTL ? `${selectedFileIds.length} محدد` : `${selectedFileIds.length} selected`}
+                            </Text>
+                            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                              {librarySortedTracks.length > 0 && (
+                                <TouchableOpacity
+                                  onPress={() => handleSelectAllVisibleFiles(librarySortedTracks.map((t) => t.id))}
+                                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                                  <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '700' }}>
+                                    {allVisibleSelected
+                                      ? isRTL ? 'إلغاء تحديد الكل' : 'Deselect All'
+                                      : isRTL ? 'تحديد الكل' : 'Select All'}
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                              <TouchableOpacity
+                                onPress={handleCancelFilesSelectMode}
+                                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                                <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
+                                  {isRTL ? 'إلغاء' : 'Cancel'}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        )}
+                      </Animated.View>
+                    </View>
+                  }
                 />
               );
-            })()}
+            }
 
-            {/* Circular Liquid Glass Back Header only when inside Playlists sub-view */}
-            {librarySection === 'playlists' && (
-              <View
-                style={{
-                  flexDirection: isRTL ? 'row-reverse' : 'row',
-                  alignItems: 'center',
-                  gap: 10,
-                  paddingHorizontal: isTablet ? 24 : 16,
-                  marginBottom: 10,
+            return (
+              <ScrollView
+                ref={libraryScrollRef}
+                onScroll={handleMainScroll}
+                scrollEventThrottle={16}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="interactive"
+                contentContainerStyle={{
+                  paddingBottom: listBottomPad,
+                  width: '100%',
+                  maxWidth: contentMaxW,
+                  alignSelf: 'center',
                 }}>
-                <SpringPressable
-                  pressScale={0.92}
-                  onPress={() => {
-                    triggerTapHaptic();
-                    navigateLibrarySection(getDefaultLibraryTab());
-                  }}
-                  style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: 18,
-                    shadowColor: '#000',
-                    shadowOpacity: isDark ? 0.28 : 0.10,
-                    shadowRadius: 8,
-                    shadowOffset: { width: 0, height: 2 },
-                    elevation: 4,
-                  }}>
-                  <View style={{ width: 36, height: 36, borderRadius: 18, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
-                    <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
-                    <BackChevronIcon size={17} color={colors.text} isRTL={isRTL} />
+                {libraryPillBarNode}
+
+                {/* Circular Liquid Glass Back Header only when inside Playlists sub-view */}
+                {librarySection === 'playlists' && (
+                  <View
+                    style={{
+                      flexDirection: isRTL ? 'row-reverse' : 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      paddingHorizontal: isTablet ? 24 : 16,
+                      marginBottom: 10,
+                    }}>
+                    <SpringPressable
+                      pressScale={0.92}
+                      onPress={() => {
+                        triggerTapHaptic();
+                        navigateLibrarySection(getDefaultLibraryTab());
+                      }}
+                      style={{
+                        width: 36,
+                        height: 36,
+                        borderRadius: 18,
+                        shadowColor: '#000',
+                        shadowOpacity: isDark ? 0.28 : 0.10,
+                        shadowRadius: 8,
+                        shadowOffset: { width: 0, height: 2 },
+                        elevation: 4,
+                      }}>
+                      <View style={{ width: 36, height: 36, borderRadius: 18, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                        <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+                        <BackChevronIcon size={17} color={colors.text} isRTL={isRTL} />
+                      </View>
+                    </SpringPressable>
+                    <Text
+                      style={{
+                        fontSize: 22,
+                        fontWeight: '700',
+                        letterSpacing: -0.4,
+                        color: colors.text,
+                      }}>
+                      {s.playlists}
+                    </Text>
                   </View>
-                </SpringPressable>
-                <Text
+                )}
+
+                <Animated.View
                   style={{
-                    fontSize: 22,
-                    fontWeight: '700',
-                    letterSpacing: -0.4,
-                    color: colors.text,
+                    opacity: libFadeAnim,
+                    transform: [{ translateX: libSlideAnim }],
                   }}>
-                  {s.playlists}
-                </Text>
-              </View>
-            )}
+                  {librarySection === 'fetcher' && (
+                    <MediaFetcherSection
+                      offlineTracks={state.offlineTracks}
+                      folders={state.fileFolders || []}
+                      storageBytes={storageBytes}
+                      dlProgress={dlProgress}
+                      activeDownloadsMeta={activeDownloadsMeta}
+                      accent={theme.accent}
+                      cardBg={theme.card}
+                      borderColor={theme.border}
+                      isRTL={isRTL}
+                      onImportFiles={handleImportFiles}
+                      onCreateFolder={(name) => {
+                        const f = { id: `fld-${Date.now()}`, name };
+                        persist((prev) => ({ ...prev, fileFolders: [...(prev.fileFolders || []), f] }));
+                      }}
+                      onDeleteFolder={(folderId) => {
+                        persist((prev) => ({
+                          ...prev,
+                          fileFolders: (prev.fileFolders || []).filter((x) => x.id !== folderId),
+                          offlineTracks: prev.offlineTracks.map((x) => (x.folderId === folderId ? { ...x, folderId: undefined } : x)),
+                        }));
+                      }}
+                      onMoveTrackToFolder={(trackId, folderId) => {
+                        persist((prev) => ({
+                          ...prev,
+                          offlineTracks: prev.offlineTracks.map((x) => (x.id === trackId ? { ...x, folderId } : x)),
+                        }));
+                      }}
+                      onRemoveDuplicates={async (ids) => {
+                        const idSet = new Set(ids);
+                        const toDelete = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+                        for (const tr of toDelete) {
+                          if (tr.localFileName) await NativeStorage.deleteFile(tr.localFileName);
+                        }
+                        persist((prev) => ({
+                          ...prev,
+                          offlineTracks: prev.offlineTracks.filter((x) => !idSet.has(x.id)),
+                        }));
+                        setStorageBytes(await NativeStorage.getStorageUsage());
+                      }}
+                      onStartDownload={(track, dlUrl, ext, meta) => {
+                        const safeUrl = dlUrl.includes(' ') ? encodeURI(dlUrl) : dlUrl;
+                        pendingDlMetaRef.current[track.id] = track;
+                        pendingDlSourceRef.current[track.id] = { source: meta.source, fallbackNote: meta.fallbackNote };
+                        dlSpeedRef.current[track.id] = { startAt: Date.now(), totalBytes: 0, lastAt: Date.now(), lastPct: 0.02, emaBps: 0 };
+                        setDlProgress((prev) => ({ ...prev, [track.id]: 0.02 }));
+                        setActiveDownloadsMeta((prev) => ({
+                          ...prev,
+                          [track.id]: { ...meta, quality: `${meta.quality} · ...` },
+                        }));
+                        NativeStorage.downloadTrackWithHeaders(track.id, safeUrl, ext, meta.headers);
 
-            <Animated.View
-              style={{
-                opacity: libFadeAnim,
-                transform: [{ translateX: libSlideAnim }],
-              }}>
-            {librarySection === 'fetcher' && (
-              <MediaFetcherSection
-                offlineTracks={state.offlineTracks}
-                folders={state.fileFolders || []}
-                storageBytes={storageBytes}
-                dlProgress={dlProgress}
-                activeDownloadsMeta={activeDownloadsMeta}
-                accent={theme.accent}
-                cardBg={theme.card}
-                borderColor={theme.border}
-                isRTL={isRTL}
-                onImportFiles={handleImportFiles}
-                onCreateFolder={(name) => {
-                  const f = { id: `fld-${Date.now()}`, name };
-                  persist((prev) => ({ ...prev, fileFolders: [...(prev.fileFolders || []), f] }));
-                }}
-                onDeleteFolder={(folderId) => {
-                  persist((prev) => ({
-                    ...prev,
-                    fileFolders: (prev.fileFolders || []).filter((x) => x.id !== folderId),
-                    offlineTracks: prev.offlineTracks.map((x) => (x.folderId === folderId ? { ...x, folderId: undefined } : x)),
-                  }));
-                }}
-                onMoveTrackToFolder={(trackId, folderId) => {
-                  persist((prev) => ({
-                    ...prev,
-                    offlineTracks: prev.offlineTracks.map((x) => (x.id === trackId ? { ...x, folderId } : x)),
-                  }));
-                }}
-                onRemoveDuplicates={async (ids) => {
-                  const idSet = new Set(ids);
-                  const toDelete = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
-                  for (const tr of toDelete) {
-                    if (tr.localFileName) await NativeStorage.deleteFile(tr.localFileName);
-                  }
-                  persist((prev) => ({
-                    ...prev,
-                    offlineTracks: prev.offlineTracks.filter((x) => !idSet.has(x.id)),
-                  }));
-                  setStorageBytes(await NativeStorage.getStorageUsage());
-                }}
-                onStartDownload={(track, dlUrl, ext, meta) => {
-                  const safeUrl = dlUrl.includes(' ') ? encodeURI(dlUrl) : dlUrl;
-                  pendingDlMetaRef.current[track.id] = track;
-                  pendingDlSourceRef.current[track.id] = { source: meta.source, fallbackNote: meta.fallbackNote };
-                  dlSpeedRef.current[track.id] = { startAt: Date.now(), totalBytes: 0, lastAt: Date.now(), lastPct: 0.02, emaBps: 0 };
-                  setDlProgress((prev) => ({ ...prev, [track.id]: 0.02 }));
-                  setActiveDownloadsMeta((prev) => ({
-                    ...prev,
-                    [track.id]: { ...meta, quality: `${meta.quality} · ...` },
-                  }));
-                  NativeStorage.downloadTrackWithHeaders(track.id, safeUrl, ext, meta.headers);
-
-                  // Transparent 1-byte diagnostic probe so stuck 2% bars report exact HTTP status or file size
-                  const ctrl = new AbortController();
-                  const timer = setTimeout(() => ctrl.abort(), 10000);
-                  const probeHeaders: Record<string, string> = {
-                    ...(meta.headers && Object.keys(meta.headers).length > 0 ? meta.headers : { 'User-Agent': 'iDMusic/2.0 iOS' }),
-                    Range: meta.headers?.Range || 'bytes=0-0',
-                  };
-                  fetch(safeUrl, {
-                    method: 'GET',
-                    credentials: 'omit',
-                    headers: probeHeaders,
-                    signal: ctrl.signal,
-                  })
-                    .then((res) => {
-                      clearTimeout(timer);
-                      const status = res.status;
-                      const cr = res.headers.get('content-range') || '';
-                      const cl = res.headers.get('content-length') || '';
-                      try { ctrl.abort(); } catch {}
-                      if (!pendingDlMetaRef.current[track.id]) return;
-                      if (status >= 400) {
-                        NativeStorage.cancelDownload(track.id);
-                        const srcInfo = pendingDlSourceRef.current[track.id];
-                        delete pendingDlSourceRef.current[track.id];
-                        delete dlSpeedRef.current[track.id];
-                        delete pendingDlMetaRef.current[track.id];
+                        // Transparent 1-byte diagnostic probe so stuck 2% bars report exact HTTP status or file size
+                        const ctrl = new AbortController();
+                        const timer = setTimeout(() => ctrl.abort(), 10000);
+                        const probeHeaders: Record<string, string> = {
+                          ...(meta.headers && Object.keys(meta.headers).length > 0 ? meta.headers : { 'User-Agent': 'iDMusic/2.0 iOS' }),
+                          Range: meta.headers?.Range || 'bytes=0-0',
+                        };
+                        fetch(safeUrl, {
+                          method: 'GET',
+                          credentials: 'omit',
+                          headers: probeHeaders,
+                          signal: ctrl.signal,
+                        })
+                          .then((res) => {
+                            clearTimeout(timer);
+                            const status = res.status;
+                            const cr = res.headers.get('content-range') || '';
+                            const cl = res.headers.get('content-length') || '';
+                            try { ctrl.abort(); } catch {}
+                            if (!pendingDlMetaRef.current[track.id]) return;
+                            if (status >= 400) {
+                              NativeStorage.cancelDownload(track.id);
+                              const srcInfo = pendingDlSourceRef.current[track.id];
+                              delete pendingDlSourceRef.current[track.id];
+                              delete dlSpeedRef.current[track.id];
+                              delete pendingDlMetaRef.current[track.id];
+                              setDlProgress((prev) => {
+                                const copy = { ...prev };
+                                delete copy[track.id];
+                                return copy;
+                              });
+                              setActiveDownloadsMeta((prev) => {
+                                const copy = { ...prev };
+                                delete copy[track.id];
+                                return copy;
+                              });
+                              const hostMatch = /^https?:\/\/([^/]+)/i.exec(safeUrl);
+                              const host = hostMatch ? hostMatch[1] : 'server';
+                              const srcTag = srcInfo?.source ? ` · ${srcInfo.source}` : '';
+                              const fbNote = srcInfo?.fallbackNote ? `\n(${srcInfo.fallbackNote})` : '';
+                              Alert.alert(
+                                'iD Music',
+                                stateRef.current.language === 'ar'
+                                  ? `تعذّر التنزيل [download-probe${srcTag} · ${host}]: HTTP ${status}${fbNote}`
+                                  : `Download failed [download-probe${srcTag} · ${host}]: HTTP ${status}${fbNote}`,
+                              );
+                              return;
+                            }
+                            const totalMatch = /\/(\d+)$/.exec(cr);
+                            const totalBytes = totalMatch ? Number(totalMatch[1]) : Number(cl || 0);
+                            if (dlSpeedRef.current[track.id] && totalBytes > 0) {
+                              dlSpeedRef.current[track.id].totalBytes = totalBytes;
+                            }
+                            const sizeLabel =
+                              totalBytes > 1024 * 1024
+                                ? `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                                : totalBytes > 0
+                                ? `${Math.max(1, Math.round(totalBytes / 1024))} KB`
+                                : 'chunked';
+                            setActiveDownloadsMeta((prev) =>
+                              prev[track.id]
+                                ? { ...prev, [track.id]: { ...prev[track.id], quality: `${meta.quality} · HTTP ${res.status} · ${sizeLabel}` } }
+                                : prev,
+                            );
+                          })
+                          .catch((e: any) => {
+                            clearTimeout(timer);
+                            if (!pendingDlMetaRef.current[track.id]) return;
+                            const errText = e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'network error').slice(0, 60);
+                            setActiveDownloadsMeta((prev) =>
+                              prev[track.id]
+                                ? { ...prev, [track.id]: { ...prev[track.id], quality: `${meta.quality} · ${errText}` } }
+                                : prev,
+                            );
+                          });
+                      }}
+                      onCancelDownload={(id) => {
+                        NativeStorage.cancelDownload(id);
+                        delete dlSpeedRef.current[id];
+                        delete pendingDlMetaRef.current[id];
+                        delete pendingDlSourceRef.current[id];
                         setDlProgress((prev) => {
                           const copy = { ...prev };
-                          delete copy[track.id];
+                          delete copy[id];
                           return copy;
                         });
                         setActiveDownloadsMeta((prev) => {
                           const copy = { ...prev };
-                          delete copy[track.id];
+                          delete copy[id];
                           return copy;
                         });
-                        const hostMatch = /^https?:\/\/([^/]+)/i.exec(safeUrl);
-                        const host = hostMatch ? hostMatch[1] : 'server';
-                        const srcTag = srcInfo?.source ? ` · ${srcInfo.source}` : '';
-                        const fbNote = srcInfo?.fallbackNote ? `\n(${srcInfo.fallbackNote})` : '';
-                        Alert.alert(
-                          'iD Music',
-                          stateRef.current.language === 'ar'
-                            ? `تعذّر التنزيل [download-probe${srcTag} · ${host}]: HTTP ${status}${fbNote}`
-                            : `Download failed [download-probe${srcTag} · ${host}]: HTTP ${status}${fbNote}`,
-                        );
-                        return;
-                      }
-                      const totalMatch = /\/(\d+)$/.exec(cr);
-                      const totalBytes = totalMatch ? Number(totalMatch[1]) : Number(cl || 0);
-                      if (dlSpeedRef.current[track.id] && totalBytes > 0) {
-                        dlSpeedRef.current[track.id].totalBytes = totalBytes;
-                      }
-                      const sizeLabel =
-                        totalBytes > 1024 * 1024
-                          ? `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`
-                          : totalBytes > 0
-                          ? `${Math.max(1, Math.round(totalBytes / 1024))} KB`
-                          : 'chunked';
-                      setActiveDownloadsMeta((prev) =>
-                        prev[track.id]
-                          ? { ...prev, [track.id]: { ...prev[track.id], quality: `${meta.quality} · HTTP ${res.status} · ${sizeLabel}` } }
-                          : prev,
-                      );
-                    })
-                    .catch((e: any) => {
-                      clearTimeout(timer);
-                      if (!pendingDlMetaRef.current[track.id]) return;
-                      const errText = e?.name === 'AbortError' ? 'timeout' : String(e?.message || 'network error').slice(0, 60);
-                      setActiveDownloadsMeta((prev) =>
-                        prev[track.id]
-                          ? { ...prev, [track.id]: { ...prev[track.id], quality: `${meta.quality} · ${errText}` } }
-                          : prev,
-                      );
-                    });
-                }}
-                onCancelDownload={(id) => {
-                  NativeStorage.cancelDownload(id);
-                  delete dlSpeedRef.current[id];
-                  delete pendingDlMetaRef.current[id];
-                  delete pendingDlSourceRef.current[id];
-                  setDlProgress((prev) => {
-                    const copy = { ...prev };
-                    delete copy[id];
-                    return copy;
-                  });
-                  setActiveDownloadsMeta((prev) => {
-                    const copy = { ...prev };
-                    delete copy[id];
-                    return copy;
-                  });
-                }}
-                onPlayTrack={(t, list) => playTrack(t, list)}
-                onLongPressTrack={openTrackMenu}
-                selectMode={filesSelectMode}
-                selectedIds={selectedFileIds}
-                onToggleSelectTrack={handleToggleSelectFile}
-                onSelectAllVisible={handleSelectAllVisibleFiles}
-                onCancelSelectMode={handleCancelFilesSelectMode}
-                onEnterSelectMode={() => {
-                  setFilesSelectMode(true);
-                  setSelectedFileIds([]);
-                }}
-                onRenameTrack={(id, newTitle) => {
-                  persist((prev) => ({
-                    ...prev,
-                    offlineTracks: prev.offlineTracks.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
-                    recentlyPlayed: prev.recentlyPlayed.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
-                    favorites: prev.favorites.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
-                  }));
-                  if (currentTrack?.id === id) {
-                    setCurrentTrack((prev) => (prev ? { ...prev, title: newTitle } : prev));
-                  }
-                }}
-                onDeleteTrack={async (track) => {
-                  if (track.localFileName) {
-                    await NativeStorage.deleteFile(track.localFileName);
-                  }
-                  const cleanOrStrip = (list: Track[]) =>
-                    list
-                      .map((x) => {
-                        const match = x.id === track.id || (track.localFileName && x.localFileName === track.localFileName);
-                        if (!match) return x;
-                        const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
-                        return hasOnline ? { ...x, localPath: undefined, localFileName: undefined, isOffline: false } : null;
-                      })
-                      .filter((x): x is Track => Boolean(x));
-                  if (currentTrackRef.current?.id === track.id) {
-                    if (queueRef.current.length > 1) {
-                      playNextRef.current?.();
-                    } else {
-                      NativeAudio.pause();
-                      isPlayingRef.current = false;
-                      setIsPlaying(false);
-                      currentTrackRef.current = null;
-                      setCurrentTrack(null);
-                      setShowNowPlaying(false);
-                    }
-                  }
-                  persist((prev) => ({
-                    ...prev,
-                    offlineTracks: prev.offlineTracks.filter((x) => x.id !== track.id),
-                    recentlyPlayed: cleanOrStrip(prev.recentlyPlayed),
-                    favorites: cleanOrStrip(prev.favorites),
-                    recentSearchTracks: cleanOrStrip(prev.recentSearchTracks || []),
-                    playlists: prev.playlists.map((pl) => ({ ...pl, tracks: cleanOrStrip(pl.tracks) })),
-                  }));
-                  setSpeedDialTracks((prev) => cleanOrStrip(prev));
-                  setStorageBytes(await NativeStorage.getStorageUsage());
-                }}
-              />
-            )}
-
-            {librarySection === 'playlists' && (
-              <View style={{ paddingHorizontal: 16, gap: 12 }}>
-                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
-                  <TextInput
-                    value={newPlaylistName}
-                    onChangeText={setNewPlaylistName}
-                    placeholder={s.playlistName}
-                    placeholderTextColor="#777"
-                    style={[styles.input, { flex: 1, backgroundColor: theme.card, color: colors.text, textAlign: isRTL ? 'right' : 'left' }]}
-                  />
-                  <TouchableOpacity
-                    onPress={() => {
-                      const n = newPlaylistName.trim();
-                      if (!n) return;
-                      const pl: Playlist = { id: `pl-${Date.now()}`, name: n, description: '', tracks: [] };
-                      persist((prev) => ({ ...prev, playlists: [pl, ...prev.playlists] }));
-                      setNewPlaylistName('');
-                    }}
-                    style={[styles.addBtn, { backgroundColor: theme.accent }]}>
-                    <Text style={{ color: '#FFF', fontWeight: '700' }}>{s.add}</Text>
-                  </TouchableOpacity>
-                </View>
-                {state.playlists.map((pl) => (
-                  <TouchableOpacity key={pl.id} onPress={() => openPlaylist(pl)} style={[styles.libRow, { borderBottomColor: theme.border, paddingHorizontal: 0, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                    <Artwork uri={pl.tracks[0]?.artworkURL} videoUri={getTrackVideoThumbUri(pl.tracks[0])} size={50} radius={10} accent={theme.accent} iconSize={20} />
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text style={styles.libLabel}>{pl.name}</Text>
-                      <Text style={{ color: '#888', fontSize: 12 }}>{pl.tracks.length} tracks</Text>
-                    </View>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-
-            {(librarySection === 'downloaded' || librarySection === 'menu' || librarySection === 'favorites' || librarySection === 'songs') && (() => {
-              const effectiveSec = librarySection === 'menu' ? getDefaultLibraryTab() : librarySection;
-              const baseList =
-                effectiveSec === 'downloaded'
-                  ? state.offlineTracks
-                  : effectiveSec === 'favorites'
-                  ? state.favorites
-                  : allLibraryTracks;
-              const sortedList = [...baseList].sort((a, b) => {
-                if (librarySortKey === 'name') {
-                  return cleanTrackTitle(a.title).localeCompare(cleanTrackTitle(b.title));
-                }
-                if (librarySortKey === 'duration') {
-                  return (b.duration || 0) - (a.duration || 0);
-                }
-                return (b.addedAt || 0) - (a.addedAt || 0);
-              });
-              const selectedSet = new Set(selectedFileIds);
-              const allVisibleSelected = sortedList.length > 0 && sortedList.every((t) => selectedSet.has(t.id));
-              return (
-                <View style={{ gap: 8 }}>
-                  {filesSelectMode && (
-                    <View
-                      style={{
-                        marginHorizontal: 16,
-                        flexDirection: isRTL ? 'row-reverse' : 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        paddingVertical: 8,
-                        paddingHorizontal: 10,
-                        borderRadius: 12,
-                        backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
-                        borderWidth: 1,
-                        borderColor: 'rgba(34,197,94,0.35)',
-                        gap: 8,
-                      }}>
-                      <Text style={{ color: '#22C55E', fontSize: 13.5, fontWeight: '800' }}>
-                        {isRTL ? `${selectedFileIds.length} محدد` : `${selectedFileIds.length} selected`}
-                      </Text>
-                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
-                        {sortedList.length > 0 && (
-                          <TouchableOpacity
-                            onPress={() => handleSelectAllVisibleFiles(sortedList.map((t) => t.id))}
-                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                            <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '700' }}>
-                              {allVisibleSelected
-                                ? isRTL ? 'إلغاء تحديد الكل' : 'Deselect All'
-                                : isRTL ? 'تحديد الكل' : 'Select All'}
-                            </Text>
-                          </TouchableOpacity>
-                        )}
-                        <TouchableOpacity
-                          onPress={handleCancelFilesSelectMode}
-                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                          <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
-                            {isRTL ? 'إلغاء' : 'Cancel'}
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
+                      }}
+                      onPlayTrack={(t, list) => playTrack(t, list)}
+                      onLongPressTrack={openTrackMenu}
+                      selectMode={filesSelectMode}
+                      selectedIds={selectedFileIds}
+                      onToggleSelectTrack={handleToggleSelectFile}
+                      onSelectAllVisible={handleSelectAllVisibleFiles}
+                      onCancelSelectMode={handleCancelFilesSelectMode}
+                      onEnterSelectMode={() => {
+                        setFilesSelectMode(true);
+                        setSelectedFileIds([]);
+                      }}
+                      onRenameTrack={(id, newTitle) => {
+                        persist((prev) => ({
+                          ...prev,
+                          offlineTracks: prev.offlineTracks.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
+                          recentlyPlayed: prev.recentlyPlayed.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
+                          favorites: prev.favorites.map((x) => (x.id === id ? { ...x, title: newTitle } : x)),
+                        }));
+                        if (currentTrack?.id === id) {
+                          setCurrentTrack((prev) => (prev ? { ...prev, title: newTitle } : prev));
+                        }
+                      }}
+                      onDeleteTrack={async (track) => {
+                        if (track.localFileName) {
+                          await NativeStorage.deleteFile(track.localFileName);
+                        }
+                        const cleanOrStrip = (list: Track[]) =>
+                          list
+                            .map((x) => {
+                              const match = x.id === track.id || (track.localFileName && x.localFileName === track.localFileName);
+                              if (!match) return x;
+                              const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
+                              return hasOnline ? { ...x, localPath: undefined, localFileName: undefined, isOffline: false } : null;
+                            })
+                            .filter((x): x is Track => Boolean(x));
+                        if (currentTrackRef.current?.id === track.id) {
+                          if (queueRef.current.length > 1) {
+                            playNextRef.current?.();
+                          } else {
+                            NativeAudio.pause();
+                            isPlayingRef.current = false;
+                            setIsPlaying(false);
+                            currentTrackRef.current = null;
+                            setCurrentTrack(null);
+                            setShowNowPlaying(false);
+                          }
+                        }
+                        persist((prev) => ({
+                          ...prev,
+                          offlineTracks: prev.offlineTracks.filter((x) => x.id !== track.id),
+                          recentlyPlayed: cleanOrStrip(prev.recentlyPlayed),
+                          favorites: cleanOrStrip(prev.favorites),
+                          recentSearchTracks: cleanOrStrip(prev.recentSearchTracks || []),
+                          playlists: prev.playlists.map((pl) => ({ ...pl, tracks: cleanOrStrip(pl.tracks) })),
+                        }));
+                        setSpeedDialTracks((prev) => cleanOrStrip(prev));
+                        setStorageBytes(await NativeStorage.getStorageUsage());
+                      }}
+                    />
                   )}
 
-                  {renderTrackList(sortedList, false, librarySection === 'downloaded', undefined, filesSelectMode, true)}
-                </View>
-              );
-            })()}
-            </Animated.View>
-          </ScrollView>
+                  {librarySection === 'playlists' && (
+                    <View style={{ paddingHorizontal: 16, gap: 12 }}>
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
+                        <TextInput
+                          value={newPlaylistName}
+                          onChangeText={setNewPlaylistName}
+                          placeholder={s.playlistName}
+                          placeholderTextColor="#777"
+                          style={[styles.input, { flex: 1, backgroundColor: theme.card, color: colors.text, textAlign: isRTL ? 'right' : 'left' }]}
+                        />
+                        <TouchableOpacity
+                          onPress={() => {
+                            const n = newPlaylistName.trim();
+                            if (!n) return;
+                            const pl: Playlist = { id: `pl-${Date.now()}`, name: n, description: '', tracks: [] };
+                            persist((prev) => ({ ...prev, playlists: [pl, ...prev.playlists] }));
+                            setNewPlaylistName('');
+                          }}
+                          style={[styles.addBtn, { backgroundColor: theme.accent }]}>
+                          <Text style={{ color: '#FFF', fontWeight: '700' }}>{s.add}</Text>
+                        </TouchableOpacity>
+                      </View>
+                      {state.playlists.map((pl) => (
+                        <TouchableOpacity key={pl.id} onPress={() => openPlaylist(pl)} style={[styles.libRow, { borderBottomColor: theme.border, paddingHorizontal: 0, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                          <Artwork uri={pl.tracks[0]?.artworkURL} videoUri={getTrackVideoThumbUri(pl.tracks[0])} size={50} radius={10} accent={theme.accent} iconSize={20} />
+                          <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                            <Text style={styles.libLabel}>{pl.name}</Text>
+                            <Text style={{ color: '#888', fontSize: 12 }}>{pl.tracks.length} tracks</Text>
+                          </View>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </Animated.View>
+              </ScrollView>
+            );
+          })()}
         </View>
 
         <View style={{ flex: 1, display: tab === 'search' ? 'flex' : 'none' }}>
@@ -7376,6 +7508,75 @@ function AppInner() {
                 )}
               </View>
 
+              {hasSearched && searchResults.length > 0 ? (
+                <VirtualizedTrackList
+                  listRef={searchFlatListRef}
+                  tracks={searchResults}
+                  currentTrackId={currentTrack?.id}
+                  isPlaying={isPlaying}
+                  favoriteIds={favoriteIdSet}
+                  isTrackDownloaded={isTrackDownloaded}
+                  dlProgress={dlProgress}
+                  accent={theme.accent}
+                  isRTL={isRTL}
+                  minimalMeta
+                  searchBadge="YT"
+                  copiedTrackId={copiedTrackId}
+                  onPressTrack={handleSearchListTrackPress}
+                  onOpenMenu={openTrackMenu}
+                  onDownload={startDownload}
+                  onFavorite={toggleFavorite}
+                  onPlayNext={handlePlayNext}
+                  onAddToPlaylist={handleAddToPlaylistRow}
+                  onCopyLink={handleCopyLink}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="interactive"
+                  contentContainerStyle={{
+                    paddingBottom: listBottomPad,
+                    width: '100%',
+                    maxWidth: contentMaxW ? Math.min(contentMaxW, 880) : 880,
+                    alignSelf: 'center',
+                  }}
+                  ListHeaderComponent={
+                    <View>
+                      {ytSearchErr && ytSearchErr !== 'missing_key' && ytSearchErr !== 'youtube_proxy_not_configured' && (
+                        <View style={{ marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#261416', gap: 6 }}>
+                          <Text style={{ color: '#FF99A2', fontSize: 12.5, textAlign: isRTL ? 'right' : 'left', lineHeight: 18 }}>
+                            {ytSearchErr}
+                          </Text>
+                        </View>
+                      )}
+                      {copiedTrackId && (
+                        <View style={{ marginHorizontal: 16, marginBottom: 10, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 10, backgroundColor: '#30D15826', alignSelf: 'center' }}>
+                          <Text style={{ color: '#30D158', fontSize: 12.5, fontWeight: '700' }}>
+                            {isRTL ? 'تم نسخ رابط الأغنية ✓' : 'Link copied to clipboard ✓'}
+                          </Text>
+                        </View>
+                      )}
+                      {instantLibraryMatches.length > 0 && (
+                        <View style={{ marginBottom: 14, width: '100%' }}>
+                          <View
+                            style={{
+                              flexDirection: isRTL ? 'row-reverse' : 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              paddingHorizontal: 16,
+                              paddingBottom: 6,
+                            }}>
+                            <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '800', letterSpacing: 0.2 }}>
+                              {isRTL ? 'من مكتبتك · فوري' : 'From Your Library · Instant'}
+                            </Text>
+                            <Text style={{ color: colors.textMuted, fontSize: 11.5, fontWeight: '600' }}>
+                              {instantLibraryMatches.length}
+                            </Text>
+                          </View>
+                          {renderTrackList(instantLibraryMatches, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true, 'Library')}
+                        </View>
+                      )}
+                    </View>
+                  }
+                />
+              ) : (
               <ScrollView
                 ref={searchScrollRef}
                 keyboardShouldPersistTaps="handled"
@@ -7426,7 +7627,6 @@ function AppInner() {
                 {searching && searchResults.length === 0 ? (
                   <ActivityIndicator color={theme.accent} style={{ marginVertical: 40 }} />
                 ) : hasSearched ? (
-                  searchResults.length === 0 ? (
                     <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
                       <Text style={{ color: colors.textSecondary, textAlign: 'center', fontSize: 16 }}>{s.noResults}</Text>
                       <TouchableOpacity
@@ -7437,11 +7637,6 @@ function AppInner() {
                         </Text>
                       </TouchableOpacity>
                     </View>
-                  ) : (
-                    <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
-                      {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true, 'YT')}
-                    </View>
-                  )
                 ) : (state.recentSearchTracks?.length || 0) > 0 || state.recentSearches.length > 0 ? (
                   <View style={{ paddingTop: 4 }}>
                     {/* Header: Recent searches + Clear */}
@@ -7677,6 +7872,7 @@ function AppInner() {
                   </View>
                 )}
               </ScrollView>
+              )}
             </KeyboardAvoidingView>
           </SafeAreaView>
         </View>
