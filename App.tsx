@@ -143,6 +143,20 @@ import {
   type CustomLyricsMetaEntry,
 } from './src/services/cloudSync';
 import {
+  buildDriveOAuthUrl,
+  buildLyricsDbV3,
+  buildSyncStateV3,
+  downloadDriveAudioWithProgress,
+  downloadDriveCoverToLocal,
+  ensureDriveFolderStructure,
+  exchangeDriveOAuthCode,
+  pullDriveSyncFiles,
+  pushDriveSyncFiles,
+  uploadTrackToDrive,
+  type DriveSyncStatusCode,
+} from './src/services/googleDriveSync';
+import { SyncedTrackActionModal } from './src/components/SyncedTrackActionModal';
+import {
   isPreviewTrack,
   recordListeningTick,
   recordTrackPlay,
@@ -1444,6 +1458,27 @@ function AppInner() {
   const lastTriedCodeRef = useRef('');
   const cloudAuthBusyRef = useRef(false);
   const syncTimerRef = useRef<any>(null);
+  const [driveStatus, setDriveStatus] = useState<{ state: DriveSyncStatusCode; message: string | null }>({
+    state: 'needs_drive_auth',
+    message: null,
+  });
+  const [driveUploadState, setDriveUploadState] = useState<{
+    active: boolean;
+    done: number;
+    total: number;
+    currentTitle: string;
+  }>({ active: false, done: 0, total: 0, currentTitle: '' });
+  const driveUploadBusyRef = useRef(false);
+  const driveSyncFileIdsRef = useRef<{ syncStateFileId?: string; lyricsDbFileId?: string }>({});
+  const [showDriveAuthModal, setShowDriveAuthModal] = useState(false);
+  const [driveClientIdDraft, setDriveClientIdDraft] = useState(() => FastKV.getString('idmusic_drive_client_id_v1') || '');
+  const [driveTokenDraft, setDriveTokenDraft] = useState('');
+  const [driveAuthBusy, setDriveAuthBusy] = useState(false);
+  const [driveAuthError, setDriveAuthError] = useState<string | null>(null);
+  const [syncedPromptTrack, setSyncedPromptTrack] = useState<Track | null>(null);
+  const [syncedPromptDownloading, setSyncedPromptDownloading] = useState(false);
+  const [syncedPromptProgress, setSyncedPromptProgress] = useState(0);
+  const [syncedPromptError, setSyncedPromptError] = useState<string | null>(null);
 
   const { width: winW, height: winH } = useWindowDimensions();
   const isTablet = winW >= 768;
@@ -1779,6 +1814,33 @@ function AppInner() {
     };
   }, [saveCustomLyricsMeta]);
 
+  const buildDrivePayloadsForState = useCallback(
+    (st: PersistedState, extras: CloudSyncV2Extras) => {
+      const now = Date.now();
+      const pinnedTs = Number(FastKV.getString(PINNED_TS_KEY) || 0) || now;
+      const orderTs = Number(FastKV.getString(LIB_CAT_ORDER_TS_KEY) || 0) || now;
+      const syncState = buildSyncStateV3({
+        state: st,
+        pinnedTracks: pinnedTracksRef.current || [],
+        pinnedUpdatedAt: pinnedTs,
+        libraryTabOrder: normalizeLibraryCatOrder(libOrderRef.current),
+        libraryTabOrderUpdatedAt: orderTs,
+        recentlyPlayedUpdatedAt: now,
+        favoritesUpdatedAt: now,
+        playlistsUpdatedAt: now,
+      });
+      syncState.removedRecentlyPlayed = removedRecentlyPlayedRef.current;
+      const lyricsDb = buildLyricsDbV3({
+        customLyrics: st.customLyrics || {},
+        customLyricsMeta: extras.customLyricsMeta || customLyricsMetaRef.current || {},
+        lrcEntries: extras.lrcCacheEntries || {},
+        offsets: extras.lyricOffsets || {},
+      });
+      return { syncState, lyricsDb };
+    },
+    [],
+  );
+
   const scheduleCloudPush = useCallback((snapshotOverride?: PersistedState) => {
     if (!cloudSessionRef.current) return;
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
@@ -1788,6 +1850,7 @@ function AppInner() {
       const targetState = snapshotOverride || stateRef.current;
       const extras = await buildCloudSyncV2Extras(targetState);
       const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(targetState), extras);
+      let activeSes = ses;
       if (res?.authExpired) {
         const ar = stateRef.current.language === 'ar';
         setCloudMsg(
@@ -1799,11 +1862,31 @@ function AppInner() {
         const ar = stateRef.current.language === 'ar';
         setCloudMsg(ar ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
       } else if (res && !res.error) {
-        setCloudSession(res.session);
+        activeSes = res.session;
+        setCloudSession(activeSes);
         setCloudMsg(null);
       }
+
+      if (activeSes.driveAccessToken || activeSes.driveRefreshToken) {
+        const { syncState, lyricsDb } = buildDrivePayloadsForState(targetState, extras);
+        const dRes = await pushDriveSyncFiles(activeSes, syncState, lyricsDb, driveSyncFileIdsRef.current);
+        if (dRes.error) {
+          const ar = stateRef.current.language === 'ar';
+          setDriveStatus({
+            state: dRes.error.status,
+            message: ar ? dRes.error.messageAr : dRes.error.messageEn,
+          });
+        } else {
+          driveSyncFileIdsRef.current = {
+            syncStateFileId: dRes.syncStateFileId || driveSyncFileIdsRef.current.syncStateFileId,
+            lyricsDbFileId: dRes.lyricsDbFileId || driveSyncFileIdsRef.current.lyricsDbFileId,
+          };
+          setCloudSession(dRes.session);
+          setDriveStatus({ state: 'ok', message: null });
+        }
+      }
     }, 2500);
-  }, [buildCloudSyncPayload, buildCloudSyncV2Extras]);
+  }, [buildCloudSyncPayload, buildCloudSyncV2Extras, buildDrivePayloadsForState]);
 
   useEffect(() => {
     return subscribeLyricsChanged(() => {
@@ -1834,11 +1917,18 @@ function AppInner() {
   ): Promise<{
     session: CloudSession;
     queuedCount: number;
-    summary?: { lyricsCount: number; pinsCount: number; recentCount: number };
+    summary?: {
+      lyricsCount: number;
+      pinsCount: number;
+      recentCount: number;
+      tracksOnDriveCount: number;
+      totalOfflineCount: number;
+    };
     error?: string;
     authExpired?: boolean;
   } | null> => {
     lastCloudPullRef.current = Date.now();
+    const ar = stateRef.current.language === 'ar';
     const pulled = await pullLibraryFromCloud(ses);
     if (!pulled) return null;
     if (pulled.error) {
@@ -1852,16 +1942,62 @@ function AppInner() {
     let activeSes = pulled.session || ses;
     setCloudSession(activeSes);
 
+    // Pull from Google Drive ID Music Cloud if Drive token is present
+    let driveSyncState: any = null;
+    let driveLyricsDb: any = null;
+    let driveOk = false;
+    if (activeSes.driveAccessToken || activeSes.driveRefreshToken) {
+      const dp = await pullDriveSyncFiles(activeSes);
+      activeSes = dp.session;
+      setCloudSession(activeSes);
+      if (dp.error) {
+        setDriveStatus({
+          state: dp.error.status,
+          message: ar ? dp.error.messageAr : dp.error.messageEn,
+        });
+      } else {
+        driveOk = true;
+        driveSyncFileIdsRef.current = {
+          syncStateFileId: dp.syncStateFileId,
+          lyricsDbFileId: dp.lyricsDbFileId,
+        };
+        driveSyncState = dp.syncState;
+        driveLyricsDb = dp.lyricsDb;
+        setDriveStatus({ state: 'ok', message: null });
+      }
+    } else {
+      setDriveStatus({
+        state: 'needs_drive_auth',
+        message: ar
+          ? 'صلاحية Google Drive غير مفعّلة — اضغط «تفعيل صلاحية Google Drive».'
+          : 'Google Drive permission needed — tap Grant Drive Access.',
+      });
+    }
+
     let mergedSnapshot: PersistedState = stateRef.current;
     let finalPins = pinnedTracksRef.current || [];
 
-    if (pulled.state) {
+    const remote = pulled.state || (driveSyncState || driveLyricsDb ? ({} as any) : null);
+    if (remote) {
       const prev = stateRef.current;
-      const remote = pulled.state;
       const uid = activeSes.uid || null;
 
-      // Local/downloaded files are strictly device-only; attach local paths if physically present on THIS device
-      const localTracks = prev.offlineTracks || [];
+      // Merge trackCatalog from Drive onto localTracks so driveAudioFileId / driveCoverFileId propagate
+      const catalogValues = Object.values((driveSyncState?.trackCatalog || {}) as Record<string, Track>);
+      const localTracks = (prev.offlineTracks || []).map((lt) => {
+        const catMatch =
+          (lt.id && driveSyncState?.trackCatalog?.[lt.id]) ||
+          catalogValues.find((ct) => tracksMatchByIdentity(ct, lt));
+        if (catMatch) {
+          return {
+            ...lt,
+            driveAudioFileId: lt.driveAudioFileId || catMatch.driveAudioFileId,
+            driveCoverFileId: lt.driveCoverFileId || catMatch.driveCoverFileId,
+            remoteArtworkURL: lt.remoteArtworkURL || catMatch.remoteArtworkURL,
+          };
+        }
+        return lt;
+      });
       const localById = new Map<string, Track>();
       for (const lt of localTracks) {
         if (lt?.id && (lt.localPath || lt.localFileName)) {
@@ -1870,24 +2006,63 @@ function AppInner() {
       }
 
       const sanitizeSyncedTrack = (t: Track): Track => {
+        const catMatch =
+          (t?.id && driveSyncState?.trackCatalog?.[t.id]) ||
+          catalogValues.find((ct) => tracksMatchByIdentity(ct, t));
+        const enriched: Track = catMatch
+          ? {
+              ...t,
+              driveAudioFileId: t.driveAudioFileId || catMatch.driveAudioFileId,
+              driveCoverFileId: t.driveCoverFileId || catMatch.driveCoverFileId,
+              remoteArtworkURL: t.remoteArtworkURL || catMatch.remoteArtworkURL,
+            }
+          : t;
         const localCopy =
-          (t?.id ? localById.get(t.id) : undefined) ||
-          findMatchingOfflineTrack(t, localTracks);
+          (enriched?.id ? localById.get(enriched.id) : undefined) ||
+          findMatchingOfflineTrack(enriched, localTracks);
         if (localCopy) {
-          const { filePath: _fp, ...rest } = t as Track & { filePath?: string };
+          const { filePath: _fp, ...rest } = enriched as Track & { filePath?: string };
           return {
             ...rest,
             localPath: localCopy.localPath,
             localFileName: localCopy.localFileName,
             ...(localCopy.artworkURL ? { artworkURL: localCopy.artworkURL } : {}),
+            driveAudioFileId: localCopy.driveAudioFileId || rest.driveAudioFileId,
+            driveCoverFileId: localCopy.driveCoverFileId || rest.driveCoverFileId,
             isOffline: true,
           };
         }
-        return stripLocalFields(t);
+        return stripLocalFields(enriched);
       };
 
-      // 1. Merge LRC synced cache & timing offsets safely by updatedAt
-      await mergeLyricsCloudSnapshot(remote.lrcCacheEntries, remote.lyricOffsets);
+      // 1. Merge LRC synced cache & timing offsets safely by updatedAt (cloudSync + Drive lyrics-db.json)
+      const driveLrcMap: Record<string, any> = {};
+      if (driveLyricsDb?.entries && typeof driveLyricsDb.entries === 'object') {
+        for (const [k, e] of Object.entries(driveLyricsDb.entries as Record<string, any>)) {
+          if (!k || !e || e.deleted) continue;
+          driveLrcMap[k] = {
+            ...(e.rawSynced ? { rawSynced: e.rawSynced } : {}),
+            ...(e.plain ? { plain: e.plain } : {}),
+            ...(e.text && !e.rawSynced && !e.plain
+              ? /\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/.test(e.text)
+                ? { rawSynced: e.text }
+                : { plain: e.text }
+              : {}),
+            src: e.src || 'custom',
+            title: e.title,
+            artist: e.artist,
+            youtubeVideoId: e.youtubeVideoId,
+            driveAudioFileId: e.driveAudioFileId,
+            titleNorm: e.titleNorm,
+            artistNorm: e.artistNorm,
+            ts: e.updatedAt || Date.now(),
+          };
+        }
+      }
+      await mergeLyricsCloudSnapshot(
+        { ...(remote.lrcCacheEntries || {}), ...driveLrcMap },
+        { ...(remote.lyricOffsets || {}), ...(driveLyricsDb?.offsets || {}) },
+      );
 
       // 2. Union-merge customLyricsMeta by updatedAt (never lose user-added lyrics!)
       const now = Date.now();
@@ -1897,19 +2072,35 @@ function AppInner() {
           mergedMeta[k] = { text: txt, updatedAt: now };
         }
       }
-      if (remote.customLyricsMeta && typeof remote.customLyricsMeta === 'object') {
-        for (const [k, rEntry] of Object.entries(remote.customLyricsMeta)) {
+      const mergeMetaSource = (srcMeta?: Record<string, any>) => {
+        if (!srcMeta || typeof srcMeta !== 'object') return;
+        for (const [k, rEntry] of Object.entries(srcMeta)) {
           if (!k || !rEntry) continue;
           const lEntry = mergedMeta[k];
+          const textVal = rEntry.text || rEntry.rawSynced || rEntry.plain || '';
+          const normalizedEntry: CustomLyricsMetaEntry = {
+            text: textVal,
+            updatedAt: rEntry.updatedAt || now,
+            ...(rEntry.deleted ? { deleted: true } : {}),
+            ...(rEntry.title ? { title: rEntry.title } : {}),
+            ...(rEntry.artist ? { artist: rEntry.artist } : {}),
+            ...(rEntry.youtubeVideoId ? { youtubeVideoId: rEntry.youtubeVideoId } : {}),
+            ...(rEntry.driveAudioFileId ? { driveAudioFileId: rEntry.driveAudioFileId } : {}),
+            ...(rEntry.titleNorm ? { titleNorm: rEntry.titleNorm } : {}),
+            ...(rEntry.artistNorm ? { artistNorm: rEntry.artistNorm } : {}),
+          };
           if (!lEntry) {
-            if (!rEntry.deleted || rEntry.updatedAt > 0) mergedMeta[k] = rEntry;
-          } else if ((rEntry.updatedAt || 0) > (lEntry.updatedAt || 0)) {
-            if (rEntry.deleted || (rEntry.text && rEntry.text.trim().length > 0)) {
-              mergedMeta[k] = rEntry;
+            if (!normalizedEntry.deleted || normalizedEntry.updatedAt > 0) mergedMeta[k] = normalizedEntry;
+          } else if ((normalizedEntry.updatedAt || 0) > (lEntry.updatedAt || 0)) {
+            if (normalizedEntry.deleted || (normalizedEntry.text && normalizedEntry.text.trim().length > 0)) {
+              mergedMeta[k] = normalizedEntry;
             }
           }
         }
-      }
+      };
+      mergeMetaSource(remote.customLyricsMeta);
+      mergeMetaSource(driveLyricsDb?.entries);
+
       if (remote.customLyrics && typeof remote.customLyrics === 'object') {
         for (const [k, txt] of Object.entries(remote.customLyrics)) {
           if (k && typeof txt === 'string' && txt.trim() && !mergedMeta[k]) {
@@ -1935,7 +2126,7 @@ function AppInner() {
           });
         }
       }
-      for (const p of remote.playlists || []) {
+      for (const p of [...(remote.playlists || []), ...(driveSyncState?.playlists?.items || [])]) {
         if (p?.id && !pMap.has(p.id)) {
           pMap.set(p.id, {
             ...p,
@@ -1950,7 +2141,7 @@ function AppInner() {
         const key = getTrackIdentityKey(t);
         if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
       }
-      for (const t of remote.favorites || []) {
+      for (const t of [...(remote.favorites || []), ...(driveSyncState?.favorites?.tracks || [])]) {
         const key = getTrackIdentityKey(t);
         if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
       }
@@ -1958,10 +2149,12 @@ function AppInner() {
 
       // 4. Merge removedRecentlyPlayed tombstones & recentlyPlayed by canonical identity
       const mergedTombstones: Record<string, number> = { ...(removedRecentlyPlayedRef.current || {}) };
-      if (remote.removedRecentlyPlayed && typeof remote.removedRecentlyPlayed === 'object') {
-        for (const [k, ts] of Object.entries(remote.removedRecentlyPlayed)) {
-          if (typeof ts === 'number' && ts > (mergedTombstones[k] || 0)) {
-            mergedTombstones[k] = ts;
+      for (const srcTomb of [remote.removedRecentlyPlayed, driveSyncState?.removedRecentlyPlayed]) {
+        if (srcTomb && typeof srcTomb === 'object') {
+          for (const [k, ts] of Object.entries(srcTomb)) {
+            if (typeof ts === 'number' && ts > (mergedTombstones[k] || 0)) {
+              mergedTombstones[k] = ts;
+            }
           }
         }
       }
@@ -1976,15 +2169,22 @@ function AppInner() {
         return false;
       };
 
-      const rpCombined = [...(prev.recentlyPlayed || []), ...(remote.recentlyPlayed || [])]
+      const rpCombined = [
+        ...(prev.recentlyPlayed || []),
+        ...(remote.recentlyPlayed || []),
+        ...(driveSyncState?.recentlyPlayed?.tracks || []),
+      ]
         .map(sanitizeSyncedTrack)
         .filter((t) => !isTombstonedRecent(t));
       const mergedRecentlyPlayed = dedupeTracksByIdentity(rpCombined, true).slice(0, 60);
 
-      // 5. Merge Speed Dial pins by updatedAt (never overwrite non-empty pins with empty unless newer)
+      // 5. Merge Speed Dial pins by updatedAt (NEVER drop synced pins just because not local)
       const localPins = pinnedTracksRef.current || [];
       const localPinTs = Number(FastKV.getString(PINNED_TS_KEY) || 0) || 0;
-      const remotePinObj = remote.pinnedSpeedDial;
+      const remotePinObj =
+        (driveSyncState?.pinnedSpeedDial?.tracks?.length || 0) > (remote.pinnedSpeedDial?.tracks?.length || 0)
+          ? driveSyncState.pinnedSpeedDial
+          : remote.pinnedSpeedDial || driveSyncState?.pinnedSpeedDial;
       if (remotePinObj && Array.isArray(remotePinObj.tracks)) {
         const remotePinTs = Number(remotePinObj.updatedAt || 0) || 0;
         const shouldTakeRemotePins =
@@ -1996,12 +2196,14 @@ function AppInner() {
           setPinnedTracks(finalPins);
           try { FastKV.set(PINNED_TS_KEY, String(remotePinTs || now)); } catch {}
           await savePinnedTracks(finalPins, uid);
+        } else if (localPins.length > 0) {
+          finalPins = localPins.map(sanitizeSyncedTrack);
         }
       }
 
       // 6. Merge Library tab order by updatedAt
       const localOrderTs = Number(FastKV.getString(LIB_CAT_ORDER_TS_KEY) || 0) || 0;
-      const remoteOrderObj = remote.libraryTabOrder;
+      const remoteOrderObj = remote.libraryTabOrder || driveSyncState?.libraryTabOrder;
       if (remoteOrderObj && Array.isArray(remoteOrderObj.order) && remoteOrderObj.order.length > 0) {
         const remoteOrderTs = Number(remoteOrderObj.updatedAt || 0) || 0;
         if (remoteOrderTs > localOrderTs) {
@@ -2048,6 +2250,25 @@ function AppInner() {
         activeSes = pushed.session;
         setCloudSession(activeSes);
       }
+
+      if (driveOk && (activeSes.driveAccessToken || activeSes.driveRefreshToken)) {
+        const { syncState, lyricsDb } = buildDrivePayloadsForState(mergedSnapshot, extras);
+        const dPush = await pushDriveSyncFiles(activeSes, syncState, lyricsDb, driveSyncFileIdsRef.current);
+        if (dPush.error) {
+          setDriveStatus({
+            state: dPush.error.status,
+            message: ar ? dPush.error.messageAr : dPush.error.messageEn,
+          });
+        } else {
+          driveSyncFileIdsRef.current = {
+            syncStateFileId: dPush.syncStateFileId || driveSyncFileIdsRef.current.syncStateFileId,
+            lyricsDbFileId: dPush.lyricsDbFileId || driveSyncFileIdsRef.current.lyricsDbFileId,
+          };
+          activeSes = dPush.session;
+          setCloudSession(activeSes);
+          setDriveStatus({ state: 'ok', message: null });
+        }
+      }
     }
 
     const { lrcEntries } = await exportLyricsCloudSnapshot();
@@ -2055,6 +2276,8 @@ function AppInner() {
       Object.keys(mergedSnapshot.customLyrics || {}).length,
       Object.keys(lrcEntries || {}).length,
     );
+    const totalOfflineCount = (mergedSnapshot.offlineTracks || []).length;
+    const tracksOnDriveCount = (mergedSnapshot.offlineTracks || []).filter((t) => Boolean(t.driveAudioFileId)).length;
     return {
       session: activeSes,
       queuedCount: 0,
@@ -2062,15 +2285,76 @@ function AppInner() {
         lyricsCount,
         pinsCount: finalPins.length,
         recentCount: (mergedSnapshot.recentlyPlayed || []).length,
+        tracksOnDriveCount,
+        totalOfflineCount,
       },
     };
   }, [
     buildCloudSyncPayload,
     buildCloudSyncV2Extras,
+    buildDrivePayloadsForState,
     getDefaultLibraryTab,
     saveCustomLyricsMeta,
+    saveRemovedRecentlyPlayed,
     stripLocalFields,
   ]);
+
+  const runDriveBackgroundUpload = useCallback(async () => {
+    const ses = cloudSessionRef.current;
+    if (!ses || (!ses.driveAccessToken && !ses.driveRefreshToken) || driveUploadBusyRef.current) return;
+    const pending = (stateRef.current.offlineTracks || []).filter(
+      (t) => Boolean(t.localPath) && !t.driveAudioFileId,
+    );
+    if (pending.length === 0) return;
+
+    driveUploadBusyRef.current = true;
+    const ar = stateRef.current.language === 'ar';
+    setDriveUploadState({ active: true, done: 0, total: pending.length, currentTitle: pending[0]?.title || '' });
+    let activeSes = ses;
+    try {
+      for (let i = 0; i < pending.length; i++) {
+        const track = pending[i];
+        setDriveUploadState({
+          active: true,
+          done: i,
+          total: pending.length,
+          currentTitle: cleanTrackTitle(track.title) || track.title,
+        });
+        const up = await uploadTrackToDrive(activeSes, track);
+        activeSes = up.session;
+        setCloudSession(activeSes);
+        if (up.error) {
+          setDriveStatus({
+            state: up.error.status,
+            message: ar ? up.error.messageAr : up.error.messageEn,
+          });
+          if (up.error.status === 'auth_expired' || up.error.status === 'insufficient_scope' || up.error.status === 'drive_api_disabled') {
+            break;
+          }
+          continue;
+        }
+        if (up.driveAudioFileId || up.driveCoverFileId) {
+          setDriveStatus({ state: 'ok', message: null });
+          persist((prev) => ({
+            ...prev,
+            offlineTracks: prev.offlineTracks.map((x) =>
+              x.id === track.id
+                ? {
+                    ...x,
+                    ...(up.driveAudioFileId ? { driveAudioFileId: up.driveAudioFileId } : {}),
+                    ...(up.driveCoverFileId ? { driveCoverFileId: up.driveCoverFileId } : {}),
+                  }
+                : x,
+            ),
+          }));
+        }
+      }
+    } finally {
+      driveUploadBusyRef.current = false;
+      setDriveUploadState({ active: false, done: 0, total: 0, currentTitle: '' });
+      scheduleCloudPush();
+    }
+  }, [persist, scheduleCloudPush]);
 
   const reconcileCloudRef = useRef(reconcileAndSyncCloud);
   reconcileCloudRef.current = reconcileAndSyncCloud;
@@ -2091,7 +2375,62 @@ function AppInner() {
     return { ...onlineOnly, isOffline: false };
   }, []);
 
-  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean }) => {
+  const handleDownloadSyncedFromDrive = useCallback(async (tr: Track) => {
+    const ses = cloudSessionRef.current;
+    const ar = stateRef.current.language === 'ar';
+    if (!tr.driveAudioFileId || !ses || (!ses.driveAccessToken && !ses.driveRefreshToken)) {
+      setSyncedPromptTrack(null);
+      setDownloadSheetTrack(tr);
+      return;
+    }
+    setSyncedPromptDownloading(true);
+    setSyncedPromptProgress(0);
+    setSyncedPromptError(null);
+    try {
+      const dlId = `drive_${tr.id}_${Date.now()}`;
+      const res = await downloadDriveAudioWithProgress(
+        ses,
+        tr.driveAudioFileId,
+        dlId,
+        'm4a',
+        (pct) => setSyncedPromptProgress(pct),
+      );
+      setCloudSession(res.session);
+      if (res.error || !res.localPath) {
+        setSyncedPromptError(ar ? (res.error?.messageAr || 'فشل التنزيل من Drive') : (res.error?.messageEn || 'Drive download failed'));
+        return;
+      }
+      let localArt = tr.remoteArtworkURL || tr.artworkURL;
+      if (tr.driveCoverFileId) {
+        const cRes = await downloadDriveCoverToLocal(res.session, tr.driveCoverFileId, tr.id);
+        setCloudSession(cRes.session);
+        if (cRes.localUri) localArt = cRes.localUri;
+      }
+      const cleanPath = res.localPath.replace(/^file:\/\//i, '');
+      const fileName = cleanPath.split('/').pop() || `${tr.id}.m4a`;
+      const newTrack: Track = {
+        ...tr,
+        localPath: res.localPath.startsWith('file://') ? res.localPath : `file://${res.localPath}`,
+        localFileName: fileName,
+        artworkURL: localArt,
+        isOffline: true,
+        isDownloadable: false,
+        addedAt: Date.now(),
+      };
+      persist((prev) => ({
+        ...prev,
+        offlineTracks: [newTrack, ...prev.offlineTracks.filter((x) => !tracksMatchByIdentity(x, newTrack))],
+      }));
+      setSyncedPromptTrack(null);
+      showToast(ar ? 'تم تنزيل الأغنية من ID Music Cloud ✓' : 'Downloaded from ID Music Cloud ✓');
+    } catch (e: any) {
+      setSyncedPromptError(String(e?.message || 'Download failed'));
+    } finally {
+      setSyncedPromptDownloading(false);
+    }
+  }, [persist, showToast]);
+
+  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean }) => {
     const seq = ++ytResolveSeqRef.current;
     const baseResolved = resolveTrack(track);
     const fresh: Track = options?.forceOriginal
@@ -2172,6 +2511,13 @@ function AppInner() {
     setYtExpanded(false);
     const playURL = fresh.localPath || fresh.streamURL || fresh.downloadURL;
     if (!playURL) {
+      if (!silent && !options?.directOnlinePlay) {
+        setSyncedPromptError(null);
+        setSyncedPromptDownloading(false);
+        setSyncedPromptProgress(0);
+        setSyncedPromptTrack(fresh);
+        return;
+      }
       if (fresh.youtubeVideoId) {
         NativeAudio.pause();
         setIsPlaying(false);
@@ -3149,6 +3495,58 @@ function AppInner() {
         }
         return;
       }
+      // Handle idmusic://drive-auth?access_token=... or ?code=...
+      if (/^idmusic:\/\/drive-auth/i.test(rawUrl)) {
+        const tokMatch = rawUrl.match(/[#?&]access_token=([^&]+)/i);
+        const expMatch = rawUrl.match(/[#?&]expires_in=(\d+)/i);
+        const codeM = rawUrl.match(/[?&]code=([^&]+)/i);
+        const ses = cloudSessionRef.current;
+        if (ses && tokMatch?.[1]) {
+          const accessToken = decodeURIComponent(tokMatch[1]);
+          const expiresIn = expMatch?.[1] ? Number(expMatch[1]) : 3600;
+          const updated: CloudSession = {
+            ...ses,
+            driveAccessToken: accessToken,
+            driveTokenExpiresAt: Date.now() + expiresIn * 1000,
+            driveScopeGranted: true,
+          };
+          await saveCloudSession(updated);
+          setCloudSession(updated);
+          setDriveStatus({ state: 'ok', message: null });
+          setShowDriveAuthModal(false);
+          reconcileAndSyncCloud(updated, true).then(() => runDriveBackgroundUpload());
+          showToast(stateRef.current.language === 'ar' ? 'تم تفعيل Google Drive ✓' : 'Google Drive connected ✓');
+        } else if (ses && codeM?.[1]) {
+          const codeVal = decodeURIComponent(codeM[1]);
+          const clientId = driveClientIdDraft.trim() || ses.driveClientId || '';
+          if (clientId) {
+            try {
+              const ex = await exchangeDriveOAuthCode({
+                code: codeVal,
+                clientId,
+                redirectUri: 'idmusic://drive-auth',
+              });
+              const updated: CloudSession = {
+                ...ses,
+                driveAccessToken: ex.accessToken,
+                driveRefreshToken: ex.refreshToken || ses.driveRefreshToken,
+                driveTokenExpiresAt: Date.now() + ex.expiresIn * 1000,
+                driveScopeGranted: true,
+                driveClientId: clientId,
+              };
+              await saveCloudSession(updated);
+              setCloudSession(updated);
+              setDriveStatus({ state: 'ok', message: null });
+              setShowDriveAuthModal(false);
+              reconcileAndSyncCloud(updated, true).then(() => runDriveBackgroundUpload());
+              showToast(stateRef.current.language === 'ar' ? 'تم تفعيل Google Drive ✓' : 'Google Drive connected ✓');
+            } catch (e: any) {
+              setDriveAuthError(String(e?.message || 'OAuth exchange failed'));
+            }
+          }
+        }
+        return;
+      }
       // Handle idmusic://pair?code=XXXXXX, idmusic://auth?code=XXXXXX, idmusic://login?code=XXXXXX, /pair/XXXXXX
       const codeMatch = rawUrl.match(/[?&](?:code|pair_code)=(\d{6})\b|\/(?:pair|auth|login)\/(\d{6})\b/i);
       const code = codeMatch?.[1] || codeMatch?.[2] || '';
@@ -3158,7 +3556,7 @@ function AppInner() {
         await completeGoogleCodeLogin(code);
       }
     },
-    [completeGoogleCodeLogin, consumeIncomingItems, showToast],
+    [completeGoogleCodeLogin, consumeIncomingItems, driveClientIdDraft, reconcileAndSyncCloud, runDriveBackgroundUpload, showToast],
   );
 
   useEffect(() => {
@@ -7360,63 +7758,166 @@ function AppInner() {
                         </Text>
                       </SpringPressable>
                     </View>
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                      <Text numberOfLines={2} style={{ flex: 1, color: colors.textSecondary, fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
-                        {cloudSession.lastSyncedAt
-                          ? `${isRTL ? 'آخر مزامنة:' : 'Last synced:'} ${new Date(cloudSession.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                          : (isRTL ? 'جاهز للمزامنة بين أجهزتك' : 'Ready to sync across your devices')}
-                      </Text>
-                      <SpringPressable
-                        pressScale={0.94}
-                        disabled={cloudBusy}
-                        onPress={async () => {
-                          const ses = cloudSessionRef.current;
-                          if (!ses || cloudBusy) return;
-                          setCloudBusy(true);
-                          setCloudMsg(null);
-                          try {
-                            const res = await reconcileAndSyncCloud(ses, true);
-                            if (!res) {
-                              setCloudMsg(isRTL ? 'تعذّر الاتصال بالسحابة. تحقّق من الإنترنت.' : 'Could not reach Cloud Sync. Check connection.');
-                            } else if (res.authExpired) {
-                              setCloudMsg(
-                                isRTL
-                                  ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
-                                  : 'Google session expired — please sign out and sign in again.',
-                              );
-                            } else if (res.error) {
-                              setCloudMsg(isRTL ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
-                            } else if (res.summary) {
-                              const { lyricsCount, pinsCount, recentCount } = res.summary;
-                              setCloudMsg(
-                                isRTL
-                                  ? `تمت المزامنة ✓ · الكلمات: ${lyricsCount} · المثبّتة: ${pinsCount} · الحديثة: ${recentCount}`
-                                  : `Synced ✓ · Lyrics: ${lyricsCount} · Pins: ${pinsCount} · Recent: ${recentCount}`,
-                              );
-                            }
-                          } catch (e: any) {
-                            setCloudMsg(String(e?.message || 'Sync failed'));
-                          } finally {
-                            setCloudBusy(false);
-                          }
-                        }}
-                        style={{
-                          paddingHorizontal: 14,
-                          paddingVertical: 7,
-                          borderRadius: 999,
-                          backgroundColor: theme.accent,
-                          flexDirection: isRTL ? 'row-reverse' : 'row',
-                          alignItems: 'center',
-                          gap: 6,
-                          flexShrink: 0,
-                        }}>
-                        {cloudBusy ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : null}
-                        <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
-                          {cloudBusy ? (isRTL ? 'جاري المزامنة...' : 'Syncing...') : (isRTL ? 'مزامنة الآن' : 'Sync Now')}
+                    {/* Google Drive (ID Music Cloud) Dashboard */}
+                    <View
+                      style={{
+                        borderRadius: 14,
+                        padding: 12,
+                        backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.035)',
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
+                        gap: 8,
+                      }}>
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                          <SFSymbol
+                            name={driveStatus.state === 'ok' && cloudSession.driveAccessToken ? 'checkmark.icloud.fill' : 'exclamationmark.icloud.fill'}
+                            size={16}
+                            color={driveStatus.state === 'ok' && cloudSession.driveAccessToken ? '#30D158' : '#FF9F0A'}
+                          />
+                          <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
+                            {driveStatus.state === 'ok' && cloudSession.driveAccessToken
+                              ? (isRTL ? 'متصل بـ ID Music Cloud ✓' : 'Connected to ID Music Cloud ✓')
+                              : (isRTL ? 'يحتاج صلاحية Google Drive' : 'Needs Drive Permission')}
+                          </Text>
+                        </View>
+                        <Text style={{ color: colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                          {cloudSession.lastSyncedAt
+                            ? `${new Date(cloudSession.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                            : ''}
                         </Text>
-                      </SpringPressable>
+                      </View>
+
+                      {(() => {
+                        const onDrive = (state.offlineTracks || []).filter((t) => Boolean(t.driveAudioFileId)).length;
+                        const totalOff = (state.offlineTracks || []).length;
+                        const lyricsCnt = Object.keys(state.customLyrics || {}).length;
+                        const pinsCnt = (pinnedTracks || []).length;
+                        return (
+                          <Text style={{ color: colors.textSecondary, fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
+                            {isRTL
+                              ? `على Drive: ${onDrive} / ${totalOff} · الكلمات: ${lyricsCnt} · المثبّتة: ${pinsCnt}`
+                              : `Tracks on Drive: ${onDrive} / ${totalOff} · Lyrics: ${lyricsCnt} · Pins: ${pinsCnt}`}
+                          </Text>
+                        );
+                      })()}
+
+                      {driveStatus.message ? (
+                        <Text style={{ color: isDark ? '#FF9F0A' : '#B25000', fontSize: 11.5, textAlign: isRTL ? 'right' : 'left' }}>
+                          {`${driveStatus.state !== 'ok' ? `[${driveStatus.state}] ` : ''}${driveStatus.message}`}
+                        </Text>
+                      ) : null}
+
+                      {driveUploadState.active ? (
+                        <View style={{ gap: 4 }}>
+                          <Text numberOfLines={1} style={{ color: theme.accent, fontSize: 11.5, fontWeight: '600', textAlign: isRTL ? 'right' : 'left' }}>
+                            {isRTL
+                              ? `جاري الرفع (${driveUploadState.done + 1}/${driveUploadState.total}): ${driveUploadState.currentTitle}`
+                              : `Uploading (${driveUploadState.done + 1}/${driveUploadState.total}): ${driveUploadState.currentTitle}`}
+                          </Text>
+                          <View style={{ height: 4, borderRadius: 2, backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)', overflow: 'hidden' }}>
+                            <View
+                              style={{
+                                height: 4,
+                                width: `${Math.round(((driveUploadState.done + 0.5) / Math.max(1, driveUploadState.total)) * 100)}%`,
+                                backgroundColor: theme.accent,
+                              }}
+                            />
+                          </View>
+                        </View>
+                      ) : null}
+
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 }}>
+                        {(driveStatus.state !== 'ok' || !cloudSession.driveAccessToken) && (
+                          <SpringPressable
+                            pressScale={0.95}
+                            onPress={() => {
+                              setDriveAuthError(null);
+                              setShowDriveAuthModal(true);
+                            }}
+                            style={{
+                              paddingHorizontal: 12,
+                              paddingVertical: 7,
+                              borderRadius: 999,
+                              backgroundColor: isDark ? 'rgba(255,159,10,0.20)' : 'rgba(255,149,0,0.15)',
+                            }}>
+                            <Text style={{ color: isDark ? '#FF9F0A' : '#B25000', fontWeight: '700', fontSize: 12.5 }}>
+                              {isRTL ? 'تفعيل صلاحية Google Drive' : 'Grant Drive Access'}
+                            </Text>
+                          </SpringPressable>
+                        )}
+
+                        <SpringPressable
+                          pressScale={0.95}
+                          disabled={driveUploadState.active}
+                          onPress={() => {
+                            if (!cloudSession.driveAccessToken && !cloudSession.driveRefreshToken) {
+                              setDriveAuthError(null);
+                              setShowDriveAuthModal(true);
+                              return;
+                            }
+                            runDriveBackgroundUpload();
+                          }}
+                          style={{
+                            paddingHorizontal: 12,
+                            paddingVertical: 7,
+                            borderRadius: 999,
+                            backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.07)',
+                          }}>
+                          <Text style={{ color: colors.text, fontWeight: '600', fontSize: 12.5 }}>
+                            {isRTL ? 'رفع الأغاني المحمّلة إلى Drive' : 'Upload Offline Tracks to Drive'}
+                          </Text>
+                        </SpringPressable>
+
+                        <SpringPressable
+                          pressScale={0.94}
+                          disabled={cloudBusy}
+                          onPress={async () => {
+                            const ses = cloudSessionRef.current;
+                            if (!ses || cloudBusy) return;
+                            setCloudBusy(true);
+                            setCloudMsg(null);
+                            try {
+                              const res = await reconcileAndSyncCloud(ses, true);
+                              if (!res) {
+                                setCloudMsg(isRTL ? 'تعذّر الاتصال بالسحابة. تحقّق من الإنترنت.' : 'Could not reach Cloud Sync. Check connection.');
+                              } else if (res.authExpired) {
+                                setCloudMsg(
+                                  isRTL
+                                    ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
+                                    : 'Google session expired — please sign out and sign in again.',
+                                );
+                              } else if (res.error) {
+                                setCloudMsg(isRTL ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
+                              } else if (res.summary) {
+                                const { lyricsCount, pinsCount, recentCount, tracksOnDriveCount, totalOfflineCount } = res.summary;
+                                setCloudMsg(
+                                  isRTL
+                                    ? `تمت المزامنة ✓ · Drive: ${tracksOnDriveCount}/${totalOfflineCount} · الكلمات: ${lyricsCount} · المثبّتة: ${pinsCount} · الحديثة: ${recentCount}`
+                                    : `Synced ✓ · Drive: ${tracksOnDriveCount}/${totalOfflineCount} · Lyrics: ${lyricsCount} · Pins: ${pinsCount} · Recent: ${recentCount}`,
+                                );
+                              }
+                            } catch (e: any) {
+                              setCloudMsg(String(e?.message || 'Sync failed'));
+                            } finally {
+                              setCloudBusy(false);
+                            }
+                          }}
+                          style={{
+                            paddingHorizontal: 14,
+                            paddingVertical: 7,
+                            borderRadius: 999,
+                            backgroundColor: theme.accent,
+                            flexDirection: isRTL ? 'row-reverse' : 'row',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}>
+                          {cloudBusy ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
+                          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12.5 }}>
+                            {cloudBusy ? (isRTL ? 'جاري المزامنة...' : 'Syncing...') : (isRTL ? 'مزامنة الآن' : 'Sync Now')}
+                          </Text>
+                        </SpringPressable>
+                      </View>
                     </View>
                   </View>
                 ) : (
@@ -7428,7 +7929,7 @@ function AppInner() {
                         setCloudMsg(null);
                         lastTriedCodeRef.current = '';
                         setAwaitingGoogleAuth(true);
-                        const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic`;
+                        const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic&scope=${encodeURIComponent('https://www.googleapis.com/auth/drive.file')}&drive=1`;
                         Linking.openURL(authUrl).catch(() => {
                           NativeStorage.openExternalURL(authUrl);
                         });
@@ -8563,6 +9064,174 @@ function AppInner() {
           setCurrentTrack((prev) => (prev && prev.id === trackId ? { ...prev, artworkURL: localCoverUri } : prev));
         }}
       />
+
+      {/* Two-Option Synced Track Prompt (Play Online / Download from Drive) */}
+      <SyncedTrackActionModal
+        visible={Boolean(syncedPromptTrack)}
+        track={syncedPromptTrack}
+        isRTL={isRTL}
+        downloading={syncedPromptDownloading}
+        downloadProgress={syncedPromptProgress}
+        downloadError={syncedPromptError}
+        onPlayOnline={(tr) => {
+          setSyncedPromptTrack(null);
+          playTrack(tr, undefined, { directOnlinePlay: true });
+        }}
+        onDownloadLocal={handleDownloadSyncedFromDrive}
+        onClose={() => {
+          if (!syncedPromptDownloading) setSyncedPromptTrack(null);
+        }}
+      />
+
+      {/* Grant Google Drive (drive.file) Access Modal */}
+      <Modal
+        visible={showDriveAuthModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowDriveAuthModal(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.52)', justifyContent: 'center', padding: 20 }}>
+          <View
+            style={{
+              borderRadius: 24,
+              padding: 18,
+              backgroundColor: isDark ? '#1C1C1E' : '#FFFFFF',
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)',
+              gap: 12,
+            }}>
+            <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
+              {isRTL ? 'تفعيل صلاحية Google Drive (ID Music Cloud)' : 'Grant Google Drive Access (ID Music Cloud)'}
+            </Text>
+            <Text style={{ color: colors.textSecondary, fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
+              {isRTL
+                ? 'لإنشاء مجلد ID Music Cloud ومزامنة الأغاني والكلمات، أدخل OAuth Client ID (أو الصق Access Token بصلاحية drive.file):'
+                : 'To provision ID Music Cloud and sync tracks & lyrics, enter your Google OAuth Client ID or paste a drive.file Access Token:'}
+            </Text>
+            <TextInput
+              value={driveClientIdDraft}
+              onChangeText={(v) => {
+                setDriveClientIdDraft(v);
+                try { FastKV.set('idmusic_drive_client_id_v1', v.trim()); } catch {}
+              }}
+              placeholder="Google OAuth Client ID (xxxx.apps.googleusercontent.com)"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={{
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F2F2F7',
+                color: colors.text,
+                fontSize: 13,
+              }}
+            />
+            {driveClientIdDraft.trim().length > 10 && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => {
+                  const ses = cloudSessionRef.current;
+                  const url = buildDriveOAuthUrl({
+                    clientId: driveClientIdDraft.trim(),
+                    redirectUri: 'idmusic://drive-auth',
+                    loginHint: ses?.email,
+                    useTokenFlow: true,
+                  });
+                  Linking.openURL(url).catch(() => NativeStorage.openExternalURL(url));
+                }}
+                style={{
+                  borderRadius: 12,
+                  paddingVertical: 11,
+                  backgroundColor: theme.accent,
+                  alignItems: 'center',
+                }}>
+                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 14 }}>
+                  {isRTL ? 'فتح موافقة Google Drive' : 'Open Google Drive Consent'}
+                </Text>
+              </TouchableOpacity>
+            )}
+            <TextInput
+              value={driveTokenDraft}
+              onChangeText={setDriveTokenDraft}
+              placeholder={isRTL ? 'أو الصق OAuth Access Token هنا (ya29....)' : 'Or paste OAuth Access Token here (ya29....)'}
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={{
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F2F2F7',
+                color: colors.text,
+                fontSize: 13,
+              }}
+            />
+            {driveAuthError ? (
+              <Text style={{ color: isDark ? '#FF6961' : '#D70015', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
+                {driveAuthError}
+              </Text>
+            ) : null}
+            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10, justifyContent: 'flex-end' }}>
+              <TouchableOpacity
+                onPress={() => setShowDriveAuthModal(false)}
+                style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
+                <Text style={{ color: colors.textSecondary, fontWeight: '600' }}>
+                  {isRTL ? 'إغلاق' : 'Close'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={driveAuthBusy || !driveTokenDraft.trim()}
+                onPress={async () => {
+                  const ses = cloudSessionRef.current;
+                  const tok = driveTokenDraft.trim();
+                  if (!ses || !tok) return;
+                  setDriveAuthBusy(true);
+                  setDriveAuthError(null);
+                  try {
+                    const candidate: CloudSession = {
+                      ...ses,
+                      driveAccessToken: tok,
+                      driveTokenExpiresAt: Date.now() + 3500 * 1000,
+                      driveScopeGranted: true,
+                      ...(driveClientIdDraft.trim() ? { driveClientId: driveClientIdDraft.trim() } : {}),
+                    };
+                    const ensured = await ensureDriveFolderStructure(candidate);
+                    if (ensured.error) {
+                      const msg = isRTL ? ensured.error.messageAr : ensured.error.messageEn;
+                      setDriveAuthError(`[${ensured.error.status}] ${msg}`);
+                      setDriveStatus({ state: ensured.error.status, message: msg });
+                    } else {
+                      setCloudSession(ensured.session);
+                      setDriveStatus({ state: 'ok', message: null });
+                      setDriveTokenDraft('');
+                      setShowDriveAuthModal(false);
+                      reconcileAndSyncCloud(ensured.session, true).then(() => runDriveBackgroundUpload());
+                      showToast(isRTL ? 'تم إنشاء وربط مجلد ID Music Cloud ✓' : 'ID Music Cloud connected ✓');
+                    }
+                  } catch (e: any) {
+                    setDriveAuthError(String(e?.message || 'Failed'));
+                  } finally {
+                    setDriveAuthBusy(false);
+                  }
+                }}
+                style={{
+                  borderRadius: 12,
+                  paddingHorizontal: 16,
+                  paddingVertical: 10,
+                  backgroundColor: driveTokenDraft.trim() ? theme.accent : (isDark ? 'rgba(255,255,255,0.12)' : '#E5E5EA'),
+                }}>
+                {driveAuthBusy ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={{ color: driveTokenDraft.trim() ? '#FFFFFF' : colors.textMuted, fontWeight: '700' }}>
+                    {isRTL ? 'ربط وتفعيل' : 'Connect Drive'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Local Listening Stats (Mini Wrapped) */}
       <StatsModal

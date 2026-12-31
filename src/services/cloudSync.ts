@@ -157,9 +157,15 @@ export async function refreshSession(session: CloudSession): Promise<CloudSessio
 const SYNC_OFFLINE_ID = '__idmusic_sync_offline_v1__';
 const SYNC_FOLDERS_ID = '__idmusic_sync_folders_v1__';
 const SYNC_YTM_PERSONAL_ID = '__idmusic_sync_ytm_personal_v1__';
+const SYNC_V2_META_ID = '__idmusic_sync_v2_meta__';
 
 export function isInternalSyncPlaylist(id?: string): boolean {
-  return id === SYNC_OFFLINE_ID || id === SYNC_FOLDERS_ID || id === SYNC_YTM_PERSONAL_ID;
+  return (
+    id === SYNC_OFFLINE_ID ||
+    id === SYNC_FOLDERS_ID ||
+    id === SYNC_YTM_PERSONAL_ID ||
+    id === SYNC_V2_META_ID
+  );
 }
 
 export async function pushLibraryToCloud(
@@ -183,6 +189,20 @@ export async function pushLibraryToCloud(
       tracks: Array.isArray(p.tracks) ? p.tracks.map(stripDeviceLocalTrackForCloud) : [],
     }));
 
+  const normalizedExtras: CloudSyncV2Extras | undefined = v2Extras
+    ? {
+        ...v2Extras,
+        ...(v2Extras.pinnedSpeedDial
+          ? {
+              pinnedSpeedDial: {
+                updatedAt: v2Extras.pinnedSpeedDial.updatedAt,
+                tracks: (v2Extras.pinnedSpeedDial.tracks || []).slice(0, 27).map(stripDeviceLocalTrackForCloud),
+              },
+            }
+          : {}),
+      }
+    : undefined;
+
   const playlistsWithSync = [
     ...userPlaylists,
     {
@@ -197,6 +217,16 @@ export async function pushLibraryToCloud(
       description: JSON.stringify((state.fileFolders || []).slice(0, 40)),
       tracks: [],
     },
+    ...(normalizedExtras
+      ? [
+          {
+            id: SYNC_V2_META_ID,
+            name: '__sync_v2_meta__',
+            description: JSON.stringify(normalizedExtras),
+            tracks: [],
+          },
+        ]
+      : []),
   ];
 
   const payload: Record<string, any> = {
@@ -293,7 +323,16 @@ export async function pullLibraryFromCloud(
   const rawPlaylists: any[] = Array.isArray(raw.playlists) ? raw.playlists : [];
   const offEntry = rawPlaylists.find((p) => p?.id === SYNC_OFFLINE_ID);
   const fldEntry = rawPlaylists.find((p) => p?.id === SYNC_FOLDERS_ID);
+  const v2MetaEntry = rawPlaylists.find((p) => p?.id === SYNC_V2_META_ID);
   const cleanPlaylists = rawPlaylists.filter((p) => !isInternalSyncPlaylist(p?.id));
+
+  let unpackedV2: CloudSyncV2Extras = {};
+  if (typeof v2MetaEntry?.description === 'string' && v2MetaEntry.description) {
+    try {
+      const parsed = JSON.parse(v2MetaEntry.description);
+      if (parsed && typeof parsed === 'object') unpackedV2 = parsed;
+    } catch {}
+  }
 
   let syncedFolders = Array.isArray(raw.fileFolders) ? raw.fileFolders : [];
   if (syncedFolders.length === 0 && typeof fldEntry?.description === 'string' && fldEntry.description) {
@@ -312,7 +351,14 @@ export async function pullLibraryFromCloud(
   return {
     session: cur,
     state: {
+      ...unpackedV2,
       ...raw,
+      pinnedSpeedDial: raw.pinnedSpeedDial || unpackedV2.pinnedSpeedDial,
+      customLyricsMeta: raw.customLyricsMeta || unpackedV2.customLyricsMeta,
+      lrcCacheEntries: raw.lrcCacheEntries || unpackedV2.lrcCacheEntries,
+      lyricOffsets: raw.lyricOffsets || unpackedV2.lyricOffsets,
+      libraryTabOrder: raw.libraryTabOrder || unpackedV2.libraryTabOrder,
+      removedRecentlyPlayed: raw.removedRecentlyPlayed || unpackedV2.removedRecentlyPlayed,
       playlists: cleanPlaylists,
       fileFolders: syncedFolders,
       offlineTracks: syncedOffline,
