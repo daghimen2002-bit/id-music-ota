@@ -102,6 +102,7 @@ interface Props {
   onSeek: (sec: number, autoPlay?: boolean) => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
+  onSetRepeatMode?: (mode: RepeatMode) => void;
   onToggleFavorite: () => void;
   onToggleHaptics: () => void;
   onChangeHapticsIntensity?: (level: 'light' | 'medium' | 'strong') => void;
@@ -153,6 +154,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   onSeek,
   onToggleShuffle,
   onCycleRepeat,
+  onSetRepeatMode,
   onToggleFavorite,
   onToggleHaptics,
   onChangeHapticsIntensity,
@@ -2539,7 +2541,57 @@ export const NowPlayingModal: React.FC<Props> = ({
 
               <View style={styles.sheetDivider} />
 
-              {/* 3. Playback Speed */}
+              {/* 3. Repeat */}
+              <View style={styles.sheetGroup}>
+                <View style={[styles.sheetRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                    <RepeatSvgIcon
+                      size={19}
+                      color={repeatMode !== 'off' ? accent : 'rgba(255,255,255,0.84)'}
+                      one={repeatMode === 'one'}
+                    />
+                    <Text style={styles.sheetLabel}>{isRTL ? 'تكرار الأغنية' : 'Repeat'}</Text>
+                  </View>
+                  {repeatMode !== 'off' ? (
+                    <Text style={{ color: accent, fontSize: 13, fontWeight: '600' }}>
+                      {repeatMode === 'one'
+                        ? (isRTL ? 'أغنية واحدة' : 'Repeat One')
+                        : (isRTL ? 'القائمة كلها' : 'Repeat All')}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={[styles.sheetPillRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  {([
+                    { key: 'off' as const, ar: 'إيقاف', en: 'Off' },
+                    { key: 'one' as const, ar: 'تكرار الأغنية', en: 'One' },
+                    { key: 'all' as const, ar: 'تكرار القائمة', en: 'All' },
+                  ]).map((opt) => {
+                    const active = repeatMode === opt.key;
+                    return (
+                      <TouchableOpacity
+                        key={`rep-${opt.key}`}
+                        activeOpacity={0.78}
+                        onPress={() => {
+                          hapticTap('selection');
+                          if (onSetRepeatMode) {
+                            onSetRepeatMode(opt.key);
+                          } else {
+                            onCycleRepeat();
+                          }
+                        }}
+                        style={[styles.sheetPill, active && { backgroundColor: accent, borderColor: accent }]}>
+                        <Text style={[styles.sheetPillTxt, active && { color: getContrastTextColor(accent), fontWeight: '700' }]}>
+                          {isRTL ? opt.ar : opt.en}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={styles.sheetDivider} />
+
+              {/* 4. Playback Speed */}
               <View style={styles.sheetGroup}>
                 <View style={[styles.sheetRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                   <Text style={styles.sheetLabel}>{isRTL ? 'سرعة التشغيل' : 'Playback Speed'}</Text>
