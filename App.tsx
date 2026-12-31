@@ -330,6 +330,99 @@ function getTrackIdentityKey(t: Track): string {
   return t.id || '';
 }
 
+function getTrackCanonicalKeys(t: Track | null | undefined): string[] {
+  if (!t) return [];
+  const keys: string[] = [];
+  if (t.id) keys.push(`id:${t.id}`);
+  const yt =
+    t.youtubeVideoId ||
+    (t as any).videoId ||
+    (t.externalURL && t.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  if (yt) keys.push(`yt:${yt}`);
+  if (t.driveAudioFileId) keys.push(`drv:${t.driveAudioFileId}`);
+  const titleNorm = normalizeTrackKey(cleanTrackTitle(t.title || ''));
+  const artistRaw = (t.artist || '').replace(/^(?:offline|youtube(?:\s+music)?|local)$/i, '');
+  const artistNorm = normalizeTrackKey(artistRaw);
+  if (titleNorm && artistNorm) keys.push(`meta:${artistNorm}|${titleNorm}`);
+  else if (titleNorm) keys.push(`title:${titleNorm}`);
+  return keys;
+}
+
+function tracksMatchByIdentity(a: Track | null | undefined, b: Track | null | undefined): boolean {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  const ytA =
+    a.youtubeVideoId ||
+    (a as any).videoId ||
+    (a.externalURL && a.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  const ytB =
+    b.youtubeVideoId ||
+    (b as any).videoId ||
+    (b.externalURL && b.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  if (ytA && ytB && ytA === ytB) return true;
+  if (a.driveAudioFileId && b.driveAudioFileId && a.driveAudioFileId === b.driveAudioFileId) return true;
+
+  const titleA = normalizeTrackKey(cleanTrackTitle(a.title || ''));
+  const titleB = normalizeTrackKey(cleanTrackTitle(b.title || ''));
+  const artA = normalizeTrackKey((a.artist || '').replace(/^(?:offline|youtube(?:\s+music)?|local)$/i, ''));
+  const artB = normalizeTrackKey((b.artist || '').replace(/^(?:offline|youtube(?:\s+music)?|local)$/i, ''));
+
+  if (titleA && titleB && titleA === titleB) {
+    if (!artA || !artB) return true;
+    return artA === artB || artA.includes(artB) || artB.includes(artA);
+  }
+  const combinedA = normalizeTrackKey(`${cleanTrackTitle(a.title || '')} ${artA}`);
+  const combinedB = normalizeTrackKey(`${cleanTrackTitle(b.title || '')} ${artB}`);
+  if (combinedA && combinedB && combinedA === combinedB && combinedA.split(' ').length >= 2) {
+    return true;
+  }
+  return false;
+}
+
+function dedupeTracksByIdentity(list: Track[], sortByRecent = false): Track[] {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const ordered = sortByRecent
+    ? [...list].sort((a, b) => (b.playedAt || b.addedAt || 0) - (a.playedAt || a.addedAt || 0))
+    : list;
+  const out: Track[] = [];
+  for (const item of ordered) {
+    if (!item || (!item.id && !item.title)) continue;
+    const idx = out.findIndex((existing) => tracksMatchByIdentity(existing, item));
+    if (idx === -1) {
+      out.push(item);
+    } else {
+      const ex = out[idx];
+      const exTime = ex.playedAt || ex.addedAt || 0;
+      const itTime = item.playedAt || item.addedAt || 0;
+      const newer = itTime > exTime ? item : ex;
+      const older = itTime > exTime ? ex : item;
+      const bestArtwork =
+        (newer.artworkURL && /^file:\/\//i.test(newer.artworkURL) ? newer.artworkURL : undefined) ||
+        (older.artworkURL && /^file:\/\//i.test(older.artworkURL) ? older.artworkURL : undefined) ||
+        newer.artworkURL ||
+        older.artworkURL;
+      const localDonor = newer.localPath ? newer : older.localPath ? older : newer;
+      out[idx] = {
+        ...older,
+        ...newer,
+        ...(localDonor.localPath
+          ? { localPath: localDonor.localPath, localFileName: localDonor.localFileName, isOffline: true }
+          : {}),
+        youtubeVideoId: newer.youtubeVideoId || older.youtubeVideoId,
+        driveAudioFileId: newer.driveAudioFileId || older.driveAudioFileId,
+        driveCoverFileId: newer.driveCoverFileId || older.driveCoverFileId,
+        remoteArtworkURL: newer.remoteArtworkURL || older.remoteArtworkURL,
+        ...(bestArtwork ? { artworkURL: bestArtwork } : {}),
+        playedAt: Math.max(ex.playedAt || 0, item.playedAt || 0) || undefined,
+      };
+    }
+  }
+  return out;
+}
+
 function findCustomLyricsForTrack(
   track: Track | null | undefined,
   customLyrics: Record<string, string>,
@@ -1301,6 +1394,26 @@ function AppInner() {
   const [pinnedTracks, setPinnedTracks] = useState<Track[]>([]);
   const [hiddenHomeIds, setHiddenHomeIds] = useState<string[]>([]);
   const [contextMenuFromHome, setContextMenuFromHome] = useState(false);
+  const [contextMenuFromRecent, setContextMenuFromRecent] = useState(false);
+  const removedRecentlyPlayedRef = useRef<Record<string, number>>((() => {
+    try {
+      const raw = FastKV.getString('idmusic_removed_recent_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  })());
+  const saveRemovedRecentlyPlayed = useCallback((nextMap: Record<string, number>, uid?: string | null) => {
+    removedRecentlyPlayedRef.current = nextMap;
+    const raw = JSON.stringify(nextMap);
+    try { FastKV.set('idmusic_removed_recent_v1', raw); } catch {}
+    if (uid) {
+      try { FastKV.set(`idmusic_removed_recent_v1_${uid}`, raw); } catch {}
+    }
+    NativeStorage.setItem('idmusic_removed_recent_v1', raw).catch(() => {});
+  }, []);
   const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>(() => readInitialSpeedDialSync());
   const [speedDialRefreshing, setSpeedDialRefreshing] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -1662,6 +1775,7 @@ function AppInner() {
         order: curOrder,
         updatedAt: orderTs,
       },
+      removedRecentlyPlayed: removedRecentlyPlayedRef.current,
     };
   }, [saveCustomLyricsMeta]);
 
@@ -1842,32 +1956,30 @@ function AppInner() {
       }
       const mergedFavs = Array.from(favMap.values());
 
-      // 4. Merge recentlyPlayed by track identity keeping latest playedAt / addedAt, sorted descending
-      const rpMap = new Map<string, Track>();
-      const rpOrder: string[] = [];
-      const addRp = (t: Track) => {
-        if (!t || (!t.id && !t.title)) return;
-        const key = getTrackIdentityKey(t);
-        if (!key) return;
-        const existing = rpMap.get(key);
-        const sanitized = sanitizeSyncedTrack(t);
-        if (!existing) {
-          rpMap.set(key, sanitized);
-          rpOrder.push(key);
-        } else {
-          const exTs = (existing as any).playedAt || existing.addedAt || 0;
-          const newTs = (sanitized as any).playedAt || sanitized.addedAt || 0;
-          if (newTs > exTs) {
-            rpMap.set(key, sanitized);
+      // 4. Merge removedRecentlyPlayed tombstones & recentlyPlayed by canonical identity
+      const mergedTombstones: Record<string, number> = { ...(removedRecentlyPlayedRef.current || {}) };
+      if (remote.removedRecentlyPlayed && typeof remote.removedRecentlyPlayed === 'object') {
+        for (const [k, ts] of Object.entries(remote.removedRecentlyPlayed)) {
+          if (typeof ts === 'number' && ts > (mergedTombstones[k] || 0)) {
+            mergedTombstones[k] = ts;
           }
         }
+      }
+      saveRemovedRecentlyPlayed(mergedTombstones, uid);
+
+      const isTombstonedRecent = (t: Track): boolean => {
+        const playedTs = (t as any).playedAt || t.addedAt || 0;
+        for (const k of getTrackCanonicalKeys(t)) {
+          const delTs = mergedTombstones[k] || 0;
+          if (delTs > 0 && playedTs <= delTs) return true;
+        }
+        return false;
       };
-      for (const t of prev.recentlyPlayed || []) addRp(t);
-      for (const t of remote.recentlyPlayed || []) addRp(t);
-      const mergedRecentlyPlayed = rpOrder
-        .map((k) => rpMap.get(k)!)
-        .sort((a, b) => ((b as any).playedAt || b.addedAt || 0) - ((a as any).playedAt || a.addedAt || 0))
-        .slice(0, 60);
+
+      const rpCombined = [...(prev.recentlyPlayed || []), ...(remote.recentlyPlayed || [])]
+        .map(sanitizeSyncedTrack)
+        .filter((t) => !isTombstonedRecent(t));
+      const mergedRecentlyPlayed = dedupeTracksByIdentity(rpCombined, true).slice(0, 60);
 
       // 5. Merge Speed Dial pins by updatedAt (never overwrite non-empty pins with empty unless newer)
       const localPins = pinnedTracksRef.current || [];
@@ -2008,7 +2120,7 @@ function AppInner() {
       };
       persist((prev) => ({
         ...prev,
-        recentlyPlayed: [cleanVid, ...prev.recentlyPlayed.filter((x) => x.id !== cleanVid.id)].slice(0, 60),
+        recentlyPlayed: dedupeTracksByIdentity([{ ...cleanVid, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
       }));
       openLocalVideoTrack(cleanVid);
       return;
@@ -2051,7 +2163,7 @@ function AppInner() {
       schedulePlayCount(fresh);
       persist((prev) => ({
         ...prev,
-        recentlyPlayed: [{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
+        recentlyPlayed: dedupeTracksByIdentity([{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
       }));
       return;
     }
@@ -2068,7 +2180,7 @@ function AppInner() {
         schedulePlayCount(fresh);
         persist((prev) => ({
           ...prev,
-          recentlyPlayed: [{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
+          recentlyPlayed: dedupeTracksByIdentity([{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
         }));
         return;
       }
@@ -2092,7 +2204,7 @@ function AppInner() {
             schedulePlayCount(playable);
             persist((prev) => ({
               ...prev,
-              recentlyPlayed: [{ ...playable, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== playable.id)].slice(0, 60),
+              recentlyPlayed: dedupeTracksByIdentity([{ ...playable, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
             }));
           })
           .catch(() => {});
@@ -2174,7 +2286,7 @@ function AppInner() {
 
     persist((prev) => ({
       ...prev,
-      recentlyPlayed: [{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
+      recentlyPlayed: dedupeTracksByIdentity([{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
     }));
 
     if (
@@ -2419,7 +2531,10 @@ function AppInner() {
           const keepHydrated = (t: Track): boolean =>
             !isLocalOnlyTrack(t) || Boolean(t?.id && localMap.has(t.id));
           if (Array.isArray(mergedInit.recentlyPlayed)) {
-            mergedInit.recentlyPlayed = mergedInit.recentlyPlayed.filter(keepHydrated).map(sanitizeHydrated);
+            mergedInit.recentlyPlayed = dedupeTracksByIdentity(
+              mergedInit.recentlyPlayed.filter(keepHydrated).map(sanitizeHydrated),
+              true,
+            ).slice(0, 60);
           }
           if (Array.isArray(mergedInit.favorites)) {
             mergedInit.favorites = mergedInit.favorites.filter(keepHydrated).map(sanitizeHydrated);
@@ -2458,7 +2573,7 @@ function AppInner() {
               ? startupSnap.offlineTracks.map(healSnapTrack)
               : [],
             recentlyPlayed: Array.isArray(startupSnap.recentlyPlayed)
-              ? startupSnap.recentlyPlayed.map(healSnapTrack)
+              ? dedupeTracksByIdentity(startupSnap.recentlyPlayed.map(healSnapTrack), true).slice(0, 60)
               : [],
             favorites: Array.isArray(startupSnap.favorites)
               ? startupSnap.favorites.map(healSnapTrack)
@@ -4296,17 +4411,67 @@ function AppInner() {
     dismissAllInputs();
     triggerTapHaptic();
     setContextMenuFromHome(false);
+    setContextMenuFromRecent(false);
     setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
   }, [resolveTrack]);
 
-  const openHomeTrackMenu = useCallback((tr: Track) => {
+  const openHomeTrackMenu = useCallback((tr: Track, fromRecent = false) => {
     dismissAllInputs();
     triggerTapHaptic();
     setContextMenuFromHome(true);
+    setContextMenuFromRecent(Boolean(fromRecent));
     setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
   }, [resolveTrack]);
+
+  const removeFromRecentlyPlayed = useCallback((tr: Track) => {
+    const uid = cloudSessionRef.current?.uid || null;
+    const now = Date.now();
+    try { NativeHaptics?.impact?.('light'); } catch {}
+    try {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    } catch {}
+    setContextMenuTrack(null);
+
+    const prevRecent = stateRef.current.recentlyPlayed || [];
+    const removedItems = prevRecent.filter((x) => tracksMatchByIdentity(x, tr));
+    const keysToTombstone = new Set<string>(getTrackCanonicalKeys(tr));
+    for (const item of removedItems) {
+      for (const k of getTrackCanonicalKeys(item)) keysToTombstone.add(k);
+    }
+
+    const prevTombstones = { ...(removedRecentlyPlayedRef.current || {}) };
+    const nextTombstones = { ...prevTombstones };
+    keysToTombstone.forEach((k) => {
+      nextTombstones[k] = now;
+    });
+    saveRemovedRecentlyPlayed(nextTombstones, uid);
+
+    persist((prev) => ({
+      ...prev,
+      recentlyPlayed: prev.recentlyPlayed.filter((x) => !tracksMatchByIdentity(x, tr)),
+    }));
+    scheduleCloudPush();
+
+    showToast(isRTL ? 'تمت الإزالة من المشغّلة مؤخراً' : 'Removed from Recently Played', {
+      label: isRTL ? 'تراجع' : 'Undo',
+      onPress: () => {
+        try {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        } catch {}
+        saveRemovedRecentlyPlayed(prevTombstones, uid);
+        persist((prev) => ({
+          ...prev,
+          recentlyPlayed: dedupeTracksByIdentity(
+            [...(removedItems.length > 0 ? removedItems : [tr]), ...prev.recentlyPlayed],
+            true,
+          ).slice(0, 60),
+        }));
+        scheduleCloudPush();
+      },
+    });
+  }, [isRTL, persist, saveRemovedRecentlyPlayed, scheduleCloudPush, showToast]);
 
   const handleRemoveFromHome = useCallback((tr: Track) => {
     const uid = cloudSessionRef.current?.uid || null;
@@ -5487,12 +5652,21 @@ function AppInner() {
     }
 
     if (contextMenuFromHome) {
-      listActions.push({
-        key: 'remove_from_home',
-        label: isRTL ? 'إزالة من الرئيسية' : 'Remove from Home',
-        icon: <TrashIcon size={18} color={colors.textSecondary} />,
-        onPress: () => handleRemoveFromHome(resolved),
-      });
+      if (contextMenuFromRecent) {
+        listActions.push({
+          key: 'remove_from_recent',
+          label: isRTL ? 'إزالة من المشغّلة مؤخراً' : 'Remove from Recently Played',
+          icon: <TrashIcon size={18} color={colors.textSecondary} />,
+          onPress: () => removeFromRecentlyPlayed(resolved),
+        });
+      } else {
+        listActions.push({
+          key: 'remove_from_home',
+          label: isRTL ? 'إزالة من الرئيسية' : 'Remove from Home',
+          icon: <TrashIcon size={18} color={colors.textSecondary} />,
+          onPress: () => handleRemoveFromHome(resolved),
+        });
+      }
     }
 
     if (showSaveVideo) {
@@ -6074,7 +6248,7 @@ function AppInner() {
             <View style={styles.section}>
               <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
               {(() => {
-                const visibleRecent = state.recentlyPlayed
+                const visibleRecent = dedupeTracksByIdentity(state.recentlyPlayed, true)
                   .filter((t) => {
                     const ytId = extractYTIdFromTrack(t);
                     return !hiddenHomeIds.includes(t.id) && (!ytId || !hiddenHomeIds.includes(ytId));
@@ -6103,7 +6277,8 @@ function AppInner() {
                         ]}>
                         <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={isActiveRec ? 138 : 142} radius={13} accent={theme.accent} iconSize={30} />
                         <TouchableOpacity
-                          onPress={(e) => { e?.stopPropagation?.(); openHomeTrackMenu(t); }}
+                          onPressIn={(e) => e?.stopPropagation?.()}
+                          onPress={(e) => { e?.stopPropagation?.(); openHomeTrackMenu(t, true); }}
                           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                           accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
                           style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.48)', alignItems: 'center', justifyContent: 'center' }}>
@@ -7895,7 +8070,7 @@ function AppInner() {
             setYtExpanded(true);
             persist((prev) => ({
               ...prev,
-              recentlyPlayed: [{ ...t, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== t.id)].slice(0, 60),
+              recentlyPlayed: dedupeTracksByIdentity([{ ...t, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
             }));
           }}
           onMorePress={(t) => {

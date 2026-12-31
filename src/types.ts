@@ -32,6 +32,9 @@ export interface Track {
   viewCountText?: string;
   pinnedAt?: number;
   playedAt?: number;
+  driveAudioFileId?: string;
+  driveCoverFileId?: string;
+  remoteArtworkURL?: string;
 }
 
 export interface FileFolder {

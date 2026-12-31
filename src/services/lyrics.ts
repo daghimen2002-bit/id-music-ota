@@ -44,6 +44,7 @@ export interface CloudLrcEntry {
   title?: string;
   artist?: string;
   youtubeVideoId?: string;
+  driveAudioFileId?: string;
   titleNorm?: string;
   artistNorm?: string;
   ts: number;
@@ -72,7 +73,9 @@ function emitLyricsChanged() {
   });
 }
 
-export function getCanonicalLyricsKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): string[] {
+export function getCanonicalLyricsKeys(
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'driveAudioFileId' | 'externalURL' | 'title' | 'artist'>,
+): string[] {
   const keys: string[] = [];
   if (track.id) keys.push(track.id);
   const ytId =
@@ -80,6 +83,7 @@ export function getCanonicalLyricsKeys(track: Pick<Track, 'id' | 'youtubeVideoId
     (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
     '';
   if (ytId) keys.push(`yt:${ytId}`);
+  if (track.driveAudioFileId) keys.push(`drv:${track.driveAudioFileId}`);
   const cleanA = normText(cleanChannelArtist(track.artist || ''));
   const cleanT = normText(cleanFilenameForLookup(track.title || ''));
   if (cleanA && cleanT) keys.push(`meta:${cleanA}|${cleanT}`);
@@ -87,7 +91,9 @@ export function getCanonicalLyricsKeys(track: Pick<Track, 'id' | 'youtubeVideoId
   return keys;
 }
 
-function getLyricsCacheKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): string[] {
+function getLyricsCacheKeys(
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'driveAudioFileId' | 'externalURL' | 'title' | 'artist'>,
+): string[] {
   const keys: string[] = [];
   if (track.id) keys.push(track.id);
   const ytId =
@@ -95,6 +101,7 @@ function getLyricsCacheKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'extern
     (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
     '';
   if (ytId) keys.push(`yt:${ytId}`);
+  if (track.driveAudioFileId) keys.push(`drv:${track.driveAudioFileId}`);
   const cleanA = normText(cleanChannelArtist(track.artist || ''));
   const cleanT = normText(cleanFilenameForLookup(track.title || ''));
   if (cleanA && cleanT) keys.push(`meta:${cleanA}|${cleanT}`);
@@ -122,7 +129,9 @@ async function ensureOffsetsLoaded() {
   }
 }
 
-export async function getSavedLyricOffset(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): Promise<number> {
+export async function getSavedLyricOffset(
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'driveAudioFileId' | 'externalURL' | 'title' | 'artist'>,
+): Promise<number> {
   await ensureOffsetsLoaded();
   for (const k of getLyricsCacheKeys(track)) {
     if (typeof memOffsets?.[k] === 'number' && Number.isFinite(memOffsets[k])) {
@@ -133,7 +142,7 @@ export async function getSavedLyricOffset(track: Pick<Track, 'id' | 'youtubeVide
 }
 
 export async function saveLyricOffset(
-  track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>,
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'driveAudioFileId' | 'externalURL' | 'title' | 'artist'>,
   offsetSec: number,
 ): Promise<void> {
   await ensureOffsetsLoaded();
@@ -224,6 +233,7 @@ async function saveCacheEntry(
     title?: string;
     artist?: string;
     youtubeVideoId?: string;
+    driveAudioFileId?: string;
     titleNorm?: string;
     artistNorm?: string;
   },
@@ -259,7 +269,7 @@ async function saveCacheEntry(
 }
 
 export async function saveSyncedOrCustomLyricsToCache(
-  track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>,
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'driveAudioFileId' | 'externalURL' | 'title' | 'artist'>,
   text: string,
   src: LyricsResult['source'] = 'custom',
 ): Promise<void> {
@@ -281,6 +291,7 @@ export async function saveSyncedOrCustomLyricsToCache(
     ...(track.title ? { title: track.title } : {}),
     ...(track.artist ? { artist: track.artist } : {}),
     ...(ytId ? { youtubeVideoId: ytId } : {}),
+    ...(track.driveAudioFileId ? { driveAudioFileId: track.driveAudioFileId } : {}),
     ...(titleNorm ? { titleNorm } : {}),
     ...(artistNorm ? { artistNorm } : {}),
   });
@@ -311,6 +322,7 @@ export async function exportLyricsCloudSnapshot(): Promise<{
       ...(v.title ? { title: v.title } : {}),
       ...(v.artist ? { artist: v.artist } : {}),
       ...(v.youtubeVideoId ? { youtubeVideoId: v.youtubeVideoId } : {}),
+      ...(v.driveAudioFileId ? { driveAudioFileId: v.driveAudioFileId } : {}),
       ...(v.titleNorm ? { titleNorm: v.titleNorm } : {}),
       ...(v.artistNorm ? { artistNorm: v.artistNorm } : {}),
       ts: v.ts || Date.now(),
@@ -365,6 +377,7 @@ export async function mergeLyricsCloudSnapshot(
           title: rEntry.title || local.title,
           artist: rEntry.artist || local.artist,
           youtubeVideoId: rEntry.youtubeVideoId || local.youtubeVideoId,
+          driveAudioFileId: rEntry.driveAudioFileId || local.driveAudioFileId,
           titleNorm: rEntry.titleNorm || local.titleNorm,
           artistNorm: rEntry.artistNorm || local.artistNorm,
           ts: rEntry.ts || Date.now(),
@@ -580,6 +593,7 @@ export interface FuzzyMatchMeta {
   title?: string;
   artist?: string;
   youtubeVideoId?: string;
+  driveAudioFileId?: string;
   titleNorm?: string;
   artistNorm?: string;
   sig?: string;
@@ -605,7 +619,7 @@ function calcTokenOverlap(aStr: string, bStr: string): number {
 }
 
 export function findFuzzyLyricsInRecord<T>(
-  track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>,
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'driveAudioFileId' | 'externalURL' | 'title' | 'artist'>,
   records: Record<string, T> | undefined | null,
   getMeta: (key: string, val: T) => FuzzyMatchMeta | null | undefined,
   isValidValue?: (val: T) => boolean,
@@ -616,6 +630,7 @@ export function findFuzzyLyricsInRecord<T>(
     track.youtubeVideoId ||
     (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
     '';
+  const driveId = track.driveAudioFileId || '';
   const trackId = track.id || '';
 
   const qTitleRaw = normalizeTrackKey(track.title || '');
@@ -635,6 +650,7 @@ export function findFuzzyLyricsInRecord<T>(
     value: T;
     meta?: FuzzyMatchMeta;
     ytId: string;
+    driveId: string;
     tNorm: string;
     aNorm: string;
   }> = [];
@@ -644,6 +660,8 @@ export function findFuzzyLyricsInRecord<T>(
     const meta = getMeta(key, value) || undefined;
     let mYtId = meta?.youtubeVideoId || '';
     if (!mYtId && key.startsWith('yt:')) mYtId = key.slice(3);
+    let mDriveId = meta?.driveAudioFileId || '';
+    if (!mDriveId && key.startsWith('drv:')) mDriveId = key.slice(4);
 
     let tNorm = meta?.titleNorm || (meta?.title ? normalizeTrackKey(meta.title) : '');
     let aNorm = meta?.artistNorm || (meta?.artist ? normText(cleanChannelArtist(meta.artist)) : '');
@@ -663,7 +681,7 @@ export function findFuzzyLyricsInRecord<T>(
       tNorm = normText(key.slice(6));
     }
 
-    parsedEntries.push({ key, value, meta, ytId: mYtId, tNorm, aNorm });
+    parsedEntries.push({ key, value, meta, ytId: mYtId, driveId: mDriveId, tNorm, aNorm });
   }
 
   // Priority 1: Exact youtubeVideoId
@@ -672,7 +690,13 @@ export function findFuzzyLyricsInRecord<T>(
     if (exactYt) return { key: exactYt.key, value: exactYt.value, meta: exactYt.meta };
   }
 
-  // Priority 2: Exact trackId
+  // Priority 2: Exact driveAudioFileId
+  if (driveId) {
+    const exactDrive = parsedEntries.find((e) => e.driveId === driveId || e.key === `drv:${driveId}`);
+    if (exactDrive) return { key: exactDrive.key, value: exactDrive.value, meta: exactDrive.meta };
+  }
+
+  // Priority 3: Exact trackId
   if (trackId) {
     const exactId = parsedEntries.find((e) => e.key === trackId);
     if (exactId) return { key: exactId.key, value: exactId.value, meta: exactId.meta };

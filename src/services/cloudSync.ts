@@ -13,6 +13,14 @@ export interface CloudSession {
   idToken: string;
   refreshToken: string;
   lastSyncedAt?: string;
+  driveAccessToken?: string;
+  driveRefreshToken?: string;
+  driveTokenExpiresAt?: number;
+  driveScopeGranted?: boolean;
+  driveClientId?: string;
+  driveFolderId?: string;
+  driveTracksFolderId?: string;
+  driveCoversFolderId?: string;
 }
 
 export interface CustomLyricsMetaEntry {
@@ -22,6 +30,7 @@ export interface CustomLyricsMetaEntry {
   title?: string;
   artist?: string;
   youtubeVideoId?: string;
+  driveAudioFileId?: string;
   titleNorm?: string;
   artistNorm?: string;
 }
@@ -35,6 +44,7 @@ export interface CloudSyncV2Extras {
   libraryTabOrder?: { order: string[]; updatedAt: number };
   favoritesUpdatedAt?: number;
   playlistsUpdatedAt?: number;
+  removedRecentlyPlayed?: Record<string, number>;
 }
 
 export type CloudPulledState = Partial<PersistedState> & CloudSyncV2Extras;
@@ -47,7 +57,7 @@ export function stripDeviceLocalTrackForCloud(t: Track): Track {
     '';
   let art = rest.artworkURL;
   if (!art || /^file:\/\//i.test(art) || art.startsWith('/')) {
-    const remoteArt = (rest as any).remoteArtwork || (rest as any).originalArtwork;
+    const remoteArt = rest.remoteArtworkURL || (rest as any).remoteArtwork || (rest as any).originalArtwork;
     art =
       typeof remoteArt === 'string' && /^https?:\/\//i.test(remoteArt)
         ? remoteArt
@@ -55,9 +65,16 @@ export function stripDeviceLocalTrackForCloud(t: Track): Track {
           ? `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`
           : undefined;
   }
+  const remoteArtworkURL =
+    rest.remoteArtworkURL && /^https?:\/\//i.test(rest.remoteArtworkURL)
+      ? rest.remoteArtworkURL
+      : art && /^https?:\/\//i.test(art)
+        ? art
+        : undefined;
   return {
     ...rest,
     ...(art ? { artworkURL: art } : { artworkURL: undefined }),
+    ...(remoteArtworkURL ? { remoteArtworkURL } : {}),
     isOffline: false,
   };
 }
@@ -96,6 +113,13 @@ export async function exchangePairingCode(code: string): Promise<CloudSession> {
     photoURL: json.photoURL || '',
     idToken: json.idToken,
     refreshToken: json.refreshToken || '',
+    ...(json.driveAccessToken ? { driveAccessToken: json.driveAccessToken } : {}),
+    ...(json.driveRefreshToken ? { driveRefreshToken: json.driveRefreshToken } : {}),
+    ...(typeof json.driveExpiresIn === 'number'
+      ? { driveTokenExpiresAt: Date.now() + json.driveExpiresIn * 1000 }
+      : {}),
+    ...(typeof json.driveScopeGranted === 'boolean' ? { driveScopeGranted: json.driveScopeGranted } : {}),
+    ...(json.driveClientId ? { driveClientId: json.driveClientId } : {}),
   };
   await saveCloudSession(session);
   return session;
@@ -116,6 +140,12 @@ export async function refreshSession(session: CloudSession): Promise<CloudSessio
       ...session,
       idToken: json.idToken,
       refreshToken: json.refreshToken || session.refreshToken,
+      ...(json.driveAccessToken ? { driveAccessToken: json.driveAccessToken } : {}),
+      ...(json.driveRefreshToken ? { driveRefreshToken: json.driveRefreshToken } : {}),
+      ...(typeof json.driveExpiresIn === 'number'
+        ? { driveTokenExpiresAt: Date.now() + json.driveExpiresIn * 1000 }
+        : {}),
+      ...(typeof json.driveScopeGranted === 'boolean' ? { driveScopeGranted: json.driveScopeGranted } : {}),
     };
     await saveCloudSession(updated);
     return updated;
@@ -197,6 +227,7 @@ export async function pushLibraryToCloud(
     if (v2Extras.libraryTabOrder) payload.libraryTabOrder = v2Extras.libraryTabOrder;
     if (typeof v2Extras.favoritesUpdatedAt === 'number') payload.favoritesUpdatedAt = v2Extras.favoritesUpdatedAt;
     if (typeof v2Extras.playlistsUpdatedAt === 'number') payload.playlistsUpdatedAt = v2Extras.playlistsUpdatedAt;
+    if (v2Extras.removedRecentlyPlayed) payload.removedRecentlyPlayed = v2Extras.removedRecentlyPlayed;
   }
 
   let cur = session;
