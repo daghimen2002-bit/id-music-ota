@@ -4658,6 +4658,7 @@ function AppInner() {
         icon: <SelectCheckIcon size={19} color={colors.text} />,
         onPress: () => {
           const targetId = (offlineMatch || resolved).id;
+          setContextMenuMode('menu');
           setContextMenuTrack(null);
           if (tab !== 'library') setTab('library');
           if (librarySection !== 'downloaded') setLibrarySection('downloaded');
@@ -5858,79 +5859,6 @@ function AppInner() {
               const allVisibleSelected = sortedList.length > 0 && sortedList.every((t) => selectedSet.has(t.id));
               return (
                 <View style={{ gap: 8 }}>
-                  {sortedList.length > 0 && (
-                    <View
-                      style={{
-                        paddingHorizontal: 16,
-                        flexDirection: isRTL ? 'row-reverse' : 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        flexWrap: 'wrap',
-                      }}>
-                      {([
-                        ['newest', isRTL ? 'الأحدث' : 'Newest'],
-                        ['name', isRTL ? 'الاسم' : 'Name'],
-                        ['duration', isRTL ? 'المدة' : 'Duration'],
-                      ] as const).map(([k, lbl]) => (
-                        <TouchableOpacity
-                          key={k}
-                          onPress={() => setLibrarySortKey(k)}
-                          style={{
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 12,
-                            borderWidth: 1,
-                            borderColor: librarySortKey === k ? theme.accent : theme.border,
-                            backgroundColor: librarySortKey === k ? theme.accent + '22' : 'transparent',
-                          }}>
-                          <Text
-                            style={{
-                              color: librarySortKey === k ? theme.accent : colors.textSecondary,
-                              fontSize: 12,
-                              fontWeight: librarySortKey === k ? '800' : '600',
-                            }}>
-                            {lbl}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                      {!filesSelectMode && (
-                        <TouchableOpacity
-                          onPress={() => sortedList[0] && playTrack(sortedList[0], sortedList)}
-                          style={{
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 12,
-                            backgroundColor: theme.accent,
-                          }}>
-                          <Text style={{ color: colors.accentContrast, fontSize: 12, fontWeight: '800' }}>
-                            {isRTL ? '▶ تشغيل الكل' : '▶ Play All'}
-                          </Text>
-                        </TouchableOpacity>
-                      )}
-                      {!filesSelectMode && (
-                        <TouchableOpacity
-                          onPress={() => {
-                            setFilesSelectMode(true);
-                            setSelectedFileIds([]);
-                          }}
-                          style={{
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 12,
-                            borderWidth: 1,
-                            borderColor: 'rgba(34,197,94,0.45)',
-                            backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
-                            marginLeft: isRTL ? 0 : 'auto',
-                            marginRight: isRTL ? 'auto' : 0,
-                          }}>
-                          <Text style={{ color: '#22C55E', fontSize: 12, fontWeight: '800' }}>
-                            {isRTL ? '✓ تحديد' : '✓ Select'}
-                          </Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                  )}
-
                   {filesSelectMode && (
                     <View
                       style={{
