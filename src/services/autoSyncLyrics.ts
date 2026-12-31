@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import type { Track } from '../types';
 import { fetchGeminiModels, getSavedGeminiModel, loadGeminiApiKey, saveGeminiModel } from './geminiLyrics';
 import { cleanLyricsText } from './lyrics';
@@ -6,6 +7,47 @@ import { NativeAudioTools, NativeFileSystem } from './nativeV3';
 const CHUNK_LEN_SEC = 65;
 const CHUNK_OVERLAP_SEC = 5;
 const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 60s
+const MAX_NETWORK_RETRIES = 3;
+
+function waitUntilAppActive(isCancelled?: () => boolean): Promise<boolean> {
+  if (isCancelled?.()) return Promise.resolve(false);
+  if (AppState.currentState === 'active') return Promise.resolve(true);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let sub: { remove?: () => void } | null = null;
+    let cancelCheckTimer: ReturnType<typeof setInterval> | null = null;
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      try { sub?.remove?.(); } catch {}
+      if (cancelCheckTimer) clearInterval(cancelCheckTimer);
+      resolve(ok);
+    };
+
+    sub = AppState.addEventListener('change', (nextState) => {
+      if (isCancelled?.()) {
+        finish(false);
+        return;
+      }
+      if (nextState === 'active') {
+        finish(true);
+      }
+    });
+
+    if (isCancelled) {
+      cancelCheckTimer = setInterval(() => {
+        if (isCancelled()) finish(false);
+      }, 500);
+    }
+
+    // Re-check synchronously in case state flipped between check and listener attach
+    if (AppState.currentState === 'active') {
+      finish(true);
+    }
+  });
+}
 
 export interface ChunkMatchInput {
   lineIndex: number;
@@ -185,7 +227,8 @@ async function alignSingleClipWithGemini(params: {
   clipBase64: string;
   clipDurationSec: number;
   lines: string[];
-}): Promise<{ ok: boolean; matches: ChunkMatchInput[]; isQuota?: boolean; isModelNotFound?: boolean; error?: string }> {
+  isCancelled?: () => boolean;
+}): Promise<{ ok: boolean; matches: ChunkMatchInput[]; isQuota?: boolean; isModelNotFound?: boolean; isCancelled?: boolean; error?: string }> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
   const prompt = buildChunkAlignmentPrompt(params.lines, params.clipDurationSec);
 
@@ -241,40 +284,84 @@ async function alignSingleClipWithGemini(params: {
     return { res, data };
   };
 
-  let { res, data } = await runAttempt(true);
-  if (
-    res.status === 400 &&
-    /responseSchema|schema|response_schema/i.test(String(data?.error?.message || ''))
-  ) {
-    const fallback = await runAttempt(false);
-    res = fallback.res;
-    data = fallback.data;
+  for (let netAttempt = 0; netAttempt <= MAX_NETWORK_RETRIES; netAttempt++) {
+    if (params.isCancelled?.()) {
+      return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+    }
+    if (AppState.currentState !== 'active') {
+      const resumed = await waitUntilAppActive(params.isCancelled);
+      if (!resumed) {
+        return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+      }
+      await new Promise((r) => setTimeout(r, 600));
+    }
+
+    try {
+      let { res, data } = await runAttempt(true);
+      if (
+        res.status === 400 &&
+        /responseSchema|schema|response_schema/i.test(String(data?.error?.message || ''))
+      ) {
+        const fallback = await runAttempt(false);
+        res = fallback.res;
+        data = fallback.data;
+      }
+
+      // Brief single retry ONLY for transient 5xx
+      if (res.status >= 500 && res.status < 600) {
+        await new Promise((r) => setTimeout(r, 900));
+        const retry = await runAttempt(true);
+        res = retry.res;
+        data = retry.data;
+      }
+
+      if (!res.ok) {
+        const msg = String(data?.error?.message || `HTTP ${res.status}`);
+        const isQuota =
+          res.status === 429 ||
+          /exceeded your current quota|quota|billing|rate[- ]?limit|RESOURCE_EXHAUSTED/i.test(msg);
+        const isModelNotFound =
+          !isQuota &&
+          (res.status === 404 || /deprecated|no longer available|not found for API version|not supported for generateContent/i.test(msg));
+        return { ok: false, matches: [], isQuota, isModelNotFound, error: msg };
+      }
+
+      const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
+        ? data.candidates[0].content.parts
+        : [];
+      const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
+      return { ok: true, matches: parseAlignmentJson(rawText) };
+    } catch (err: any) {
+      const errMsg = String(err?.message || err || 'Network request failed');
+      const isNetworkErr =
+        err?.name === 'AbortError' ||
+        err instanceof TypeError ||
+        /network|timeout|aborted|connection|socket|offline|failed to fetch/i.test(errMsg);
+
+      if (isNetworkErr && netAttempt < MAX_NETWORK_RETRIES) {
+        const resumed = await waitUntilAppActive(params.isCancelled);
+        if (!resumed) {
+          return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+        }
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+
+      // If iOS is still backgrounded when retries hit, wait for foreground and allow one final try
+      if (AppState.currentState !== 'active') {
+        const resumed = await waitUntilAppActive(params.isCancelled);
+        if (!resumed) {
+          return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+        }
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+
+      return { ok: false, matches: [], error: errMsg };
+    }
   }
 
-  // Brief single retry ONLY for transient 5xx
-  if (res.status >= 500 && res.status < 600) {
-    await new Promise((r) => setTimeout(r, 900));
-    const retry = await runAttempt(true);
-    res = retry.res;
-    data = retry.data;
-  }
-
-  if (!res.ok) {
-    const msg = String(data?.error?.message || `HTTP ${res.status}`);
-    const isQuota =
-      res.status === 429 ||
-      /exceeded your current quota|quota|billing|rate[- ]?limit|RESOURCE_EXHAUSTED/i.test(msg);
-    const isModelNotFound =
-      !isQuota &&
-      (res.status === 404 || /deprecated|no longer available|not found for API version|not supported for generateContent/i.test(msg));
-    return { ok: false, matches: [], isQuota, isModelNotFound, error: msg };
-  }
-
-  const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
-    ? data.candidates[0].content.parts
-    : [];
-  const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
-  return { ok: true, matches: parseAlignmentJson(rawText) };
+  return { ok: false, matches: [], error: 'Network request failed' };
 }
 
 export async function autoSyncLyricsWithGemini(opts: {
@@ -338,6 +425,13 @@ export async function autoSyncLyricsWithGemini(opts: {
       if (opts.isCancelled?.()) {
         return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
       }
+      if (AppState.currentState !== 'active') {
+        const resumed = await waitUntilAppActive(opts.isCancelled);
+        if (!resumed) {
+          return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+        }
+        await new Promise((r) => setTimeout(r, 600));
+      }
       opts.onProgress?.(i + 1, chunks.length);
       const c = chunks[i];
       const trimmed: any = await NativeAudioTools.trimAudioClip(rawPath, c.startSec, c.durationSec);
@@ -355,7 +449,12 @@ export async function autoSyncLyricsWithGemini(opts: {
         clipBase64: String(clipBase64),
         clipDurationSec: actualDur,
         lines,
+        isCancelled: opts.isCancelled,
       });
+
+      if (aligned.isCancelled || opts.isCancelled?.()) {
+        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+      }
 
       if (!aligned.ok && aligned.isModelNotFound && !didModelFallback) {
         didModelFallback = true;
@@ -370,8 +469,13 @@ export async function autoSyncLyricsWithGemini(opts: {
             clipBase64: String(clipBase64),
             clipDurationSec: actualDur,
             lines,
+            isCancelled: opts.isCancelled,
           });
         }
+      }
+
+      if (aligned.isCancelled || opts.isCancelled?.()) {
+        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
       }
 
       if (!aligned.ok) {
