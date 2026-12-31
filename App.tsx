@@ -770,6 +770,9 @@ function AppInner() {
   const confirmDeleteRef = useRef<((tr: Track) => void) | null>(null);
   const pendingBrowserURLRef = useRef<string | null>(null);
   const pendingBrowserTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingShareTrackRef = useRef<Track | null>(null);
+  const pendingShareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shareTrackFnRef = useRef<((tr: Track) => void) | null>(null);
   const flushPendingDeleteConfirm = useCallback(() => {
     if (pendingDeleteTimerRef.current) {
       clearTimeout(pendingDeleteTimerRef.current);
@@ -779,6 +782,17 @@ function AppInner() {
     if (tr) {
       pendingDeleteTrackRef.current = null;
       confirmDeleteRef.current?.(tr);
+    }
+    if (pendingShareTimerRef.current) {
+      clearTimeout(pendingShareTimerRef.current);
+      pendingShareTimerRef.current = null;
+    }
+    const shareTr = pendingShareTrackRef.current;
+    if (shareTr) {
+      pendingShareTrackRef.current = null;
+      setTimeout(() => {
+        shareTrackFnRef.current?.(shareTr);
+      }, 90);
     }
     if (pendingBrowserTimerRef.current) {
       clearTimeout(pendingBrowserTimerRef.current);
@@ -3714,6 +3728,7 @@ function AppInner() {
       try {
         const stripped = rawLocalPath.replace(/^file:\/\//i, '');
         const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
+        const localFileUrl = `file://${encodeURI(normalized)}`;
         if (NativeShare?.shareAudioWithTitle) {
           if (NativeAudioTools?.writeAudioMetadata) {
             try {
@@ -3728,17 +3743,19 @@ function AppInner() {
               });
             } catch {}
           }
-          await NativeShare.shareAudioWithTitle(normalized, title, resolved.artist || '');
-          return;
+          try {
+            await NativeShare.shareAudioWithTitle(normalized, title, resolved.artist || '');
+            return;
+          } catch {
+            // Fallback to standard RN Share sheet (e.g., for video files or non-audio paths)
+          }
         }
-        const localFileUrl = `file://${encodeURI(normalized)}`;
         await Share.share({ url: localFileUrl, title });
       } catch {
-        Alert.alert(
-          'iD Music',
+        showToast(
           ar
-            ? 'تعذّرت مشاركة الملف الصوتي. تأكد من وجود الملف على الجهاز.'
-            : 'Could not share the audio file. Please make sure the file exists on this device.',
+            ? 'تعذّرت مشاركة الملف من الجهاز'
+            : 'Could not share file from device',
         );
       }
       return;
@@ -3747,27 +3764,28 @@ function AppInner() {
     const shareLink =
       resolved.externalURL ||
       (resolved.youtubeVideoId ? `https://www.youtube.com/watch?v=${resolved.youtubeVideoId}` : '') ||
-      resolved.streamURL ||
       resolved.downloadURL ||
+      resolved.streamURL ||
       '';
-    if (shareLink) {
-      try {
-        await Share.share({
-          url: shareLink,
-          message: `${title} — ${resolved.artist}\n${shareLink}`,
-          title,
-        });
-      } catch {}
-      return;
+    const fallbackText = resolved.artist ? `${title} — ${resolved.artist}` : title;
+    try {
+      await Share.share(
+        shareLink
+          ? {
+              url: shareLink,
+              message: `${fallbackText}\n${shareLink}`,
+              title,
+            }
+          : {
+              message: fallbackText,
+              title,
+            },
+      );
+    } catch {
+      showToast(ar ? 'تعذّرت المشاركة' : 'Could not share track');
     }
-
-    Alert.alert(
-      'iD Music',
-      ar
-        ? 'هذا المقطع غير محفوظ محلياً بعد. يرجى تنزيله أولاً لمشاركة الملف.'
-        : 'This track is not downloaded yet. Please download it first to share the audio file.',
-    );
-  }, [resolveTrack]);
+  }, [resolveTrack, showToast]);
+  shareTrackFnRef.current = handleShareTrack;
 
   useEffect(() => {
     if (tab !== 'library' || librarySection === 'menu' || librarySection === 'playlists') {
@@ -4792,8 +4810,19 @@ function AppInner() {
               isRTL ? 'مشاركة' : 'Share',
               <ShareTrayIcon size={20} color={colors.text} />,
               () => {
+                if (insideModal) {
+                  setContextMenuTrack(null);
+                  setTimeout(() => handleShareTrack(resolved), 140);
+                  return;
+                }
+                if (pendingShareTimerRef.current) {
+                  clearTimeout(pendingShareTimerRef.current);
+                  pendingShareTimerRef.current = null;
+                }
+                pendingShareTrackRef.current = resolved;
+                pendingShareTimerRef.current = setTimeout(flushPendingDeleteConfirm, 550);
+                setContextMenuMode('menu');
                 setContextMenuTrack(null);
-                setTimeout(() => handleShareTrack(resolved), 220);
               },
             )}
           </View>
@@ -5012,7 +5041,7 @@ function AppInner() {
   );
 
   const unreadCount = otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? 1 : 0;
-  const listBottomPad = (currentTrack || activeYTTrack || activeLocalVideo) ? 184 : 118;
+  const listBottomPad = ((currentTrack || activeYTTrack || activeLocalVideo) ? 184 : 118) + (filesSelectMode ? 78 : 0);
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
@@ -7068,10 +7097,10 @@ function AppInner() {
             style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 42 }}
           />
         ) : null}
-        {/* Floating Batch Action Bar for Library Multi-Select (stacks above Mini-Player & Tab Bar) */}
+        {/* Floating iOS 26 Liquid Glass Batch Action Bar for Library Multi-Select */}
         {tab === 'library' && librarySection !== 'menu' && librarySection !== 'playlists' && filesSelectMode && (() => {
           const disabled = selectedFileIds.length === 0;
-          const delColor = isDark ? '#EF4444' : '#DC2626';
+          const delColor = isDark ? '#FF453A' : '#FF3B30';
           const hasMiniBar = Boolean(
             (currentTrack && !activeYTTrack) ||
               (activeYTTrack && !ytExpanded) ||
@@ -7079,65 +7108,76 @@ function AppInner() {
           );
           const barW = isTablet ? Math.min(560, winW - 28) : winW - 28;
           const barLeft = isTablet ? Math.round((winW - barW) / 2) : 14;
+          const solidBacking = isDark ? 'rgba(28,28,32,0.92)' : 'rgba(255,255,255,0.96)';
+          const rowDir = isRTL ? ('row-reverse' as const) : ('row' as const);
+          const divColor = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(60,60,67,0.16)';
           return (
             <View
-              style={[
-                {
-                  position: 'absolute',
-                  left: barLeft,
-                  width: barW,
-                  bottom: MINI_BOTTOM_OFFSET + (hasMiniBar ? 74 : 0),
-                  borderRadius: 20,
-                  backgroundColor: colors.miniBg,
-                  borderWidth: 1,
-                  borderColor: colors.miniBorder,
-                  borderTopColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.92)',
+              style={{
+                position: 'absolute',
+                left: barLeft,
+                width: barW,
+                bottom: MINI_BOTTOM_OFFSET + (hasMiniBar ? 74 : 0),
+                borderRadius: 24,
+                borderCurve: 'continuous',
+                shadowColor: '#000',
+                shadowOpacity: isDark ? 0.48 : 0.16,
+                shadowRadius: 18,
+                shadowOffset: { width: 0, height: 8 },
+                elevation: 14,
+                zIndex: 38,
+              }}>
+              <View
+                style={{
+                  borderRadius: 24,
+                  borderCurve: 'continuous',
+                  overflow: 'hidden',
                   paddingVertical: 10,
-                  paddingHorizontal: 12,
-                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  paddingHorizontal: 10,
+                  flexDirection: rowDir,
                   alignItems: 'center',
-                  justifyContent: 'space-around',
-                  gap: 8,
-                  shadowColor: '#000',
-                  shadowOpacity: isDark ? 0.45 : 0.14,
-                  shadowRadius: 14,
-                  shadowOffset: { width: 0, height: 6 },
-                  zIndex: 38,
-                },
-              ]}>
-              <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accentTint, borderRadius: 20 }]} />
-              <TouchableOpacity
-                disabled={disabled}
-                onPress={handleBatchShareFiles}
-                activeOpacity={0.75}
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
-                <ShareTrayIcon size={18} color={colors.text} />
-                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
-                  {isRTL ? 'مشاركة' : 'Share'}
-                </Text>
-              </TouchableOpacity>
-              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
-              <TouchableOpacity
-                disabled={disabled}
-                onPress={handleBatchFavoriteFiles}
-                activeOpacity={0.75}
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
-                <HeartVectorIcon size={18} color="#EF4444" filled bgColor={colors.miniBg} />
-                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
-                  {isRTL ? 'المفضلة' : 'Favorite'}
-                </Text>
-              </TouchableOpacity>
-              <View style={{ width: 1, height: 22, backgroundColor: colors.border }} />
-              <TouchableOpacity
-                disabled={disabled}
-                onPress={handleBatchDeleteFiles}
-                activeOpacity={0.75}
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
-                <TrashIcon size={18} color={delColor} />
-                <Text numberOfLines={1} style={{ color: delColor, fontSize: 13.5, fontWeight: '700' }}>
-                  {isRTL ? 'حذف' : 'Delete'}
-                </Text>
-              </TouchableOpacity>
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(60,60,67,0.14)',
+                }}>
+                <LiquidGlassLayer
+                  isDark={isDark}
+                  radius={24}
+                  variant="pill"
+                  tintColor={solidBacking}
+                />
+                <TouchableOpacity
+                  disabled={disabled}
+                  onPress={handleBatchShareFiles}
+                  activeOpacity={0.75}
+                  style={{ flex: 1, flexDirection: rowDir, alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                  <ShareTrayIcon size={18} color={colors.text} />
+                  <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '600', letterSpacing: -0.2 }}>
+                    {isRTL ? 'مشاركة' : 'Share'}
+                  </Text>
+                </TouchableOpacity>
+                <View style={{ width: StyleSheet.hairlineWidth, height: 22, backgroundColor: divColor }} />
+                <TouchableOpacity
+                  disabled={disabled}
+                  onPress={handleBatchFavoriteFiles}
+                  activeOpacity={0.75}
+                  style={{ flex: 1, flexDirection: rowDir, alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                  <HeartVectorIcon size={18} color="#FF3B30" filled bgColor={solidBacking} />
+                  <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13.5, fontWeight: '600', letterSpacing: -0.2 }}>
+                    {isRTL ? 'المفضلة' : 'Favorite'}
+                  </Text>
+                </TouchableOpacity>
+                <View style={{ width: StyleSheet.hairlineWidth, height: 22, backgroundColor: divColor }} />
+                <TouchableOpacity
+                  disabled={disabled}
+                  onPress={handleBatchDeleteFiles}
+                  activeOpacity={0.75}
+                  style={{ flex: 1, flexDirection: rowDir, alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6, opacity: disabled ? 0.38 : 1 }}>
+                  <TrashIcon size={18} color={delColor} />
+                  <Text numberOfLines={1} style={{ color: delColor, fontSize: 13.5, fontWeight: '600', letterSpacing: -0.2 }}>
+                    {isRTL ? 'حذف' : 'Delete'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           );
         })()}
