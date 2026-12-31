@@ -24,6 +24,7 @@ interface Props {
   selectMode?: boolean;
   selected?: boolean;
   cardStyle?: boolean;
+  minimalMeta?: boolean;
   onPress: () => void;
   onOpenMenu?: () => void;
   onDownload?: () => void;
@@ -49,6 +50,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   selectMode = false,
   selected = false,
   cardStyle = false,
+  minimalMeta = false,
   onPress,
   onOpenMenu,
   onDownload,
@@ -415,16 +417,18 @@ export const TrackRow: React.FC<Props> = React.memo(({
               </Text>
             </View>
           )}
-          <Text
-            numberOfLines={1}
-            style={[
-              styles.artist,
-              cardStyle && { fontSize: 13.5, fontWeight: '500' },
-              { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' },
-            ]}>
-            {track.artist}
-          </Text>
-          {!cardStyle && track.duration > 0 && (
+          {!minimalMeta && (
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.artist,
+                cardStyle && { fontSize: 13.5, fontWeight: '500' },
+                { color: colors.textSecondary, textAlign: isRTL ? 'right' : 'left' },
+              ]}>
+              {track.artist}
+            </Text>
+          )}
+          {!minimalMeta && !cardStyle && track.duration > 0 && (
             <>
               <Text style={[styles.dur, { color: colors.textMuted }]}>·</Text>
               <Text style={[styles.dur, { color: colors.textMuted, writingDirection: 'ltr' }]}>

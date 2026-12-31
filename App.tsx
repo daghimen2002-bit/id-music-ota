@@ -74,6 +74,7 @@ import {
   saveYouTubeAPIKey,
   searchJamendoAPI,
   searchYouTubeAPI,
+  searchYouTubeMusicAPI,
 } from './src/services/youtube';
 import { clearEnrichAttemptedId, enrichLocalTrack, fetchCanonicalTrackMeta, hasMessyDownloadedTitle, isPlaceholderArtist, isTaglessUUIDTrack, loadEnrichAttemptedIds, sanitizeDownloadedFilename, saveEnrichAttemptedIds } from './src/services/metadata';
 import { AudioEvents, BrowserEvents, DownloadEvents, NativeAudio, NativeBrowser, NativeOTA, NativeStorage } from './src/services/native';
@@ -3328,7 +3329,7 @@ function AppInner() {
     }
 
     if (f === 'youtube') {
-      const res = await searchYouTubeAPI(q, ytApiKey, 18, { signal: ac.signal, isBackground: false });
+      const res = await searchYouTubeMusicAPI(q, 18, { signal: ac.signal });
       if (searchTokenRef.current !== tok) return;
       if (res.error) setYtSearchErr(formatYtSearchError(res.error));
       setSearchResults(res.tracks);
@@ -3346,7 +3347,7 @@ function AppInner() {
     }
 
     const ytPromise = f === 'all'
-      ? searchYouTubeAPI(q, ytApiKey, 10, { signal: ac.signal, isBackground: false })
+      ? searchYouTubeMusicAPI(q, 10, { signal: ac.signal })
       : Promise.resolve({ tracks: [] as Track[], error: undefined });
     const jamPromise = f === 'all' && jamendoClientId ? searchJamendoAPI(q, jamendoClientId, 8) : Promise.resolve({ tracks: [] as Track[], error: undefined });
 
@@ -5198,6 +5199,7 @@ function AppInner() {
     onBeforePlay?: (tr: Track) => void,
     inSelectMode = false,
     cardStyle = false,
+    minimalMeta = false,
   ) => {
     const selectedSet = inSelectMode ? new Set(selectedFileIds) : null;
     return tracks.map((tr, i) => (
@@ -5216,6 +5218,7 @@ function AppInner() {
         selectMode={inSelectMode}
         selected={Boolean(selectedSet?.has(tr.id))}
         cardStyle={cardStyle}
+        minimalMeta={minimalMeta}
         onPress={() => {
           if (inSelectMode) {
             handleToggleSelectFile(tr.id);
@@ -5623,8 +5626,15 @@ function AppInner() {
                 setActiveYTTrack(null);
                 setYtExpanded(false);
               }
-              setActiveLocalVideo(item);
-              setLocalVideoExpanded(true);
+              setActiveLocalVideo(null);
+              setLocalVideoExpanded(false);
+              const videoUri = item.uri || (item.path.startsWith('file://') ? item.path : `file://${item.path}`);
+              if (NativeVideoCover?.presentFullScreenVideo) {
+                NativeVideoCover.presentFullScreenVideo(videoUri, {}, item.title).catch(() => {});
+              } else {
+                setActiveLocalVideo(item);
+                setLocalVideoExpanded(true);
+              }
             }}
             onAddToDownloads={(track) => {
               persist((prev) => ({
@@ -6376,7 +6386,7 @@ function AppInner() {
                         </View>
                       )}
                       <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
-                        {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query))}
+                        {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true)}
                       </View>
                       {searchFilter !== 'youtube' && (
                         <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center', paddingHorizontal: 16, marginTop: 14, gap: 6 }}>

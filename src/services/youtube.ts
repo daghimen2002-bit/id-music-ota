@@ -209,6 +209,179 @@ async function searchYouTubeInnerTube(
   }
 }
 
+const ytmSearchCache = new Map<string, { tracks: Track[]; ts: number }>();
+
+function collectYTMusicListItems(obj: any, out: any[] = []): any[] {
+  if (!obj) return out;
+  if (Array.isArray(obj)) {
+    for (const it of obj) collectYTMusicListItems(it, out);
+    return out;
+  }
+  if (typeof obj !== 'object') return out;
+  if (obj.musicResponsiveListItemRenderer) {
+    out.push(obj.musicResponsiveListItemRenderer);
+  }
+  for (const k of Object.keys(obj)) {
+    collectYTMusicListItems(obj[k], out);
+  }
+  return out;
+}
+
+function extractYTMusicRuns(col: any): string[] {
+  const runs = col?.musicResponsiveListItemFlexColumnRenderer?.text?.runs;
+  if (!Array.isArray(runs)) return [];
+  return runs.map((r: any) => String(r?.text || '').trim()).filter(Boolean);
+}
+
+async function searchYouTubeMusicInnerTube(
+  q: string,
+  maxResults: number,
+  signal?: AbortSignal,
+  params?: string,
+): Promise<{ tracks: Track[]; error?: string }> {
+  try {
+    const body: Record<string, any> = {
+      context: {
+        client: {
+          clientName: 'WEB_REMIX',
+          clientVersion: '1.20250101.01.00',
+          hl: 'en',
+          gl: 'EG',
+        },
+      },
+      query: q,
+    };
+    if (params) body.params = params;
+
+    const res = await fetch('https://music.youtube.com/youtubei/v1/search?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://music.youtube.com',
+        Referer: 'https://music.youtube.com/',
+        'X-YouTube-Client-Name': '67',
+        'X-YouTube-Client-Version': '1.20250101.01.00',
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { tracks: [], error: `HTTP ${res.status}` };
+    }
+
+    const items = collectYTMusicListItems(data);
+    const seen = new Set<string>();
+    const tracks: Track[] = [];
+    for (const item of items) {
+      const vid =
+        item?.playlistItemData?.videoId ||
+        item?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
+      if (typeof vid !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(vid) || seen.has(vid)) continue;
+      seen.add(vid);
+
+      const cols = Array.isArray(item?.flexColumns) ? item.flexColumns : [];
+      const titleRuns = extractYTMusicRuns(cols[0]);
+      const title = decodeHtml(titleRuns.join(' ').trim() || 'YouTube Music');
+
+      const metaRuns = extractYTMusicRuns(cols[1]);
+      let duration = 0;
+      const artistParts: string[] = [];
+      for (const part of metaRuns) {
+        if (!part || part === '•' || part === '·' || /^(song|video|single|ep|album)$/i.test(part)) continue;
+        if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(part)) {
+          duration = parseDurationString(part);
+          continue;
+        }
+        if (/views|plays/i.test(part)) continue;
+        artistParts.push(part);
+      }
+      const artist = decodeHtml(artistParts[0] || 'YouTube Music');
+
+      const thumbs: any[] = item?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+      const bestThumb = thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '') : '';
+      const artworkURL = bestThumb || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+      tracks.push({
+        id: `yt-${vid}`,
+        youtubeVideoId: vid,
+        externalURL: `https://music.youtube.com/watch?v=${vid}`,
+        title,
+        artist,
+        album: 'YouTube Music',
+        duration,
+        genre: 'YouTube Music',
+        artworkURL,
+        isDownloadable: false,
+        source: 'youtube' as const,
+        notes: '',
+      });
+      if (tracks.length >= maxResults) break;
+    }
+
+    return { tracks };
+  } catch (e: any) {
+    if (e?.name === 'AbortError' || signal?.aborted) return { tracks: [] };
+    return { tracks: [], error: e?.message || 'Network error' };
+  }
+}
+
+/**
+ * YouTube Music search via WEB_REMIX InnerTube API (prioritizes Songs, falls back to
+ * unfiltered YouTube Music search, and finally standard YouTube search if unavailable).
+ */
+export async function searchYouTubeMusicAPI(
+  query: string,
+  maxResults = 20,
+  options?: { signal?: AbortSignal },
+): Promise<YouTubeSearchResponse> {
+  const q = query.trim();
+  if (!q) return { tracks: [] };
+
+  const cacheKey = `${q.toLowerCase()}::${maxResults}`;
+  const cached = ytmSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < YT_CACHE_TTL_MS) {
+    return { tracks: cached.tracks.slice(0, maxResults) };
+  }
+
+  const ctrl = new AbortController();
+  const onExternalAbort = () => ctrl.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) return { tracks: [] };
+    options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+
+  try {
+    let res = await searchYouTubeMusicInnerTube(
+      q,
+      maxResults,
+      ctrl.signal,
+      'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D',
+    );
+    if (res.tracks.length === 0 && !ctrl.signal.aborted) {
+      res = await searchYouTubeMusicInnerTube(q, maxResults, ctrl.signal);
+    }
+
+    if (res.tracks.length > 0) {
+      if (ytmSearchCache.size >= YT_CACHE_MAX) {
+        const oldest = ytmSearchCache.keys().next().value;
+        if (oldest !== undefined) ytmSearchCache.delete(oldest);
+      }
+      ytmSearchCache.set(cacheKey, { tracks: res.tracks, ts: Date.now() });
+      return { tracks: res.tracks.slice(0, maxResults) };
+    }
+
+    if (ctrl.signal.aborted) return { tracks: [] };
+    return await searchYouTubeAPI(q, '', maxResults, { signal: options?.signal });
+  } finally {
+    clearTimeout(timer);
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 /**
  * YouTube search returning playable tracks for the built-in official YouTube IFrame Player API.
  * By default fetches metadata from `${API_BASE_URL}/search?q=...` and automatically falls back
