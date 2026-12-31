@@ -34,6 +34,7 @@ import { LiquidGlassLayer, SpringPressable } from './src/components/LiquidGlass'
 import { MarqueeText } from './src/components/MarqueeText';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
+import { getCachedDominantColors } from './src/utils/dominantColorCache';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
 import { VirtualizedTrackList } from './src/components/VirtualizedTrackList';
 import { DraggableLibraryPillBar } from './src/components/DraggableLibraryPillBar';
@@ -690,6 +691,19 @@ function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | und
 
     return false;
   });
+}
+
+function prependRecentlyPlayedFast(prevList: Track[], item: Track): Track[] {
+  const entry: Track = { ...item, playedAt: Date.now() } as Track;
+  const itemId = item.id;
+  const itemYtId = item.youtubeVideoId;
+  const filtered = prevList.filter((x) => {
+    if (!x) return false;
+    if (itemId && x.id === itemId) return false;
+    if (itemYtId && x.youtubeVideoId === itemYtId) return false;
+    return true;
+  });
+  return [entry, ...filtered].slice(0, 60);
 }
 
 const BOOT_SNAPSHOT_KEY = 'idmusic_boot_snapshot_v1';
@@ -1599,18 +1613,29 @@ function AppInner() {
       return;
     }
     let active = true;
-    NativeAudioTools.extractDominantColors(art)
-      .then((res: any) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const handle = InteractionManager.runAfterInteractions(() => {
+      if (!active) return;
+      timer = setTimeout(() => {
         if (!active) return;
-        const candidate = [res?.primary, res?.secondary].find(
-          (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
-        );
-        setOverrideAccent(candidate || null);
-      })
-      .catch(() => {
-        if (active) setOverrideAccent(null);
-      });
-    return () => { active = false; };
+        getCachedDominantColors(art)
+          .then((res) => {
+            if (!active) return;
+            const candidate = [res?.primary, res?.secondary].find(
+              (c: any) => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c),
+            );
+            setOverrideAccent(candidate || null);
+          })
+          .catch(() => {
+            if (active) setOverrideAccent(null);
+          });
+      }, 400);
+    });
+    return () => {
+      active = false;
+      try { handle?.cancel?.(); } catch {}
+      if (timer) clearTimeout(timer);
+    };
   }, [dynamicAccent, currentTrack?.id, currentTrack?.artworkURL, setOverrideAccent]);
 
   // #12 Instant offline/library search matches while typing (zero network latency)
@@ -2398,7 +2423,8 @@ function AppInner() {
       NativeStorage.setItem(STORE_KEY, rawMerged);
       setLyricsIndexRev((n) => n + 1);
       if (overrideSpeedDial && overrideSpeedDial.length > 0) {
-        setSpeedDialTracks(overrideSpeedDial);
+        const nextSD = overrideSpeedDial;
+        setSpeedDialTracks((prev) => (sameIdList(prev, nextSD) ? prev : nextSD));
       } else {
         refreshSpeedDialRef.current?.(false, finalPins);
       }
@@ -2478,9 +2504,101 @@ function AppInner() {
   reconcileCloudRef.current = reconcileAndSyncCloud;
 
   const downloadsDirRef = useRef('');
+  type OfflineIndexItem = {
+    track: Track;
+    ytId: string | null;
+    extUrl: string;
+    normTitle: string;
+    normArtist: string;
+    isGenericArtist: boolean;
+    normCombined: string;
+    tokens: string[];
+    duration: number;
+  };
+  const offlineIndexRef = useRef<OfflineIndexItem[]>([]);
+  const offlineLookupMapsRef = useRef<{
+    byId: Map<string, Track>;
+    byYtId: Map<string, Track>;
+    byLocalFileName: Map<string, Track>;
+    byLocalPath: Map<string, Track>;
+    byExtUrl: Map<string, Track>;
+    byNormTitleArtist: Map<string, Track>;
+  } | null>(null);
 
   const resolveTrack = useCallback((t: Track): Track => {
-    const off = findMatchingOfflineTrack(t, stateRef.current.offlineTracks);
+    let off: Track | undefined;
+    const maps = offlineLookupMapsRef.current;
+    if (maps) {
+      if (t.id) off = maps.byId.get(t.id);
+      const tYtId = !off ? extractYTIdFromTrack(t) : null;
+      if (!off && tYtId) off = maps.byYtId.get(tYtId);
+      if (!off && t.localFileName) off = maps.byLocalFileName.get(t.localFileName);
+      if (!off && t.localPath) off = maps.byLocalPath.get(t.localPath);
+      if (!off) {
+        const tExt = (t.externalURL || t.downloadURL || '').trim();
+        if (tExt) off = maps.byExtUrl.get(tExt);
+      }
+      if (!off) {
+        const tt = normMatchStr(cleanTrackTitle(t.title));
+        const ta = normMatchStr(t.artist).replace(/\s*\btopic\b$/i, '').trim();
+        if (tt && ta) {
+          const direct = maps.byNormTitleArtist.get(`${tt}|${ta}`);
+          if (direct) {
+            const bothDur = t.duration > 20 && direct.duration > 20;
+            if (!bothDur || Math.abs(t.duration - direct.duration) <= 15) {
+              off = direct;
+            }
+          }
+        }
+        if (!off) {
+          const indexEntries = offlineIndexRef.current;
+          if (indexEntries.length > 0 && (tt || ta)) {
+            const taGeneric = isGenericArtistName(ta);
+            const tCombined = normMatchStr(`${cleanTrackTitle(t.title)} ${taGeneric ? '' : ta}`);
+            const tAllTokens = new Set(tCombined.split(' ').filter((w) => w.length >= 2));
+            for (const entry of indexEntries) {
+              const xt = entry.normTitle;
+              const xa = entry.normArtist;
+              const xaGeneric = entry.isGenericArtist;
+              const bothDur = t.duration > 20 && entry.duration > 20;
+              const durWithin3s = !bothDur || Math.abs(t.duration - entry.duration) <= 3;
+              const durPlausible = !bothDur || Math.abs(t.duration - entry.duration) <= 15;
+              const artistMatch =
+                !taGeneric &&
+                !xaGeneric &&
+                (xa === ta || (xa.length >= 4 && ta.length >= 4 && (xa.includes(ta) || ta.includes(xa))));
+              const titleMatch =
+                Boolean(tt && xt) &&
+                (tt === xt || (tt.length >= 4 && xt.length >= 4 && (xt.includes(tt) || tt.includes(xt))));
+              if (artistMatch && titleMatch && durPlausible) {
+                off = entry.track;
+                break;
+              }
+              if (artistMatch && bothDur && Math.abs(t.duration - entry.duration) <= 3) {
+                off = entry.track;
+                break;
+              }
+              if (tCombined.length >= 6 && entry.normCombined.length >= 6 && tCombined === entry.normCombined && durWithin3s) {
+                off = entry.track;
+                break;
+              }
+              if (!xaGeneric && xt.length >= 3 && xa.length >= 3 && durPlausible) {
+                if (entry.tokens.length >= 2 && entry.tokens.every((tok) => tAllTokens.has(tok))) {
+                  off = entry.track;
+                  break;
+                }
+              }
+              if (tt.length >= 4 && xt.length >= 4 && tt === xt && (taGeneric || xaGeneric) && durWithin3s) {
+                off = entry.track;
+                break;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      off = findMatchingOfflineTrack(t, stateRef.current.offlineTracks);
+    }
     if (off) {
       const { filePath: _fp, syncedFromOtherDevice: _sfod, ...merged } = { ...t, ...off } as Track & { filePath?: string };
       if (merged.localFileName && downloadsDirRef.current) {
@@ -2561,22 +2679,24 @@ function AppInner() {
         ...fresh,
         artworkURL: fresh.artworkURL && /^file:\/\//i.test(fresh.artworkURL) ? fresh.artworkURL : undefined,
       };
-      persist((prev) => ({
-        ...prev,
-        recentlyPlayed: dedupeTracksByIdentity([{ ...cleanVid, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
-      }));
       openLocalVideoTrack(cleanVid);
+      InteractionManager.runAfterInteractions(() => {
+        persist((prev) => ({
+          ...prev,
+          recentlyPlayed: prependRecentlyPlayedFast(prev.recentlyPlayed, cleanVid),
+        }));
+      });
       return;
     }
 
     if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
       if (list && list.length > 0) {
-        const mapped = list.map(resolveTrack);
-        const i = mapped.findIndex((x) => x.id === fresh.id);
+        const i = list.findIndex((x) => x.id === fresh.id || x.id === track.id);
         const resolvedIdx = i >= 0 ? i : 0;
-        queueRef.current = mapped;
+        const immediateQueue = i >= 0 ? [...list.slice(0, i), fresh, ...list.slice(i + 1)] : [fresh, ...list];
+        queueRef.current = immediateQueue;
         idxRef.current = resolvedIdx;
-        setQueue(mapped);
+        setQueue(immediateQueue);
         setCurrentIndex(resolvedIdx);
       } else if (!queueRef.current.some((x) => x.id === fresh.id)) {
         queueRef.current = [fresh];
@@ -2603,11 +2723,22 @@ function AppInner() {
       setActiveYTTrack(fresh);
       if (!silent) setYtExpanded(true);
 
-      schedulePlayCount(fresh);
-      persist((prev) => ({
-        ...prev,
-        recentlyPlayed: dedupeTracksByIdentity([{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
-      }));
+      InteractionManager.runAfterInteractions(() => {
+        if (list && list.length > 0 && ytResolveSeqRef.current === seq) {
+          const mapped = list.map(resolveTrack);
+          const mi = mapped.findIndex((x) => x.id === fresh.id);
+          const mIdx = mi >= 0 ? mi : 0;
+          queueRef.current = mapped;
+          idxRef.current = mIdx;
+          setQueue(mapped);
+          setCurrentIndex(mIdx);
+        }
+        schedulePlayCount(fresh);
+        persist((prev) => ({
+          ...prev,
+          recentlyPlayed: prependRecentlyPlayedFast(prev.recentlyPlayed, fresh),
+        }));
+      });
       return;
     }
 
@@ -2620,11 +2751,13 @@ function AppInner() {
         setIsPlaying(false);
         setActiveYTTrack(fresh);
         if (!silent) setYtExpanded(true);
-        schedulePlayCount(fresh);
-        persist((prev) => ({
-          ...prev,
-          recentlyPlayed: dedupeTracksByIdentity([{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
-        }));
+        InteractionManager.runAfterInteractions(() => {
+          schedulePlayCount(fresh);
+          persist((prev) => ({
+            ...prev,
+            recentlyPlayed: prependRecentlyPlayedFast(prev.recentlyPlayed, fresh),
+          }));
+        });
         return;
       }
       if (fresh.title) {
@@ -2647,7 +2780,7 @@ function AppInner() {
             schedulePlayCount(playable);
             persist((prev) => ({
               ...prev,
-              recentlyPlayed: dedupeTracksByIdentity([{ ...playable, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
+              recentlyPlayed: prependRecentlyPlayedFast(prev.recentlyPlayed, playable),
             }));
           })
           .catch(() => {});
@@ -2683,12 +2816,12 @@ function AppInner() {
     }
 
     if (list && list.length > 0) {
-      const mapped = list.map(resolveTrack);
-      const i = mapped.findIndex((x) => x.id === fresh.id);
+      const i = list.findIndex((x) => x.id === fresh.id || x.id === track.id);
       const resolvedIdx = i >= 0 ? i : 0;
-      queueRef.current = mapped;
+      const immediateQueue = i >= 0 ? [...list.slice(0, i), fresh, ...list.slice(i + 1)] : [fresh, ...list];
+      queueRef.current = immediateQueue;
       idxRef.current = resolvedIdx;
-      setQueue(mapped);
+      setQueue(immediateQueue);
       setCurrentIndex(resolvedIdx);
     } else if (!queueRef.current.some((x) => x.id === fresh.id)) {
       queueRef.current = [fresh];
@@ -2725,19 +2858,28 @@ function AppInner() {
       bpm: fresh.bpm || 0,
     });
 
-    schedulePlayCount(fresh);
-
-    persist((prev) => ({
-      ...prev,
-      recentlyPlayed: dedupeTracksByIdentity([{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed], true).slice(0, 60),
-    }));
-
-    if (
-      fresh.source === 'local' &&
-      (!fresh.artworkURL || isPlaceholderArtist(fresh.artist) || hasMessyDownloadedTitle(fresh.title))
-    ) {
-      enrichLocalBatchRef.current?.([fresh]);
-    }
+    InteractionManager.runAfterInteractions(() => {
+      if (list && list.length > 0 && ytResolveSeqRef.current === seq) {
+        const mapped = list.map(resolveTrack);
+        const mi = mapped.findIndex((x) => x.id === fresh.id);
+        const mIdx = mi >= 0 ? mi : 0;
+        queueRef.current = mapped;
+        idxRef.current = mIdx;
+        setQueue(mapped);
+        setCurrentIndex(mIdx);
+      }
+      schedulePlayCount(fresh);
+      persist((prev) => ({
+        ...prev,
+        recentlyPlayed: prependRecentlyPlayedFast(prev.recentlyPlayed, fresh),
+      }));
+      if (
+        fresh.source === 'local' &&
+        (!fresh.artworkURL || isPlaceholderArtist(fresh.artist) || hasMessyDownloadedTitle(fresh.title))
+      ) {
+        enrichLocalBatchRef.current?.([fresh]);
+      }
+    });
   }, [persist, resolveTrack, schedulePlayCount]);
 
   const togglePlay = useCallback(() => {
@@ -3040,7 +3182,7 @@ function AppInner() {
           : Array.isArray(snap?.speedDial)
           ? snap.speedDial
           : [];
-      if (initSD.length > 0) setSpeedDialTracks(initSD);
+      if (initSD.length > 0) setSpeedDialTracks((prev) => (prev.length > 0 && sameIdList(prev, initSD) ? prev : initSD));
       preloadTopArtworks([...initSD.slice(0, 9), ...(stateRef.current.recentlyPlayed || []).slice(0, 6)], 15);
 
       if (Array.isArray(snap?.trendingTracks) && snap.trendingTracks.length > 0) {
@@ -4822,6 +4964,31 @@ function AppInner() {
     });
   }, [state.offlineTracks]);
 
+  const offlineLookupMaps = useMemo(() => {
+    const byId = new Map<string, Track>();
+    const byYtId = new Map<string, Track>();
+    const byLocalFileName = new Map<string, Track>();
+    const byLocalPath = new Map<string, Track>();
+    const byExtUrl = new Map<string, Track>();
+    const byNormTitleArtist = new Map<string, Track>();
+    for (const entry of offlineIndex) {
+      const x = entry.track;
+      if (x.id && !byId.has(x.id)) byId.set(x.id, x);
+      if (entry.ytId && !byYtId.has(entry.ytId)) byYtId.set(entry.ytId, x);
+      if (x.youtubeVideoId && !byYtId.has(x.youtubeVideoId)) byYtId.set(x.youtubeVideoId, x);
+      if (x.localFileName && !byLocalFileName.has(x.localFileName)) byLocalFileName.set(x.localFileName, x);
+      if (x.localPath && !byLocalPath.has(x.localPath)) byLocalPath.set(x.localPath, x);
+      if (entry.extUrl && !byExtUrl.has(entry.extUrl)) byExtUrl.set(entry.extUrl, x);
+      if (entry.normTitle) {
+        const key = `${entry.normTitle}|${entry.normArtist || ''}`;
+        if (!byNormTitleArtist.has(key)) byNormTitleArtist.set(key, x);
+      }
+    }
+    return { byId, byYtId, byLocalFileName, byLocalPath, byExtUrl, byNormTitleArtist };
+  }, [offlineIndex]);
+  offlineIndexRef.current = offlineIndex;
+  offlineLookupMapsRef.current = offlineLookupMaps;
+
   const isTrackDownloadedCache = useMemo(
     () => new Map<string, boolean>(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5651,24 +5818,19 @@ function AppInner() {
   );
 
   const refreshSpeedDial = useCallback(async (fetchRemote = true, pinnedOverride?: Track[]) => {
-    setSpeedDialRefreshing(true);
-    try {
-      const st = stateRef.current;
-      const list = await buildSpeedDialTracks({
-        pinned: pinnedOverride ?? pinnedTracksRef.current,
-        recentlyPlayed: st.recentlyPlayed,
-        favorites: st.favorites,
-        offlineTracks: st.offlineTracks,
-        playlists: st.playlists,
-        trendingTracks,
-        scopeUid: cloudSessionRef.current?.uid || null,
-        fetchRemote,
-      });
-      setSpeedDialTracks((prev) => (sameIdList(prev, list) ? prev : list));
-    } finally {
-      setSpeedDialRefreshing(false);
-    }
-  }, [trendingTracks]);
+    const st = stateRef.current;
+    const list = await buildSpeedDialTracks({
+      pinned: pinnedOverride ?? pinnedTracksRef.current,
+      recentlyPlayed: st.recentlyPlayed,
+      favorites: st.favorites,
+      offlineTracks: st.offlineTracks,
+      playlists: st.playlists,
+      trendingTracks: trendingTracksRef.current,
+      scopeUid: cloudSessionRef.current?.uid || null,
+      fetchRemote,
+    });
+    setSpeedDialTracks((prev) => (sameIdList(prev, list) ? prev : list));
+  }, []);
   refreshSpeedDialRef.current = refreshSpeedDial;
 
   // Scope Speed Dial, Recently Played, listeningStats & pins strictly to active Google account (zero cross-account bleed)
@@ -5705,7 +5867,7 @@ function AppInner() {
       setHiddenHomeIds(nextHidden);
       setPinnedTracks(nextPins);
       pinnedTracksRef.current = nextPins;
-      setSpeedDialTracks(nextSD);
+      setSpeedDialTracks((prev) => (sameIdList(prev, nextSD) ? prev : nextSD));
       await refreshSpeedDial(false, nextPins);
     })().catch(() => {});
   }, [cloudSession?.uid, hydrated, refreshSpeedDial]);
@@ -5714,14 +5876,14 @@ function AppInner() {
     playTrack(t, list);
   }, [playTrack]);
 
-  // Silent background refresh strictly after interactions settle
+  // Silent background refresh coalesced after interactions & startup sync settle
   useEffect(() => {
     if (!hydrated) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
       timer = setTimeout(() => {
         refreshSpeedDial(true);
-      }, 1200);
+      }, 2200);
     });
     return () => {
       task.cancel();
@@ -6628,6 +6790,7 @@ function AppInner() {
             <View style={{ position: 'relative' }}>
               <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={144} radius={13} accent={theme.accent} iconSize={30} />
               <TouchableOpacity
+                onPressIn={(e) => { e?.stopPropagation?.(); }}
                 onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
@@ -6917,6 +7080,7 @@ function AppInner() {
                       style={styles.heroCard}>
                       <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
                       <TouchableOpacity
+                        onPressIn={(e) => { e?.stopPropagation?.(); }}
                         onPress={(e) => { e?.stopPropagation?.(); openHomeTrackMenu(t); }}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                         accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
@@ -7775,6 +7939,7 @@ function AppInner() {
                             <View style={{ position: 'relative' }}>
                               <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={110} radius={10} accent={theme.accent} iconSize={26} />
                               <TouchableOpacity
+                                onPressIn={(e) => { e?.stopPropagation?.(); }}
                                 onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
                                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                                 accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}

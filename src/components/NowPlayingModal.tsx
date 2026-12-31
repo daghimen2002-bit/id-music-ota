@@ -7,6 +7,7 @@ import {
   Easing,
   Image,
   InputAccessoryView,
+  InteractionManager,
   Keyboard,
   LayoutAnimation,
   PanResponder,
@@ -58,6 +59,7 @@ import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
 import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
 import { autoFetchLyricsCascade, cleanLyricsText, findActiveLyricIndex, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
+import { getCachedDominantColors, peekCachedDominantColors } from '../utils/dominantColorCache';
 import { getContrastTextColor } from '../theme/ThemeContext';
 import LinearGradient from 'react-native-linear-gradient';
 import {
@@ -783,20 +785,44 @@ const NowPlayingModalInner: React.FC<Props> = ({
 
   useEffect(() => {
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let handle: { cancel?: () => void } | null = null;
     const art = track?.artworkURL;
     if (!visible || !art || !isCleanArtworkURL(art) || !NativeAudioTools?.extractDominantColors) {
       setDomColors(null);
       return;
     }
-    NativeAudioTools.extractDominantColors(art)
-      .then((res: any) => {
-        if (!active || !res) return;
-        if (typeof res.primary === 'string' && typeof res.secondary === 'string' && typeof res.background === 'string') {
-          setDomColors({ primary: res.primary, secondary: res.secondary, background: res.background });
-        }
-      })
-      .catch(() => {});
-    return () => { active = false; };
+    const cached = peekCachedDominantColors(art);
+    if (cached !== undefined) {
+      if (
+        cached &&
+        typeof cached.primary === 'string' &&
+        typeof cached.secondary === 'string' &&
+        typeof cached.background === 'string'
+      ) {
+        setDomColors({ primary: cached.primary, secondary: cached.secondary, background: cached.background });
+      }
+      return;
+    }
+    handle = InteractionManager.runAfterInteractions(() => {
+      if (!active) return;
+      timer = setTimeout(() => {
+        if (!active) return;
+        getCachedDominantColors(art)
+          .then((res) => {
+            if (!active || !res) return;
+            if (typeof res.primary === 'string' && typeof res.secondary === 'string' && typeof res.background === 'string') {
+              setDomColors({ primary: res.primary, secondary: res.secondary, background: res.background });
+            }
+          })
+          .catch(() => {});
+      }, 400);
+    });
+    return () => {
+      active = false;
+      try { handle?.cancel?.(); } catch {}
+      if (timer) clearTimeout(timer);
+    };
   }, [visible, track?.id, track?.artworkURL]);
 
   useEffect(() => {
@@ -1178,62 +1204,97 @@ const NowPlayingModalInner: React.FC<Props> = ({
     scrubTargetRef.current = null;
   }, [track?.id]);
 
+  const lastLyricsTrackIdRef = useRef<string | null>(null);
+  const cascadeStartedKeyRef = useRef<string>('');
+  const isLyricsPanel = panel === 'lyrics';
+
   // Auto-fetch time-synced LRC lyrics via multi-source background cascade (or use saved custom lyrics)
   useEffect(() => {
     if (!track) return;
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let handle: { cancel?: () => void } | null = null;
     const targetTrack = track;
-    setCascadeStatusText(null);
-    setSyncedLines([]);
-    setPlainLyrics('');
-    setLyricsSource('none');
+    const cascadeKey = `${targetTrack.id}::${lyrics || ''}::${cascadeRetryNonce}::${lyricsIndexRev ?? 0}`;
+
+    if (lastLyricsTrackIdRef.current !== targetTrack.id) {
+      lastLyricsTrackIdRef.current = targetTrack.id;
+      setCascadeStatusText(null);
+      setSyncedLines([]);
+      setPlainLyrics('');
+      setLyricsSource('none');
+    }
+
+    if (cascadeStartedKeyRef.current === cascadeKey) {
+      return () => {
+        alive = false;
+      };
+    }
 
     if (!lyrics && cascadeRetryNonce === 0 && isTrackMarkedNotFound(targetTrack)) {
+      cascadeStartedKeyRef.current = cascadeKey;
       setLoadingLyrics(false);
       return () => {
         alive = false;
       };
     }
 
-    setLoadingLyrics(true);
+    const startCascade = () => {
+      if (!alive) return;
+      cascadeStartedKeyRef.current = cascadeKey;
+      setLoadingLyrics(true);
 
-    autoFetchLyricsCascade(targetTrack, {
-      customText: lyrics,
-      forceRetry: cascadeRetryNonce > 0,
-      isRTL,
-      onProgress: (msg) => {
-        if (alive) setCascadeStatusText(msg);
-      },
-      isCancelled: () => !alive,
-    })
-      .then((res) => {
-        if (!alive) return;
-        setSyncedLines(res.synced);
-        setPlainLyrics(res.plain);
-        setLyricsSource(res.source);
-        if (typeof res.offsetSec === 'number' && res.offsetSec !== 0) {
-          setLyricOffsetSec(res.offsetSec);
-        }
-        if (res.synced.length === 0 && res.plain && res.plain.trim().length > 0) {
-          if (res.source !== 'custom') {
-            onSaveLyrics(res.plain, targetTrack.id);
-          }
-          if (targetTrack.localPath || targetTrack.localFileName || targetTrack.isOffline) {
-            void runAutoSync(targetTrack, res.plain, false);
-          }
-        }
+      autoFetchLyricsCascade(targetTrack, {
+        customText: lyrics,
+        forceRetry: cascadeRetryNonce > 0,
+        isRTL,
+        onProgress: (msg) => {
+          if (alive) setCascadeStatusText(msg);
+        },
+        isCancelled: () => !alive,
       })
-      .finally(() => {
-        if (alive) {
-          setLoadingLyrics(false);
-          setCascadeStatusText(null);
-        }
+        .then((res) => {
+          if (!alive) return;
+          setSyncedLines(res.synced);
+          setPlainLyrics(res.plain);
+          setLyricsSource(res.source);
+          if (typeof res.offsetSec === 'number' && res.offsetSec !== 0) {
+            setLyricOffsetSec(res.offsetSec);
+          }
+          if (res.synced.length === 0 && res.plain && res.plain.trim().length > 0) {
+            if (res.source !== 'custom') {
+              onSaveLyrics(res.plain, targetTrack.id);
+            }
+            if (targetTrack.localPath || targetTrack.localFileName || targetTrack.isOffline) {
+              void runAutoSync(targetTrack, res.plain, false);
+            }
+          }
+        })
+        .finally(() => {
+          if (alive) {
+            setLoadingLyrics(false);
+            setCascadeStatusText(null);
+          }
+        });
+    };
+
+    if (isLyricsPanel) {
+      handle = InteractionManager.runAfterInteractions(() => {
+        startCascade();
       });
+    } else {
+      handle = InteractionManager.runAfterInteractions(() => {
+        if (!alive) return;
+        timer = setTimeout(startCascade, 600);
+      });
+    }
 
     return () => {
       alive = false;
+      try { handle?.cancel?.(); } catch {}
+      if (timer) clearTimeout(timer);
     };
-  }, [track?.id, track?.title, track?.artist, lyrics, cascadeRetryNonce, lyricsIndexRev]);
+  }, [track?.id, track?.title, track?.artist, lyrics, cascadeRetryNonce, lyricsIndexRev, isLyricsPanel]);
 
   const [doubleTapSide, setDoubleTapSide] = useState<'left' | 'right' | null>(null);
   const lastTapRef = useRef<{ side: 'left' | 'right'; at: number }>({ side: 'left', at: 0 });
@@ -1378,18 +1439,6 @@ const NowPlayingModalInner: React.FC<Props> = ({
     }),
     dragY,
   );
-  const dragScale = dragY.interpolate({
-    inputRange: [0, winH * 0.5],
-    outputRange: [1, 0.93],
-    extrapolate: 'clamp',
-  });
-  const overlayScale = Animated.multiply(
-    sheetAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: [0.82, 1],
-    }),
-    dragScale,
-  );
   const overlayOpacity = sheetAnim.interpolate({
     inputRange: [0, 0.35, 1],
     outputRange: [0, 0.94, 1],
@@ -1405,19 +1454,24 @@ const NowPlayingModalInner: React.FC<Props> = ({
         styles.modalHost,
         {
           opacity: overlayOpacity,
-          transform: [{ translateY: overlayTranslateY }, { scale: overlayScale }],
+          transform: [{ translateY: overlayTranslateY }],
         },
       ]}>
       <View style={styles.root}>
         {/* Dynamic Cover-Art Ambient Background (Apple Music Style) */}
         {isCleanArtworkURL(track.artworkURL) && (
           <Animated.View style={[StyleSheet.absoluteFillObject, { opacity: ambientFade }]} pointerEvents="none">
-            <Image
-              source={{ uri: track.artworkURL }}
-              style={[StyleSheet.absoluteFillObject, { transform: [{ scale: 1.18 }] }]}
-              blurRadius={60}
-              resizeMode="cover"
-            />
+            <View
+              style={StyleSheet.absoluteFillObject}
+              shouldRasterizeIOS
+              renderToHardwareTextureAndroid>
+              <Image
+                source={{ uri: track.artworkURL }}
+                style={[StyleSheet.absoluteFillObject, { transform: [{ scale: 1.18 }] }]}
+                blurRadius={60}
+                resizeMode="cover"
+              />
+            </View>
           </Animated.View>
         )}
         <LinearGradient

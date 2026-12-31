@@ -49,16 +49,7 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
   const { width: winW, height: winH } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
   const scrollX = useRef(new Animated.Value(0)).current;
-  const prevLenRef = useRef(tracks.length);
 
-  useEffect(() => {
-    if (prevLenRef.current !== tracks.length) {
-      prevLenRef.current = tracks.length;
-      try {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      } catch {}
-    }
-  }, [tracks.length]);
 
   const isTablet = winW >= 768;
   const isLandscape = winW > winH;
@@ -197,6 +188,9 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                     />
                     {/* Top-left three-dots menu button */}
                     <TouchableOpacity
+                      onPressIn={(e) => {
+                        e?.stopPropagation?.();
+                      }}
                       onPress={(e) => {
                         e?.stopPropagation?.();
                         if (onOpenMenu) onOpenMenu(t);
