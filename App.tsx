@@ -731,16 +731,21 @@ function AppInner() {
   const draggingLibKeyRef = useRef<LibraryCatKey | null>(null);
   const libOrderRef = useRef<LibraryCatKey[]>(libraryCategoryOrder);
   libOrderRef.current = libraryCategoryOrder;
+  const libPillScrollRef = useRef<ScrollView>(null);
   const libPillLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const libPillDragX = useRef(new Animated.Value(0)).current;
   const libPillHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const libPillTouchStartRef = useRef<{ x: number; y: number; key: LibraryCatKey | null }>({ x: 0, y: 0, key: null });
   const libPillDragOffsetRef = useRef(0);
   const libPillLastSwapAtRef = useRef(0);
+  const getDefaultLibraryTab = useCallback((order?: LibraryCatKey[]) => {
+    const list = normalizeLibraryCatOrder(order || libOrderRef.current);
+    return (list.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined) || 'songs';
+  }, []);
   const [librarySection, setLibrarySection] = useState<'menu' | 'playlists' | 'downloaded' | 'favorites' | 'songs' | 'fetcher'>(() => {
     const initialOrder = loadLibraryCatOrderSync();
     const firstTab = initialOrder.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined;
-    return firstTab || 'downloaded';
+    return firstTab || 'songs';
   });
   const librarySectionUserPickedRef = useRef(false);
   useEffect(() => {
@@ -749,16 +754,16 @@ function AppInner() {
       .then((raw) => {
         if (!alive || !raw) return;
         const parsed = normalizeLibraryCatOrder(JSON.parse(raw));
+        libOrderRef.current = parsed;
         setLibraryCategoryOrder(parsed);
         try { FastKV?.set?.(LIB_CAT_ORDER_KEY, JSON.stringify(parsed)); } catch {}
         if (!librarySectionUserPickedRef.current) {
-          const firstTab = parsed.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined;
-          if (firstTab) setLibrarySection(firstTab);
+          setLibrarySection(getDefaultLibraryTab(parsed));
         }
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, []);
+  }, [getDefaultLibraryTab]);
 
   const cancelLibPillHold = useCallback(() => {
     if (libPillHoldTimerRef.current) {
@@ -769,6 +774,7 @@ function AppInner() {
 
   const finishLibPillDrag = useCallback(() => {
     cancelLibPillHold();
+    try { libPillScrollRef.current?.setNativeProps({ scrollEnabled: true }); } catch {}
     if (!draggingLibKeyRef.current) return;
     draggingLibKeyRef.current = null;
     setDraggingLibKey(null);
@@ -780,22 +786,24 @@ function AppInner() {
       bounciness: 6,
     }).start();
     const normalized = normalizeLibraryCatOrder(libOrderRef.current);
+    libOrderRef.current = normalized;
     saveLibraryCatOrder(normalized);
   }, [cancelLibPillHold, libPillDragX]);
 
   const libPillBarPan = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
+      onStartShouldSetPanResponderCapture: () => draggingLibKeyRef.current !== null,
       onMoveShouldSetPanResponder: (_, gs) => {
-        if (draggingLibKeyRef.current) return true;
+        if (draggingLibKeyRef.current !== null) return true;
         if (libPillHoldTimerRef.current && (Math.abs(gs.dx) > 8 || Math.abs(gs.dy) > 8)) {
-          if (libPillHoldTimerRef.current) {
-            clearTimeout(libPillHoldTimerRef.current);
-            libPillHoldTimerRef.current = null;
-          }
+          clearTimeout(libPillHoldTimerRef.current);
+          libPillHoldTimerRef.current = null;
         }
         return false;
       },
+      onMoveShouldSetPanResponderCapture: () => draggingLibKeyRef.current !== null,
+      onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_, gs) => {
         const activeKey = draggingLibKeyRef.current;
         if (!activeKey) return;
@@ -829,12 +837,8 @@ function AppInner() {
             libPillLastSwapAtRef.current = now;
             try { NativeHaptics?.selection?.(); } catch {}
             try { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); } catch {}
-            setLibraryCategoryOrder(next);
+            setLibraryCategoryOrder([...next]);
             saveLibraryCatOrder(next);
-            if (!librarySectionUserPickedRef.current) {
-              const firstTab = next.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined;
-              if (firstTab) setLibrarySection(firstTab);
-            }
             break;
           }
         }
@@ -975,7 +979,9 @@ function AppInner() {
       } else if (targetTab === 'browse') {
         browseScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'library') {
-        setLibrarySection('downloaded');
+        if (sameTab || !librarySectionUserPickedRef.current) {
+          setLibrarySection(getDefaultLibraryTab());
+        }
         libraryScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'search') {
         if (searchDebounceRef.current) {
@@ -1207,7 +1213,7 @@ function AppInner() {
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) => {
         const cur = librarySectionRef.current;
-        if (cur === 'downloaded' || cur === 'menu') return false;
+        if (cur !== 'playlists') return false;
         const rtlNow = stateRef.current?.language === 'ar';
         const fromEdge = rtlNow ? g.x0 > libEdgeWidthRef.current - 30 : g.x0 < 30;
         if (!fromEdge) return false;
@@ -1224,7 +1230,7 @@ function AppInner() {
         const triggered = rtlNow ? g.dx < -64 || g.vx < -0.45 : g.dx > 64 || g.vx > 0.45;
         if (triggered) {
           triggerTapHaptic();
-          navigateLibrarySectionRef.current('downloaded');
+          navigateLibrarySectionRef.current(getDefaultLibraryTab());
         } else {
           Animated.spring(libSlideAnim, {
             toValue: 0,
@@ -5966,6 +5972,7 @@ function AppInner() {
             {/* Modern Liquid Glass Circular/Pill Category Bar (direct long-press drag-to-reorder) */}
             <View {...libPillBarPan.panHandlers}>
               <ScrollView
+                ref={libPillScrollRef}
                 horizontal
                 scrollEnabled={!draggingLibKey}
                 showsHorizontalScrollIndicator={false}
@@ -5986,7 +5993,7 @@ function AppInner() {
                     stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
                   };
                   const orderedKeys = normalizeLibraryCatOrder(libraryCategoryOrder);
-                  const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'downloaded';
+                  const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'songs';
                   return orderedKeys.map((k) => ({ ...catMap[k], firstNonStats }));
                 })().map((item) => {
                   const active =
@@ -6010,12 +6017,13 @@ function AppInner() {
                         libPillHoldTimerRef.current = setTimeout(() => {
                           libPillHoldTimerRef.current = null;
                           if (libPillTouchStartRef.current.key !== item.key) return;
+                          try { libPillScrollRef.current?.setNativeProps({ scrollEnabled: false }); } catch {}
                           libPillDragOffsetRef.current = 0;
                           libPillDragX.setValue(0);
                           draggingLibKeyRef.current = item.key;
                           setDraggingLibKey(item.key);
                           try { NativeHaptics?.impact?.('medium'); } catch {}
-                        }, 250);
+                        }, 220);
                       }}
                       onTouchEnd={() => {
                         if (draggingLibKeyRef.current === item.key) {
@@ -6162,8 +6170,8 @@ function AppInner() {
               </ScrollView>
             </View>
 
-            {/* Circular Liquid Glass Back Header when pushed into a Library sub-section */}
-            {librarySection !== 'downloaded' && librarySection !== 'menu' && (
+            {/* Circular Liquid Glass Back Header only when inside Playlists sub-view */}
+            {librarySection === 'playlists' && (
               <View
                 style={{
                   flexDirection: isRTL ? 'row-reverse' : 'row',
@@ -6176,7 +6184,7 @@ function AppInner() {
                   pressScale={0.92}
                   onPress={() => {
                     triggerTapHaptic();
-                    navigateLibrarySection('downloaded');
+                    navigateLibrarySection(getDefaultLibraryTab());
                   }}
                   style={{
                     width: 36,
@@ -6200,13 +6208,7 @@ function AppInner() {
                     letterSpacing: -0.4,
                     color: colors.text,
                   }}>
-                  {librarySection === 'favorites'
-                    ? s.favorites
-                    : librarySection === 'songs'
-                    ? s.allSongs
-                    : librarySection === 'fetcher'
-                    ? (isRTL ? 'تنزيل' : 'Download')
-                    : s.tabLibrary}
+                  {s.playlists}
                 </Text>
               </View>
             )}
@@ -6457,10 +6459,11 @@ function AppInner() {
             )}
 
             {(librarySection === 'downloaded' || librarySection === 'menu' || librarySection === 'favorites' || librarySection === 'songs') && (() => {
+              const effectiveSec = librarySection === 'menu' ? getDefaultLibraryTab() : librarySection;
               const baseList =
-                librarySection === 'downloaded' || librarySection === 'menu'
+                effectiveSec === 'downloaded'
                   ? state.offlineTracks
-                  : librarySection === 'favorites'
+                  : effectiveSec === 'favorites'
                   ? state.favorites
                   : allLibraryTracks;
               const sortedList = [...baseList].sort((a, b) => {
