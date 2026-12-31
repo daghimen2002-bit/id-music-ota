@@ -6,7 +6,12 @@ import {
   type CloudSession,
   type CustomLyricsMetaEntry,
 } from './cloudSync';
-import type { CloudLrcEntry, CloudOffsetEntry } from './lyrics';
+import {
+  getCanonicalLyricsKeys,
+  normalizeTrackKey,
+  type CloudLrcEntry,
+  type CloudOffsetEntry,
+} from './lyrics';
 import type { ListeningStats } from './listeningStats';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -771,9 +776,80 @@ export function buildLyricsDbV3(params: {
   customLyricsMeta: Record<string, CustomLyricsMetaEntry>;
   lrcEntries: Record<string, CloudLrcEntry>;
   offsets: Record<string, CloudOffsetEntry>;
+  tracks?: Track[];
 }): LyricsDbV3 {
   const entries: Record<string, LyricsDbEntry> = {};
   const now = Date.now();
+
+  const keyToTrack = new Map<string, Track>();
+  for (const t of params.tracks || []) {
+    if (!t) continue;
+    const keys = new Set<string>([t.id, ...getCanonicalLyricsKeys(t)]);
+    const ytId =
+      t.youtubeVideoId ||
+      (t.externalURL && t.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+      '';
+    if (ytId) {
+      keys.add(`yt:${ytId}`);
+      keys.add(`yt-${ytId}`);
+    }
+    for (const key of keys) {
+      if (!key) continue;
+      const existing = keyToTrack.get(key);
+      if (!existing || (!existing.youtubeVideoId && ytId)) {
+        keyToTrack.set(key, t);
+      }
+    }
+  }
+
+  const resolveIdentityForKey = (
+    k: string,
+    ...sources: Array<
+      | {
+          title?: string;
+          artist?: string;
+          youtubeVideoId?: string;
+          driveAudioFileId?: string;
+          titleNorm?: string;
+          artistNorm?: string;
+        }
+      | undefined
+    >
+  ) => {
+    const tr = keyToTrack.get(k);
+    const fallbackYt =
+      k.startsWith('yt:')
+        ? k.slice(3)
+        : k.startsWith('yt-') && k.length === 14
+        ? k.slice(3)
+        : undefined;
+    const pick = <T,>(getter: (s: any) => T | undefined): T | undefined => {
+      for (const s of sources) {
+        if (!s) continue;
+        const v = getter(s);
+        if (v) return v;
+      }
+      return undefined;
+    };
+    const title = pick((s) => s.title) || tr?.title;
+    const artist = pick((s) => s.artist) || tr?.artist;
+    const youtubeVideoId =
+      pick((s) => s.youtubeVideoId) ||
+      tr?.youtubeVideoId ||
+      (tr?.externalURL && tr.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+      fallbackYt;
+    const driveAudioFileId = pick((s) => s.driveAudioFileId) || tr?.driveAudioFileId;
+    const titleNorm = pick((s) => s.titleNorm) || (title ? normalizeTrackKey(title) : undefined);
+    const artistNorm = pick((s) => s.artistNorm) || (artist ? normalizeTrackKey(artist) : undefined);
+    return {
+      ...(title ? { title } : {}),
+      ...(artist ? { artist } : {}),
+      ...(youtubeVideoId ? { youtubeVideoId } : {}),
+      ...(driveAudioFileId ? { driveAudioFileId } : {}),
+      ...(titleNorm ? { titleNorm } : {}),
+      ...(artistNorm ? { artistNorm } : {}),
+    };
+  };
 
   for (const [k, txt] of Object.entries(params.customLyrics || {})) {
     const m = params.customLyricsMeta?.[k];
@@ -781,12 +857,7 @@ export function buildLyricsDbV3(params: {
     if (!txt || !txt.trim()) continue;
     entries[k] = {
       text: txt,
-      ...(m?.title ? { title: m.title } : {}),
-      ...(m?.artist ? { artist: m.artist } : {}),
-      ...(m?.youtubeVideoId ? { youtubeVideoId: m.youtubeVideoId } : {}),
-      ...(m?.driveAudioFileId ? { driveAudioFileId: m.driveAudioFileId } : {}),
-      ...(m?.titleNorm ? { titleNorm: m.titleNorm } : {}),
-      ...(m?.artistNorm ? { artistNorm: m.artistNorm } : {}),
+      ...resolveIdentityForKey(k, m),
       src: 'custom',
       updatedAt: m?.updatedAt || now,
     };
@@ -802,12 +873,7 @@ export function buildLyricsDbV3(params: {
         ...(e.rawSynced ? { rawSynced: e.rawSynced } : {}),
         ...(e.plain ? { plain: e.plain } : {}),
         ...(e.src ? { src: e.src } : {}),
-        ...(e.title || prev?.title ? { title: e.title || prev?.title } : {}),
-        ...(e.artist || prev?.artist ? { artist: e.artist || prev?.artist } : {}),
-        ...(e.youtubeVideoId || prev?.youtubeVideoId ? { youtubeVideoId: e.youtubeVideoId || prev?.youtubeVideoId } : {}),
-        ...(e.driveAudioFileId || prev?.driveAudioFileId ? { driveAudioFileId: e.driveAudioFileId || prev?.driveAudioFileId } : {}),
-        ...(e.titleNorm || prev?.titleNorm ? { titleNorm: e.titleNorm || prev?.titleNorm } : {}),
-        ...(e.artistNorm || prev?.artistNorm ? { artistNorm: e.artistNorm || prev?.artistNorm } : {}),
+        ...resolveIdentityForKey(k, e, prev, params.customLyricsMeta?.[k]),
         updatedAt: Math.max(e.ts || 0, prev?.updatedAt || 0) || now,
       };
     }
