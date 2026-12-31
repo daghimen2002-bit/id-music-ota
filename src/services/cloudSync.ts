@@ -1,5 +1,6 @@
 import { NativeStorage } from './native';
 import type { PersistedState, Track } from '../types';
+import type { CloudLrcEntry, CloudOffsetEntry } from './lyrics';
 
 export const SYNC_BASE_URL = 'https://id-music-sync-624204247249.europe-west2.run.app';
 const AUTH_KEY = 'idmusic_cloud_auth_v1';
@@ -12,6 +13,48 @@ export interface CloudSession {
   idToken: string;
   refreshToken: string;
   lastSyncedAt?: string;
+}
+
+export interface CustomLyricsMetaEntry {
+  text: string;
+  updatedAt: number;
+  deleted?: boolean;
+}
+
+export interface CloudSyncV2Extras {
+  syncSchemaVersion?: number;
+  customLyricsMeta?: Record<string, CustomLyricsMetaEntry>;
+  lrcCacheEntries?: Record<string, CloudLrcEntry>;
+  lyricOffsets?: Record<string, CloudOffsetEntry>;
+  pinnedSpeedDial?: { tracks: Track[]; updatedAt: number };
+  libraryTabOrder?: { order: string[]; updatedAt: number };
+  favoritesUpdatedAt?: number;
+  playlistsUpdatedAt?: number;
+}
+
+export type CloudPulledState = Partial<PersistedState> & CloudSyncV2Extras;
+
+export function stripDeviceLocalTrackForCloud(t: Track): Track {
+  const { localPath: _lp, localFileName: _lf, filePath: _fp, ...rest } = t as Track & { filePath?: string };
+  const ytId =
+    rest.youtubeVideoId ||
+    (rest.externalURL && rest.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  let art = rest.artworkURL;
+  if (!art || /^file:\/\//i.test(art) || art.startsWith('/')) {
+    const remoteArt = (rest as any).remoteArtwork || (rest as any).originalArtwork;
+    art =
+      typeof remoteArt === 'string' && /^https?:\/\//i.test(remoteArt)
+        ? remoteArt
+        : ytId
+          ? `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`
+          : undefined;
+  }
+  return {
+    ...rest,
+    ...(art ? { artworkURL: art } : { artworkURL: undefined }),
+    isOffline: false,
+  };
 }
 
 export async function loadCloudSession(): Promise<CloudSession | null> {
@@ -87,21 +130,23 @@ export function isInternalSyncPlaylist(id?: string): boolean {
 export async function pushLibraryToCloud(
   session: CloudSession,
   state: PersistedState,
-): Promise<{ session: CloudSession; updatedAt: string } | null> {
+  v2Extras?: CloudSyncV2Extras,
+): Promise<{ session: CloudSession; updatedAt: string; error?: string; authExpired?: boolean } | null> {
   const cloudOffline = (state.offlineTracks || [])
     .filter((t) => {
       const u = (t.downloadURL || t.streamURL || '').trim();
       return /^https?:\/\//i.test(u);
     })
     .slice(0, 120)
-    .map((t) => {
-      const { localPath: _lp, localFileName: _lf, ...rest } = t;
-      return rest;
-    });
+    .map(stripDeviceLocalTrackForCloud);
 
   const userPlaylists = (state.playlists || [])
     .filter((p) => !isInternalSyncPlaylist(p.id))
-    .slice(0, 48);
+    .slice(0, 48)
+    .map((p) => ({
+      ...p,
+      tracks: Array.isArray(p.tracks) ? p.tracks.map(stripDeviceLocalTrackForCloud) : [],
+    }));
 
   const playlistsWithSync = [
     ...userPlaylists,
@@ -119,19 +164,35 @@ export async function pushLibraryToCloud(
     },
   ];
 
-  const payload = {
-    favorites: state.favorites.slice(0, 300),
+  const payload: Record<string, any> = {
+    syncSchemaVersion: 2,
+    favorites: (state.favorites || []).slice(0, 300).map(stripDeviceLocalTrackForCloud),
     playlists: playlistsWithSync,
     fileFolders: (state.fileFolders || []).slice(0, 40),
     offlineTracks: cloudOffline,
-    recentlyPlayed: state.recentlyPlayed.slice(0, 100),
-    recentSearches: state.recentSearches.slice(0, 30),
-    customLyrics: state.customLyrics,
+    recentlyPlayed: (state.recentlyPlayed || []).slice(0, 100).map(stripDeviceLocalTrackForCloud),
+    recentSearches: (state.recentSearches || []).slice(0, 30),
+    customLyrics: state.customLyrics || {},
     themeStyle: state.themeStyle,
     language: state.language,
     hapticsEnabled: state.hapticsEnabled,
     hapticsIntensity: state.hapticsIntensity,
   };
+
+  if (v2Extras) {
+    if (v2Extras.customLyricsMeta) payload.customLyricsMeta = v2Extras.customLyricsMeta;
+    if (v2Extras.lrcCacheEntries) payload.lrcCacheEntries = v2Extras.lrcCacheEntries;
+    if (v2Extras.lyricOffsets) payload.lyricOffsets = v2Extras.lyricOffsets;
+    if (v2Extras.pinnedSpeedDial) {
+      payload.pinnedSpeedDial = {
+        updatedAt: v2Extras.pinnedSpeedDial.updatedAt,
+        tracks: (v2Extras.pinnedSpeedDial.tracks || []).slice(0, 27).map(stripDeviceLocalTrackForCloud),
+      };
+    }
+    if (v2Extras.libraryTabOrder) payload.libraryTabOrder = v2Extras.libraryTabOrder;
+    if (typeof v2Extras.favoritesUpdatedAt === 'number') payload.favoritesUpdatedAt = v2Extras.favoritesUpdatedAt;
+    if (typeof v2Extras.playlistsUpdatedAt === 'number') payload.playlistsUpdatedAt = v2Extras.playlistsUpdatedAt;
+  }
 
   let cur = session;
   let res = await fetch(`${SYNC_BASE_URL}/api/sync`, {
@@ -144,7 +205,9 @@ export async function pushLibraryToCloud(
   });
   if (res.status === 401) {
     const refreshed = await refreshSession(cur);
-    if (!refreshed) return null;
+    if (!refreshed) {
+      return { session: cur, updatedAt: '', error: 'Google session expired. Please sign in again.', authExpired: true };
+    }
     cur = refreshed;
     res = await fetch(`${SYNC_BASE_URL}/api/sync`, {
       method: 'POST',
@@ -155,7 +218,10 @@ export async function pushLibraryToCloud(
       body: JSON.stringify(payload),
     });
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const msg = `HTTP ${res.status}`;
+    return { session: cur, updatedAt: '', error: msg, authExpired: res.status === 401 };
+  }
   const json = await res.json();
   const updated: CloudSession = { ...cur, lastSyncedAt: json.updatedAt };
   await saveCloudSession(updated);
@@ -164,7 +230,7 @@ export async function pushLibraryToCloud(
 
 export async function pullLibraryFromCloud(
   session: CloudSession,
-): Promise<{ session: CloudSession; state: Partial<PersistedState> | null } | null> {
+): Promise<{ session: CloudSession; state: CloudPulledState | null; error?: string; authExpired?: boolean } | null> {
   let cur = session;
   let res = await fetch(`${SYNC_BASE_URL}/api/sync`, {
     method: 'GET',
@@ -172,14 +238,18 @@ export async function pullLibraryFromCloud(
   });
   if (res.status === 401) {
     const refreshed = await refreshSession(cur);
-    if (!refreshed) return null;
+    if (!refreshed) {
+      return { session: cur, state: null, error: 'Google session expired. Please sign in again.', authExpired: true };
+    }
     cur = refreshed;
     res = await fetch(`${SYNC_BASE_URL}/api/sync`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${cur.idToken}` },
     });
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    return { session: cur, state: null, error: `HTTP ${res.status}`, authExpired: res.status === 401 };
+  }
   const json = await res.json();
   const raw = json.state || null;
   if (!raw) return { session: cur, state: null };

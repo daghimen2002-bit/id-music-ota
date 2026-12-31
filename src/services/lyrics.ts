@@ -33,10 +33,54 @@ export interface LyricsResult {
 
 const CACHE_KEY = 'idmusic_lrc_cache_v6';
 const OFFSET_CACHE_KEY = 'idmusic_lyrics_offsets_v1';
+const OFFSET_TS_KEY = 'idmusic_lyrics_offset_ts_v1';
 const MAX_CACHE = 250;
 
-let memCache: Record<string, { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string; ts: number }> | null = null;
+export interface CloudLrcEntry {
+  rawSynced?: string;
+  plain?: string;
+  src?: LyricsResult['source'];
+  sig?: string;
+  ts: number;
+}
+
+export interface CloudOffsetEntry {
+  offsetSec: number;
+  updatedAt: number;
+}
+
+let memCache: Record<string, CloudLrcEntry> | null = null;
 let memOffsets: Record<string, number> | null = null;
+let memOffsetTs: Record<string, number> | null = null;
+const lyricsChangedListeners = new Set<() => void>();
+
+export function subscribeLyricsChanged(cb: () => void): () => void {
+  lyricsChangedListeners.add(cb);
+  return () => {
+    lyricsChangedListeners.delete(cb);
+  };
+}
+
+function emitLyricsChanged() {
+  lyricsChangedListeners.forEach((fn) => {
+    try { fn(); } catch {}
+  });
+}
+
+export function getCanonicalLyricsKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): string[] {
+  const keys: string[] = [];
+  if (track.id) keys.push(track.id);
+  const ytId =
+    track.youtubeVideoId ||
+    (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  if (ytId) keys.push(`yt:${ytId}`);
+  const cleanA = normText(cleanChannelArtist(track.artist || ''));
+  const cleanT = normText(cleanFilenameForLookup(track.title || ''));
+  if (cleanA && cleanT) keys.push(`meta:${cleanA}|${cleanT}`);
+  if (cleanT) keys.push(`title:${cleanT}`);
+  return keys;
+}
 
 function getLyricsCacheKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): string[] {
   const keys: string[] = [];
@@ -52,7 +96,7 @@ function getLyricsCacheKeys(track: Pick<Track, 'id' | 'youtubeVideoId' | 'extern
   return keys;
 }
 
-export async function getSavedLyricOffset(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): Promise<number> {
+async function ensureOffsetsLoaded() {
   if (!memOffsets) {
     try {
       const raw = FastKV.getString(OFFSET_CACHE_KEY) || (await NativeStorage.getItem(OFFSET_CACHE_KEY));
@@ -62,6 +106,19 @@ export async function getSavedLyricOffset(track: Pick<Track, 'id' | 'youtubeVide
       memOffsets = {};
     }
   }
+  if (!memOffsetTs) {
+    try {
+      const rawTs = FastKV.getString(OFFSET_TS_KEY) || (await NativeStorage.getItem(OFFSET_TS_KEY));
+      memOffsetTs = rawTs ? JSON.parse(rawTs) : {};
+      if (rawTs) FastKV.set(OFFSET_TS_KEY, rawTs);
+    } catch {
+      memOffsetTs = {};
+    }
+  }
+}
+
+export async function getSavedLyricOffset(track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>): Promise<number> {
+  await ensureOffsetsLoaded();
   for (const k of getLyricsCacheKeys(track)) {
     if (typeof memOffsets?.[k] === 'number' && Number.isFinite(memOffsets[k])) {
       return memOffsets[k];
@@ -74,17 +131,24 @@ export async function saveLyricOffset(
   track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>,
   offsetSec: number,
 ): Promise<void> {
-  if (!memOffsets) await getSavedLyricOffset(track);
+  await ensureOffsetsLoaded();
   if (!memOffsets) memOffsets = {};
+  if (!memOffsetTs) memOffsetTs = {};
   const val = Number(offsetSec.toFixed(3));
+  const now = Date.now();
   for (const k of getLyricsCacheKeys(track)) {
     memOffsets[k] = val;
+    memOffsetTs[k] = now;
   }
   try {
     const raw = JSON.stringify(memOffsets);
+    const rawTs = JSON.stringify(memOffsetTs);
     FastKV.set(OFFSET_CACHE_KEY, raw);
+    FastKV.set(OFFSET_TS_KEY, rawTs);
     await NativeStorage.setItem(OFFSET_CACHE_KEY, raw);
+    await NativeStorage.setItem(OFFSET_TS_KEY, rawTs);
   } catch {}
+  emitLyricsChanged();
 }
 
 function decodeBase64UTF8(b64: string): string {
@@ -172,6 +236,124 @@ async function saveCacheEntry(idOrKeys: string | string[], entry: { rawSynced?: 
     FastKV.set(CACHE_KEY, raw);
     await NativeStorage.setItem(CACHE_KEY, raw);
   } catch {}
+  emitLyricsChanged();
+}
+
+export async function exportLyricsCloudSnapshot(): Promise<{
+  lrcEntries: Record<string, CloudLrcEntry>;
+  offsets: Record<string, CloudOffsetEntry>;
+}> {
+  const cache = await loadCache();
+  await ensureOffsetsLoaded();
+
+  const lrcEntries: Record<string, CloudLrcEntry> = {};
+  const entries = Object.entries(cache).filter(([, v]) => Boolean(v && (v.rawSynced || v.plain)));
+  // Prioritize custom & ai-transcribed lyrics, then newest
+  entries.sort((a, b) => {
+    const pa = a[1].src === 'custom' || a[1].src === 'ai-transcribed' ? 1 : 0;
+    const pb = b[1].src === 'custom' || b[1].src === 'ai-transcribed' ? 1 : 0;
+    if (pa !== pb) return pb - pa;
+    return (b[1].ts || 0) - (a[1].ts || 0);
+  });
+  for (const [k, v] of entries.slice(0, 220)) {
+    lrcEntries[k] = {
+      ...(v.rawSynced ? { rawSynced: v.rawSynced } : {}),
+      ...(v.plain ? { plain: v.plain } : {}),
+      ...(v.src ? { src: v.src } : {}),
+      ...(v.sig ? { sig: v.sig } : {}),
+      ts: v.ts || Date.now(),
+    };
+  }
+
+  const offsets: Record<string, CloudOffsetEntry> = {};
+  const now = Date.now();
+  let tsUpdated = false;
+  for (const [k, val] of Object.entries(memOffsets || {})) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+    if (!memOffsetTs![k]) {
+      memOffsetTs![k] = now;
+      tsUpdated = true;
+    }
+    offsets[k] = { offsetSec: val, updatedAt: memOffsetTs![k] };
+  }
+  if (tsUpdated) {
+    try {
+      const rawTs = JSON.stringify(memOffsetTs);
+      FastKV.set(OFFSET_TS_KEY, rawTs);
+      await NativeStorage.setItem(OFFSET_TS_KEY, rawTs);
+    } catch {}
+  }
+
+  return { lrcEntries, offsets };
+}
+
+export async function mergeLyricsCloudSnapshot(
+  remoteLrcEntries?: Record<string, CloudLrcEntry>,
+  remoteOffsets?: Record<string, CloudOffsetEntry>,
+): Promise<{ lrcMergedCount: number; offsetMergedCount: number }> {
+  let lrcMergedCount = 0;
+  let offsetMergedCount = 0;
+
+  if (remoteLrcEntries && typeof remoteLrcEntries === 'object') {
+    const cache = await loadCache();
+    let changed = false;
+    for (const [k, rEntry] of Object.entries(remoteLrcEntries)) {
+      if (!k || !rEntry || (!rEntry.rawSynced && !rEntry.plain)) continue;
+      const local = cache[k];
+      if (!local) {
+        cache[k] = { ...rEntry, ts: rEntry.ts || Date.now() };
+        changed = true;
+        lrcMergedCount += 1;
+      } else if ((rEntry.ts || 0) > (local.ts || 0)) {
+        cache[k] = {
+          rawSynced: rEntry.rawSynced || local.rawSynced,
+          plain: rEntry.plain || local.plain,
+          src: rEntry.src || local.src,
+          sig: rEntry.sig || local.sig,
+          ts: rEntry.ts || Date.now(),
+        };
+        changed = true;
+        lrcMergedCount += 1;
+      }
+    }
+    if (changed) {
+      try {
+        const raw = JSON.stringify(cache);
+        FastKV.set(CACHE_KEY, raw);
+        await NativeStorage.setItem(CACHE_KEY, raw);
+      } catch {}
+    }
+  }
+
+  if (remoteOffsets && typeof remoteOffsets === 'object') {
+    await ensureOffsetsLoaded();
+    if (!memOffsets) memOffsets = {};
+    if (!memOffsetTs) memOffsetTs = {};
+    let changed = false;
+    for (const [k, rOff] of Object.entries(remoteOffsets)) {
+      if (!k || !rOff || typeof rOff.offsetSec !== 'number' || !Number.isFinite(rOff.offsetSec)) continue;
+      const localTs = memOffsetTs[k] || 0;
+      const remoteTs = rOff.updatedAt || 0;
+      if (memOffsets[k] === undefined || remoteTs > localTs) {
+        memOffsets[k] = Number(rOff.offsetSec.toFixed(3));
+        memOffsetTs[k] = remoteTs || Date.now();
+        changed = true;
+        offsetMergedCount += 1;
+      }
+    }
+    if (changed) {
+      try {
+        const raw = JSON.stringify(memOffsets);
+        const rawTs = JSON.stringify(memOffsetTs);
+        FastKV.set(OFFSET_CACHE_KEY, raw);
+        FastKV.set(OFFSET_TS_KEY, rawTs);
+        await NativeStorage.setItem(OFFSET_CACHE_KEY, raw);
+        await NativeStorage.setItem(OFFSET_TS_KEY, rawTs);
+      } catch {}
+    }
+  }
+
+  return { lrcMergedCount, offsetMergedCount };
 }
 
 function parseTimeParts(minStr?: string, secStr?: string, fracStr?: string): number {

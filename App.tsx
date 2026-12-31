@@ -50,7 +50,6 @@ import {
   loadGeminiApiKey,
   saveGeminiApiKey,
 } from './src/services/geminiLyrics';
-import { clearTrackNotFound, startBackgroundLyricsIndexer } from './src/services/lyrics';
 import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { SFSymbol } from './src/components/SFSymbol';
 import { TrackRow } from './src/components/TrackRow';
@@ -118,6 +117,14 @@ import {
   upgradeSingleTrackHdCover,
 } from './src/services/artworkCache';
 import { upgradeArtworkUrl } from './src/utils/artworkUrl';
+import {
+  clearTrackNotFound,
+  exportLyricsCloudSnapshot,
+  getCanonicalLyricsKeys,
+  mergeLyricsCloudSnapshot,
+  startBackgroundLyricsIndexer,
+  subscribeLyricsChanged,
+} from './src/services/lyrics';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -126,8 +133,11 @@ import {
   pushLibraryToCloud,
   refreshSession,
   saveCloudSession,
+  stripDeviceLocalTrackForCloud,
   SYNC_BASE_URL,
   type CloudSession,
+  type CloudSyncV2Extras,
+  type CustomLyricsMetaEntry,
 } from './src/services/cloudSync';
 import {
   isPreviewTrack,
@@ -293,6 +303,41 @@ async function saveHiddenHomeIds(ids: string[], uid?: string | null): Promise<vo
 type LibraryCatKey = 'downloaded' | 'favorites' | 'songs' | 'fetcher' | 'stats';
 const DEFAULT_LIB_CAT_ORDER: LibraryCatKey[] = ['downloaded', 'favorites', 'songs', 'fetcher', 'stats'];
 const LIB_CAT_ORDER_KEY = 'idmusic_lib_cat_order_v1';
+const LIB_CAT_ORDER_TS_KEY = 'idmusic_lib_cat_order_ts_v1';
+const PINNED_TS_KEY = 'idmusic_speed_dial_pinned_ts_v1';
+const CUSTOM_LYRICS_META_KEY = 'idmusic_custom_lyrics_meta_v1';
+const V2_FIRST_PUSH_KEY = 'idmusic_cloud_v2_first_push_v1';
+
+function getTrackIdentityKey(t: Track): string {
+  const yt =
+    t.youtubeVideoId ||
+    (t as any).videoId ||
+    (t.externalURL && t.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  if (yt) return `yt:${yt}`;
+  const titleNorm = cleanTrackTitle(t.title || '')
+    .toLowerCase()
+    .replace(/[^\u0600-\u06FFa-z0-9]+/g, '');
+  const artistNorm = (t.artist || '')
+    .toLowerCase()
+    .replace(/^(?:offline|youtube(?:\s+music)?|local)$/i, '')
+    .replace(/[^\u0600-\u06FFa-z0-9]+/g, '');
+  if (titleNorm && artistNorm) return `meta:${artistNorm}|${titleNorm}`;
+  if (titleNorm) return `title:${titleNorm}`;
+  return t.id || '';
+}
+
+function findCustomLyricsForTrack(
+  track: Track | null | undefined,
+  customLyrics: Record<string, string>,
+): string {
+  if (!track || !customLyrics) return '';
+  if (customLyrics[track.id]) return customLyrics[track.id];
+  for (const k of getCanonicalLyricsKeys(track)) {
+    if (customLyrics[k]) return customLyrics[k];
+  }
+  return '';
+}
 
 function normalizeLibraryCatOrder(raw: unknown): LibraryCatKey[] {
   const valid = new Set<LibraryCatKey>(DEFAULT_LIB_CAT_ORDER);
@@ -318,10 +363,12 @@ function loadLibraryCatOrderSync(): LibraryCatKey[] {
   return [...DEFAULT_LIB_CAT_ORDER];
 }
 
-function saveLibraryCatOrder(order: LibraryCatKey[]): void {
+function saveLibraryCatOrder(order: LibraryCatKey[], updatedAt?: number): void {
   const normalized = normalizeLibraryCatOrder(order);
   const json = JSON.stringify(normalized);
+  const ts = String(updatedAt || Date.now());
   try { FastKV?.set?.(LIB_CAT_ORDER_KEY, json); } catch {}
+  try { FastKV?.set?.(LIB_CAT_ORDER_TS_KEY, ts); } catch {}
   NativeStorage.setItem(LIB_CAT_ORDER_KEY, json).catch(() => {});
 }
 
@@ -1513,20 +1560,106 @@ function AppInner() {
     return { ...rest, isOffline: false };
   }, []);
 
+  const refreshSpeedDialRef = useRef<((fetchRemote?: boolean, overridePins?: Track[]) => Promise<void>) | null>(null);
+
+  const customLyricsMetaRef = useRef<Record<string, CustomLyricsMetaEntry>>((() => {
+    try {
+      const raw = FastKV.getString(CUSTOM_LYRICS_META_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return {};
+  })());
+
+  const saveCustomLyricsMeta = useCallback((meta: Record<string, CustomLyricsMetaEntry>) => {
+    customLyricsMetaRef.current = meta;
+    try {
+      FastKV.set(CUSTOM_LYRICS_META_KEY, JSON.stringify(meta));
+    } catch {}
+  }, []);
+
   const buildCloudSyncPayload = useCallback(
-    (st: PersistedState): PersistedState => ({
-      ...st,
-      offlineTracks: [],
-      fileFolders: [],
-      favorites: (st.favorites || []).filter((t) => !isLocalOnlyTrack(t)).map(stripLocalFields),
-      recentlyPlayed: (st.recentlyPlayed || []).filter((t) => !isLocalOnlyTrack(t)).map(stripLocalFields),
-      playlists: (st.playlists || []).map((p) => ({
-        ...p,
-        tracks: Array.isArray(p.tracks) ? p.tracks.filter((t) => !isLocalOnlyTrack(t)).map(stripLocalFields) : [],
-      })),
-    }),
-    [isLocalOnlyTrack, stripLocalFields],
+    (st: PersistedState): PersistedState => {
+      const isSyncableTrack = (t: Track | null | undefined): t is Track =>
+        Boolean(t && t.id && (t.title || t.youtubeVideoId));
+      return {
+        ...st,
+        offlineTracks: [],
+        fileFolders: [],
+        favorites: (st.favorites || []).filter(isSyncableTrack).map(stripDeviceLocalTrackForCloud),
+        recentlyPlayed: (st.recentlyPlayed || []).filter(isSyncableTrack).map(stripDeviceLocalTrackForCloud),
+        playlists: (st.playlists || []).map((p) => ({
+          ...p,
+          tracks: Array.isArray(p.tracks) ? p.tracks.filter(isSyncableTrack).map(stripDeviceLocalTrackForCloud) : [],
+        })),
+      };
+    },
+    [],
   );
+
+  const buildCloudSyncV2Extras = useCallback(async (st: PersistedState): Promise<CloudSyncV2Extras> => {
+    const { lrcEntries, offsets } = await exportLyricsCloudSnapshot();
+    const now = Date.now();
+    const meta: Record<string, CustomLyricsMetaEntry> = { ...(customLyricsMetaRef.current || {}) };
+    let metaDirty = false;
+    for (const [k, txt] of Object.entries(st.customLyrics || {})) {
+      if (!k || typeof txt !== 'string') continue;
+      if (!meta[k] && txt.trim().length > 0) {
+        meta[k] = { text: txt, updatedAt: now };
+        metaDirty = true;
+      }
+    }
+    if (metaDirty) saveCustomLyricsMeta(meta);
+
+    let pinnedTs = Number(FastKV.getString(PINNED_TS_KEY) || 0) || 0;
+    const curPins = pinnedTracksRef.current || [];
+    if (curPins.length > 0 && pinnedTs === 0) {
+      pinnedTs = now;
+      try { FastKV.set(PINNED_TS_KEY, String(pinnedTs)); } catch {}
+    }
+
+    let orderTs = Number(FastKV.getString(LIB_CAT_ORDER_TS_KEY) || 0) || 0;
+    const curOrder = normalizeLibraryCatOrder(libOrderRef.current);
+    if (orderTs === 0) {
+      orderTs = now;
+      try { FastKV.set(LIB_CAT_ORDER_TS_KEY, String(orderTs)); } catch {}
+    }
+
+    return {
+      syncSchemaVersion: 2,
+      customLyricsMeta: meta,
+      lrcCacheEntries: lrcEntries,
+      lyricOffsets: offsets,
+      pinnedSpeedDial: {
+        tracks: curPins.map(stripDeviceLocalTrackForCloud),
+        updatedAt: pinnedTs,
+      },
+      libraryTabOrder: {
+        order: curOrder,
+        updatedAt: orderTs,
+      },
+    };
+  }, [saveCustomLyricsMeta]);
+
+  const scheduleCloudPush = useCallback((snapshotOverride?: PersistedState) => {
+    if (!cloudSessionRef.current) return;
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(async () => {
+      const ses = cloudSessionRef.current;
+      if (!ses) return;
+      const targetState = snapshotOverride || stateRef.current;
+      const extras = await buildCloudSyncV2Extras(targetState);
+      const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(targetState), extras);
+      if (res && !res.error) {
+        setCloudSession(res.session);
+      }
+    }, 2500);
+  }, [buildCloudSyncPayload, buildCloudSyncV2Extras]);
+
+  useEffect(() => {
+    return subscribeLyricsChanged(() => {
+      scheduleCloudPush();
+    });
+  }, [scheduleCloudPush]);
 
   const persist = useCallback((updater: (prev: PersistedState) => PersistedState) => {
     setState((prev) => {
@@ -1539,32 +1672,45 @@ function AppInner() {
         NativeStorage.setItem(STORE_KEY, JSON.stringify(next));
       }, 400);
       if (cloudSessionRef.current) {
-        if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-        syncTimerRef.current = setTimeout(async () => {
-          const ses = cloudSessionRef.current;
-          if (!ses) return;
-          const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(next));
-          if (res) setCloudSession(res.session);
-        }, 2500);
+        scheduleCloudPush(next);
       }
       return next;
     });
-  }, [buildCloudSyncPayload]);
+  }, [scheduleCloudPush]);
 
-  const reconcileAndSyncCloud = useCallback(async (ses: CloudSession, pushAfter = true): Promise<{ session: CloudSession; queuedCount: number } | null> => {
+  const reconcileAndSyncCloud = useCallback(async (
+    ses: CloudSession,
+    pushAfter = true,
+  ): Promise<{
+    session: CloudSession;
+    queuedCount: number;
+    summary?: { lyricsCount: number; pinsCount: number; recentCount: number };
+    error?: string;
+    authExpired?: boolean;
+  } | null> => {
     lastCloudPullRef.current = Date.now();
     const pulled = await pullLibraryFromCloud(ses);
     if (!pulled) return null;
+    if (pulled.error) {
+      return {
+        session: pulled.session || ses,
+        queuedCount: 0,
+        error: pulled.error,
+        authExpired: pulled.authExpired,
+      };
+    }
     let activeSes = pulled.session || ses;
     setCloudSession(activeSes);
 
     let mergedSnapshot: PersistedState = stateRef.current;
+    let finalPins = pinnedTracksRef.current || [];
 
     if (pulled.state) {
       const prev = stateRef.current;
       const remote = pulled.state;
+      const uid = activeSes.uid || null;
 
-      // Local/downloaded files are strictly device-only; completely ignore remote.offlineTracks.
+      // Local/downloaded files are strictly device-only; attach local paths if physically present on THIS device
       const localTracks = prev.offlineTracks || [];
       const localById = new Map<string, Track>();
       for (const lt of localTracks) {
@@ -1573,32 +1719,69 @@ function AppInner() {
         }
       }
 
-      // Attach local path ONLY if physically present on THIS device; otherwise strip local fields so it streams online
       const sanitizeSyncedTrack = (t: Track): Track => {
-        const localCopy = t?.id ? localById.get(t.id) : undefined;
+        const localCopy =
+          (t?.id ? localById.get(t.id) : undefined) ||
+          findMatchingOfflineTrack(t, localTracks);
         if (localCopy) {
           const { filePath: _fp, ...rest } = t as Track & { filePath?: string };
           return {
             ...rest,
             localPath: localCopy.localPath,
             localFileName: localCopy.localFileName,
+            ...(localCopy.artworkURL ? { artworkURL: localCopy.artworkURL } : {}),
             isOffline: true,
           };
         }
         return stripLocalFields(t);
       };
 
-      // Drop any local/imported tracks that aren't physically on this device (prevents iPhone local files leaking onto iPad)
-      const keepOnThisDevice = (t: Track): boolean =>
-        !isLocalOnlyTrack(t) || Boolean(t?.id && localById.has(t.id));
+      // 1. Merge LRC synced cache & timing offsets safely by updatedAt
+      await mergeLyricsCloudSnapshot(remote.lrcCacheEntries, remote.lyricOffsets);
 
-      // Merge playlists by id (never import remote local-only tracks)
+      // 2. Union-merge customLyricsMeta by updatedAt (never lose user-added lyrics!)
+      const now = Date.now();
+      const mergedMeta: Record<string, CustomLyricsMetaEntry> = { ...(customLyricsMetaRef.current || {}) };
+      for (const [k, txt] of Object.entries(prev.customLyrics || {})) {
+        if (k && typeof txt === 'string' && txt.trim() && !mergedMeta[k]) {
+          mergedMeta[k] = { text: txt, updatedAt: now };
+        }
+      }
+      if (remote.customLyricsMeta && typeof remote.customLyricsMeta === 'object') {
+        for (const [k, rEntry] of Object.entries(remote.customLyricsMeta)) {
+          if (!k || !rEntry) continue;
+          const lEntry = mergedMeta[k];
+          if (!lEntry) {
+            if (!rEntry.deleted || rEntry.updatedAt > 0) mergedMeta[k] = rEntry;
+          } else if ((rEntry.updatedAt || 0) > (lEntry.updatedAt || 0)) {
+            if (rEntry.deleted || (rEntry.text && rEntry.text.trim().length > 0)) {
+              mergedMeta[k] = rEntry;
+            }
+          }
+        }
+      }
+      if (remote.customLyrics && typeof remote.customLyrics === 'object') {
+        for (const [k, txt] of Object.entries(remote.customLyrics)) {
+          if (k && typeof txt === 'string' && txt.trim() && !mergedMeta[k]) {
+            mergedMeta[k] = { text: txt, updatedAt: 1 };
+          }
+        }
+      }
+      saveCustomLyricsMeta(mergedMeta);
+      const mergedCustomLyrics: Record<string, string> = {};
+      for (const [k, entry] of Object.entries(mergedMeta)) {
+        if (!entry.deleted && entry.text) {
+          mergedCustomLyrics[k] = entry.text;
+        }
+      }
+
+      // 3. Merge playlists & favorites by id (preserving local file paths when downloaded on this device)
       const pMap = new Map<string, Playlist>();
       for (const p of prev.playlists || []) {
         if (p?.id && !pMap.has(p.id)) {
           pMap.set(p.id, {
             ...p,
-            tracks: Array.isArray(p.tracks) ? p.tracks.filter(keepOnThisDevice).map(sanitizeSyncedTrack) : [],
+            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack) : [],
           });
         }
       }
@@ -1606,33 +1789,83 @@ function AppInner() {
         if (p?.id && !pMap.has(p.id)) {
           pMap.set(p.id, {
             ...p,
-            tracks: Array.isArray(p.tracks)
-              ? p.tracks.filter((t) => !isLocalOnlyTrack(t)).map(sanitizeSyncedTrack)
-              : [],
+            tracks: Array.isArray(p.tracks) ? p.tracks.map(sanitizeSyncedTrack) : [],
           });
         }
       }
       const mergedPlaylists = Array.from(pMap.values());
 
-      // Merge favorites by id (never import remote local-only tracks)
       const favMap = new Map<string, Track>();
       for (const t of prev.favorites || []) {
-        if (t?.id && keepOnThisDevice(t) && !favMap.has(t.id)) favMap.set(t.id, sanitizeSyncedTrack(t));
+        const key = getTrackIdentityKey(t);
+        if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
       }
       for (const t of remote.favorites || []) {
-        if (t?.id && !isLocalOnlyTrack(t) && !favMap.has(t.id)) favMap.set(t.id, sanitizeSyncedTrack(t));
+        const key = getTrackIdentityKey(t);
+        if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
       }
       const mergedFavs = Array.from(favMap.values());
 
-      // Merge recentlyPlayed: keep remote genuine online tracks + this device's valid tracks only
+      // 4. Merge recentlyPlayed by track identity keeping latest playedAt / addedAt, sorted descending
       const rpMap = new Map<string, Track>();
-      for (const t of remote.recentlyPlayed || []) {
-        if (t?.id && !isLocalOnlyTrack(t) && !rpMap.has(t.id)) rpMap.set(t.id, sanitizeSyncedTrack(t));
+      const rpOrder: string[] = [];
+      const addRp = (t: Track) => {
+        if (!t || (!t.id && !t.title)) return;
+        const key = getTrackIdentityKey(t);
+        if (!key) return;
+        const existing = rpMap.get(key);
+        const sanitized = sanitizeSyncedTrack(t);
+        if (!existing) {
+          rpMap.set(key, sanitized);
+          rpOrder.push(key);
+        } else {
+          const exTs = (existing as any).playedAt || existing.addedAt || 0;
+          const newTs = (sanitized as any).playedAt || sanitized.addedAt || 0;
+          if (newTs > exTs) {
+            rpMap.set(key, sanitized);
+          }
+        }
+      };
+      for (const t of prev.recentlyPlayed || []) addRp(t);
+      for (const t of remote.recentlyPlayed || []) addRp(t);
+      const mergedRecentlyPlayed = rpOrder
+        .map((k) => rpMap.get(k)!)
+        .sort((a, b) => ((b as any).playedAt || b.addedAt || 0) - ((a as any).playedAt || a.addedAt || 0))
+        .slice(0, 60);
+
+      // 5. Merge Speed Dial pins by updatedAt (never overwrite non-empty pins with empty unless newer)
+      const localPins = pinnedTracksRef.current || [];
+      const localPinTs = Number(FastKV.getString(PINNED_TS_KEY) || 0) || 0;
+      const remotePinObj = remote.pinnedSpeedDial;
+      if (remotePinObj && Array.isArray(remotePinObj.tracks)) {
+        const remotePinTs = Number(remotePinObj.updatedAt || 0) || 0;
+        const shouldTakeRemotePins =
+          (localPins.length === 0 && remotePinObj.tracks.length > 0) ||
+          (remotePinTs > localPinTs && (remotePinObj.tracks.length > 0 || remotePinTs > 0));
+        if (shouldTakeRemotePins) {
+          finalPins = remotePinObj.tracks.map(sanitizeSyncedTrack);
+          pinnedTracksRef.current = finalPins;
+          setPinnedTracks(finalPins);
+          try { FastKV.set(PINNED_TS_KEY, String(remotePinTs || now)); } catch {}
+          await savePinnedTracks(finalPins, uid);
+        }
       }
-      for (const t of prev.recentlyPlayed || []) {
-        if (t?.id && keepOnThisDevice(t) && !rpMap.has(t.id)) rpMap.set(t.id, sanitizeSyncedTrack(t));
+
+      // 6. Merge Library tab order by updatedAt
+      const localOrderTs = Number(FastKV.getString(LIB_CAT_ORDER_TS_KEY) || 0) || 0;
+      const remoteOrderObj = remote.libraryTabOrder;
+      if (remoteOrderObj && Array.isArray(remoteOrderObj.order) && remoteOrderObj.order.length > 0) {
+        const remoteOrderTs = Number(remoteOrderObj.updatedAt || 0) || 0;
+        if (remoteOrderTs > localOrderTs) {
+          const nextOrd = normalizeLibraryCatOrder(remoteOrderObj.order);
+          libOrderRef.current = nextOrd;
+          setLibraryCategoryOrder(nextOrd);
+          saveLibraryCatOrder(nextOrd, remoteOrderTs);
+          if (!librarySectionUserPickedRef.current) {
+            setLibrarySection(getDefaultLibraryTab(nextOrd));
+          }
+        }
       }
-      const mergedRecentlyPlayed = Array.from(rpMap.values()).slice(0, 60);
 
       mergedSnapshot = {
         ...prev,
@@ -1641,25 +1874,55 @@ function AppInner() {
         offlineTracks: localTracks,
         recentlyPlayed: mergedRecentlyPlayed,
         recentSearches: remote.recentSearches && remote.recentSearches.length > 0 ? remote.recentSearches : prev.recentSearches,
-        customLyrics: { ...(remote.customLyrics || {}), ...prev.customLyrics },
+        customLyrics: mergedCustomLyrics,
       };
       stateRef.current = mergedSnapshot;
       setState(mergedSnapshot);
       const rawMerged = JSON.stringify(mergedSnapshot);
       try { FastKV.set(STORE_KEY, rawMerged); } catch {}
       NativeStorage.setItem(STORE_KEY, rawMerged);
+      setLyricsIndexRev((n) => n + 1);
+      refreshSpeedDialRef.current?.(false, finalPins);
     }
 
     if (pushAfter) {
-      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot));
+      const extras = await buildCloudSyncV2Extras(mergedSnapshot);
+      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), extras);
       if (pushed) {
+        if (pushed.error) {
+          return {
+            session: pushed.session || activeSes,
+            queuedCount: 0,
+            error: pushed.error,
+            authExpired: pushed.authExpired,
+          };
+        }
         activeSes = pushed.session;
         setCloudSession(activeSes);
       }
     }
 
-    return { session: activeSes, queuedCount: 0 };
-  }, [buildCloudSyncPayload, isLocalOnlyTrack, stripLocalFields]);
+    const { lrcEntries } = await exportLyricsCloudSnapshot();
+    const lyricsCount = Math.max(
+      Object.keys(mergedSnapshot.customLyrics || {}).length,
+      Object.keys(lrcEntries || {}).length,
+    );
+    return {
+      session: activeSes,
+      queuedCount: 0,
+      summary: {
+        lyricsCount,
+        pinsCount: finalPins.length,
+        recentCount: (mergedSnapshot.recentlyPlayed || []).length,
+      },
+    };
+  }, [
+    buildCloudSyncPayload,
+    buildCloudSyncV2Extras,
+    getDefaultLibraryTab,
+    saveCustomLyricsMeta,
+    stripLocalFields,
+  ]);
 
   const reconcileCloudRef = useRef(reconcileAndSyncCloud);
   reconcileCloudRef.current = reconcileAndSyncCloud;
@@ -1752,7 +2015,7 @@ function AppInner() {
       schedulePlayCount(fresh);
       persist((prev) => ({
         ...prev,
-        recentlyPlayed: [fresh, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
+        recentlyPlayed: [{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
       }));
       return;
     }
@@ -1836,7 +2099,7 @@ function AppInner() {
 
     persist((prev) => ({
       ...prev,
-      recentlyPlayed: [fresh, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
+      recentlyPlayed: [{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
     }));
 
     if (
@@ -2279,17 +2542,33 @@ function AppInner() {
     };
   }, [awaitingGoogleAuth, cloudSession, completeGoogleCodeLogin]);
 
-  // Auto-pull & download newly added tracks from other devices when app comes to foreground
+  // Auto-pull & merge across devices when app comes to foreground (throttled to once per 30s)
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') return;
       const ses = cloudSessionRef.current;
       if (!ses) return;
-      if (Date.now() - lastCloudPullRef.current < 20000) return;
+      if (Date.now() - lastCloudPullRef.current < 30000) return;
       reconcileAndSyncCloud(ses, true);
     });
     return () => sub.remove();
   }, [reconcileAndSyncCloud]);
+
+  // One-time Cloud Sync v2 initial push so existing device data (lyrics/offsets/pins/recent) uploads immediately
+  useEffect(() => {
+    if (!hydrated || !cloudSession?.uid) return;
+    const markerKey = `${V2_FIRST_PUSH_KEY}_${cloudSession.uid}`;
+    if (FastKV.getString(markerKey)) return;
+    const timer = setTimeout(async () => {
+      const ses = cloudSessionRef.current;
+      if (!ses) return;
+      const res = await reconcileAndSyncCloud(ses, true);
+      if (res && !res.error) {
+        try { FastKV.set(markerKey, String(Date.now())); } catch {}
+      }
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [hydrated, cloudSession?.uid, reconcileAndSyncCloud]);
 
   // Consume "Open With -> ID Music Beta" incoming audio/video files & idmusic:// deep links
   const incomingBusyRef = useRef(false);
@@ -4535,6 +4814,7 @@ function AppInner() {
       setSpeedDialRefreshing(false);
     }
   }, [trendingTracks]);
+  refreshSpeedDialRef.current = refreshSpeedDial;
 
   // Scope Speed Dial, Recently Played, listeningStats & pins strictly to active Google account (zero cross-account bleed)
   const prevAccountUidRef = useRef<string | null | undefined>(undefined);
@@ -4653,8 +4933,10 @@ function AppInner() {
       const exists = isTrackPinned(prev, resolved.id);
       const next = exists ? prev.filter((x) => x.id !== resolved.id) : [resolved, ...prev].slice(0, 27);
       pinnedTracksRef.current = next;
+      try { FastKV.set(PINNED_TS_KEY, String(Date.now())); } catch {}
       savePinnedTracks(next, cloudSessionRef.current?.uid || null);
       refreshSpeedDial(false, next);
+      scheduleCloudPush();
       return next;
     });
     showToast(
@@ -4662,7 +4944,7 @@ function AppInner() {
         ? (ar ? 'تم إلغاء التثبيت' : 'Unpinned from Home')
         : (ar ? 'تم التثبيت في الرئيسية' : 'Pinned to Home'),
     );
-  }, [refreshSpeedDial, resolveTrack, showToast]);
+  }, [refreshSpeedDial, resolveTrack, scheduleCloudPush, showToast]);
 
   const renderContextMenuContent = (insideModal: boolean) => {
     if (!contextMenuTrack) return null;
@@ -5915,6 +6197,7 @@ function AppInner() {
                     libOrderRef.current = normalized;
                     setLibraryCategoryOrder(normalized);
                     saveLibraryCatOrder(normalized);
+                    scheduleCloudPush();
                   }}
                 />
               );
@@ -6743,63 +7026,123 @@ function AppInner() {
               </Text>
               <View style={[styles.setCard, { overflow: 'hidden', padding: 14, gap: 10 }]}>
                 {cloudSession ? (
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12 }}>
-                    <View
-                      style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 23,
-                        overflow: 'hidden',
-                        backgroundColor: theme.accent + (isDark ? '33' : '1F'),
-                        borderWidth: 1.5,
-                        borderColor: theme.accent + '66',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}>
-                      {cloudSession.photoURL && /^https?:\/\//i.test(cloudSession.photoURL) ? (
-                        <Image
-                          source={{ uri: cloudSession.photoURL }}
-                          style={{ width: 46, height: 46, borderRadius: 23 }}
-                          resizeMode="cover"
-                        />
-                      ) : (
-                        <Text style={{ color: isDark ? '#FFFFFF' : theme.accent, fontSize: 17, fontWeight: '700', letterSpacing: 0.4 }}>
-                          {(cloudSession.displayName || cloudSession.email || 'ID')
-                            .trim()
-                            .split(/\s+/)
-                            .slice(0, 2)
-                            .map((w) => w[0]?.toUpperCase() || '')
-                            .join('') || 'ID'}
+                  <View style={{ gap: 10 }}>
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12 }}>
+                      <View
+                        style={{
+                          width: 46,
+                          height: 46,
+                          borderRadius: 23,
+                          overflow: 'hidden',
+                          backgroundColor: theme.accent + (isDark ? '33' : '1F'),
+                          borderWidth: 1.5,
+                          borderColor: theme.accent + '66',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}>
+                        {cloudSession.photoURL && /^https?:\/\//i.test(cloudSession.photoURL) ? (
+                          <Image
+                            source={{ uri: cloudSession.photoURL }}
+                            style={{ width: 46, height: 46, borderRadius: 23 }}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <Text style={{ color: isDark ? '#FFFFFF' : theme.accent, fontSize: 17, fontWeight: '700', letterSpacing: 0.4 }}>
+                            {(cloudSession.displayName || cloudSession.email || 'ID')
+                              .trim()
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((w) => w[0]?.toUpperCase() || '')
+                              .join('') || 'ID'}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                        <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.25 }}>
+                          {cloudSession.displayName}
                         </Text>
-                      )}
+                        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13, marginTop: 1 }}>
+                          {cloudSession.email}
+                        </Text>
+                      </View>
+                      <SpringPressable
+                        pressScale={0.94}
+                        onPress={async () => {
+                          await saveCloudSession(null);
+                          setCloudSession(null);
+                          setCloudMsg(null);
+                        }}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 6.5,
+                          borderRadius: 999,
+                          backgroundColor: isDark ? 'rgba(255,69,58,0.16)' : 'rgba(255,59,48,0.10)',
+                          flexShrink: 0,
+                        }}>
+                        <Text style={{ color: isDark ? '#FF453A' : '#FF3B30', fontWeight: '600', fontSize: 13 }}>
+                          {isRTL ? 'خروج' : 'Sign Out'}
+                        </Text>
+                      </SpringPressable>
                     </View>
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.25 }}>
-                        {cloudSession.displayName}
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <Text numberOfLines={2} style={{ flex: 1, color: colors.textSecondary, fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
+                        {cloudSession.lastSyncedAt
+                          ? `${isRTL ? 'آخر مزامنة:' : 'Last synced:'} ${new Date(cloudSession.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                          : (isRTL ? 'جاهز للمزامنة بين أجهزتك' : 'Ready to sync across your devices')}
                       </Text>
-                      <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13, marginTop: 1 }}>
-                        {cloudSession.email}
-                      </Text>
+                      <SpringPressable
+                        pressScale={0.94}
+                        disabled={cloudBusy}
+                        onPress={async () => {
+                          const ses = cloudSessionRef.current;
+                          if (!ses || cloudBusy) return;
+                          setCloudBusy(true);
+                          setCloudMsg(null);
+                          try {
+                            const res = await reconcileAndSyncCloud(ses, true);
+                            if (!res) {
+                              setCloudMsg(isRTL ? 'تعذّر الاتصال بالسحابة. تحقّق من الإنترنت.' : 'Could not reach Cloud Sync. Check connection.');
+                            } else if (res.authExpired) {
+                              setCloudMsg(
+                                isRTL
+                                  ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
+                                  : 'Google session expired — please sign out and sign in again.',
+                              );
+                            } else if (res.error) {
+                              setCloudMsg(isRTL ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
+                            } else if (res.summary) {
+                              const { lyricsCount, pinsCount, recentCount } = res.summary;
+                              setCloudMsg(
+                                isRTL
+                                  ? `تمت المزامنة ✓ · الكلمات: ${lyricsCount} · المثبّتة: ${pinsCount} · الحديثة: ${recentCount}`
+                                  : `Synced ✓ · Lyrics: ${lyricsCount} · Pins: ${pinsCount} · Recent: ${recentCount}`,
+                              );
+                            }
+                          } catch (e: any) {
+                            setCloudMsg(String(e?.message || 'Sync failed'));
+                          } finally {
+                            setCloudBusy(false);
+                          }
+                        }}
+                        style={{
+                          paddingHorizontal: 14,
+                          paddingVertical: 7,
+                          borderRadius: 999,
+                          backgroundColor: theme.accent,
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          flexShrink: 0,
+                        }}>
+                        {cloudBusy ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : null}
+                        <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+                          {cloudBusy ? (isRTL ? 'جاري المزامنة...' : 'Syncing...') : (isRTL ? 'مزامنة الآن' : 'Sync Now')}
+                        </Text>
+                      </SpringPressable>
                     </View>
-                    <SpringPressable
-                      pressScale={0.94}
-                      onPress={async () => {
-                        await saveCloudSession(null);
-                        setCloudSession(null);
-                        setCloudMsg(null);
-                      }}
-                      style={{
-                        paddingHorizontal: 12,
-                        paddingVertical: 6.5,
-                        borderRadius: 999,
-                        backgroundColor: isDark ? 'rgba(255,69,58,0.16)' : 'rgba(255,59,48,0.10)',
-                        flexShrink: 0,
-                      }}>
-                      <Text style={{ color: isDark ? '#FF453A' : '#FF3B30', fontWeight: '600', fontSize: 13 }}>
-                        {isRTL ? 'خروج' : 'Sign Out'}
-                      </Text>
-                    </SpringPressable>
                   </View>
                 ) : (
                   <>
@@ -7432,7 +7775,7 @@ function AppInner() {
           accent={theme.accent}
           isRTL={isRTL}
           isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
-          customLyrics={activeYTTrack ? state.customLyrics[activeYTTrack.id] || '' : ''}
+          customLyrics={findCustomLyricsForTrack(activeYTTrack, state.customLyrics)}
           bottomOffset={MINI_BOTTOM_OFFSET}
           upNextTracks={(() => {
             const seen = new Set<string>();
@@ -7452,7 +7795,7 @@ function AppInner() {
             setYtExpanded(true);
             persist((prev) => ({
               ...prev,
-              recentlyPlayed: [t, ...prev.recentlyPlayed.filter((x) => x.id !== t.id)].slice(0, 40),
+              recentlyPlayed: [{ ...t, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== t.id)].slice(0, 60),
             }));
           }}
           onMorePress={(t) => {
@@ -7790,7 +8133,7 @@ function AppInner() {
         hapticsState={hapticsState}
         outputLatency={outputLatency}
         audioDebug={audioDebug}
-        lyrics={currentTrack ? state.customLyrics[currentTrack.id] || '' : ''}
+        lyrics={findCustomLyricsForTrack(currentTrack, state.customLyrics)}
         accent={theme.accent}
         isRTL={isRTL}
         s={s}
@@ -7847,7 +8190,26 @@ function AppInner() {
           if (!tid) return;
           clearTrackNotFound(tid);
           markTrackManuallyEdited(tid).catch(() => {});
-          persist((prev) => ({ ...prev, customLyrics: { ...prev.customLyrics, [tid]: txt } }));
+          const targetObj =
+            (currentTrack && currentTrack.id === tid ? currentTrack : undefined) ||
+            stateRef.current.offlineTracks.find((x) => x.id === tid) ||
+            stateRef.current.recentlyPlayed.find((x) => x.id === tid) ||
+            stateRef.current.favorites.find((x) => x.id === tid);
+          const keys = targetObj ? Array.from(new Set([tid, ...getCanonicalLyricsKeys(targetObj)])) : [tid];
+          const now = Date.now();
+          const nextMeta: Record<string, CustomLyricsMetaEntry> = { ...(customLyricsMetaRef.current || {}) };
+          for (const k of keys) {
+            nextMeta[k] = { text: txt, updatedAt: now, ...(txt.trim() ? {} : { deleted: true }) };
+          }
+          saveCustomLyricsMeta(nextMeta);
+          persist((prev) => {
+            const nextLyrics = { ...prev.customLyrics };
+            for (const k of keys) {
+              if (txt.trim()) nextLyrics[k] = txt;
+              else delete nextLyrics[k];
+            }
+            return { ...prev, customLyrics: nextLyrics };
+          });
         }}
         onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
         onSetSleep={handleSetSleep}
