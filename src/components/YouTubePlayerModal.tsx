@@ -290,8 +290,11 @@ export const YouTubePlayerModal: React.FC<Props> = ({
       });
   };
 
+  const autoEndedVidRef = useRef('');
+
   useEffect(() => {
     if (!track?.youtubeVideoId) return;
+    autoEndedVidRef.current = '';
     if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
     clearYTControlsTimer();
     setControlsVisible(false);
@@ -552,6 +555,10 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                 } else if (ev.state === 'paused' || ev.state === 'ended') {
                   setIsYTPlaying(false);
                   setIsYTAdvancing(false);
+                  if (ev.state === 'ended' && nextTrack && onSelectUpNext && autoEndedVidRef.current !== (track.youtubeVideoId || '')) {
+                    autoEndedVidRef.current = track.youtubeVideoId || '';
+                    onSelectUpNext(nextTrack);
+                  }
                 }
               } else if (ev.type === 'error') {
                 setIsYTAdvancing(false);

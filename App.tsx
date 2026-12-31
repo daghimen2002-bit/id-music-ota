@@ -35,22 +35,14 @@ import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
 import {
-  ArchiveIcon,
-  CheckIcon,
   ChevronIcon,
   DownloadArrowIcon,
-  EyeSvgIcon,
   FaceIdIcon,
   GlobeSvgIcon,
-  HardDriveIcon,
-  PaintPaletteSvgIcon,
-  RefreshIcon,
   SettingsIconBadge,
   SparklesSvgIcon,
   TrashSvgIcon,
-  WaveformSvgIcon,
   WifiSvgIcon,
-  YoutubeMusicSvgIcon,
 } from './src/components/SettingsIcons';
 import {
   clearGeminiApiKey,
@@ -58,12 +50,12 @@ import {
   saveGeminiApiKey,
 } from './src/services/geminiLyrics';
 import { clearTrackNotFound, startBackgroundLyricsIndexer } from './src/services/lyrics';
-import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabExploreIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
+import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
 import { AcrylicBackdrop } from './src/components/AcrylicBackdrop';
-import { MediaFetcherSection, resolveYouTubeDirectStream, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
+import { MediaFetcherSection, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
 import { getStrings } from './src/i18n';
 import {
   fetchArchiveAlbumTracks,
@@ -140,7 +132,6 @@ import {
   setStatsAccountScope,
 } from './src/services/listeningStats';
 import { StatsModal } from './src/components/StatsModal';
-import { TrackEditorModal } from './src/components/TrackEditorModal';
 import { SpeedDialGrid } from './src/components/SpeedDialGrid';
 import {
   buildSpeedDialTracks,
@@ -152,7 +143,6 @@ import {
 import { ThemeProvider, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
-  GENRES,
   THEMES,
   type AppLang,
   type HapticsIntensity,
@@ -610,7 +600,6 @@ function AppInner() {
   const [isOffline, setIsOffline] = useState(false);
   const [wifiRunning, setWifiRunning] = useState(false);
   const [wifiUrl, setWifiUrl] = useState('');
-  const [backingUp, setBackingUp] = useState(false);
   const nativeSleepActiveRef = useRef(false);
   const [supportsHaptics, setSupportsHaptics] = useState(false);
   const [hapticsState, setHapticsState] = useState<'idle' | 'analyzing' | 'synced' | 'apple'>('idle');
@@ -621,15 +610,11 @@ function AppInner() {
   const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
   const [trendingPlaylists, setTrendingPlaylists] = useState<Playlist[]>([]);
   const [focusTracks, setFocusTracks] = useState<Track[]>([]);
-  const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
-  const [genreTracks, setGenreTracks] = useState<Track[]>([]);
-  const [loadingGenre, setLoadingGenre] = useState(false);
   const homeScrollRef = useRef<ScrollView>(null);
   const browseScrollRef = useRef<ScrollView>(null);
   const libraryScrollRef = useRef<ScrollView>(null);
   const searchScrollRef = useRef<ScrollView>(null);
   const settingsScrollRef = useRef<ScrollView>(null);
-  const genreResultsYRef = useRef(0);
   const [loadingHome, setLoadingHome] = useState(false);
 
   // Search state
@@ -643,11 +628,8 @@ function AppInner() {
   const searchDebounceRef = useRef<any>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const [ytApiKey, setYtApiKey] = useState('');
-  const [ytKeyDraft, setYtKeyDraft] = useState('');
   const [jamendoClientId, setJamendoClientId] = useState('');
-  const [jamendoDraft, setJamendoDraft] = useState('');
   const [ytSearchErr, setYtSearchErr] = useState<string | null>(null);
-  const [apiKeysMsg, setApiKeysMsg] = useState<string | null>(null);
   const [activeYTTrack, setActiveYTTrack] = useState<Track | null>(null);
   const [ytExpanded, setYtExpanded] = useState(false);
   const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
@@ -829,9 +811,6 @@ function AppInner() {
       if (targetTab === 'home') {
         homeScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'browse') {
-        setSelectedGenreId(null);
-        setGenreTracks([]);
-        setLoadingGenre(false);
         browseScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'library') {
         setLibrarySection('downloaded');
@@ -1824,6 +1803,22 @@ function AppInner() {
   shuffleRef.current = isShuffle;
   const shuffledPlayedRef = useRef<Set<number>>(new Set());
 
+  useEffect(() => {
+    shuffledPlayedRef.current.clear();
+  }, [isShuffle, queue]);
+
+  useEffect(() => {
+    return () => {
+      if (kvWriteTimerRef.current) clearTimeout(kvWriteTimerRef.current);
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (playCountTimerRef.current) clearTimeout(playCountTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (geminiSaveTimerRef.current) clearTimeout(geminiSaveTimerRef.current);
+      if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+    };
+  }, []);
+
   const playNext = useCallback(() => {
     triggerTapHaptic();
     const q = queueRef.current;
@@ -2073,8 +2068,8 @@ function AppInner() {
           if (cancelled) return;
           setSupportsHaptics(sup);
           setStorageBytes(bytes);
-          if (yk) { setYtApiKey(yk); setYtKeyDraft(yk); }
-          if (jc) { setJamendoClientId(jc); setJamendoDraft(jc); }
+          if (yk) setYtApiKey(yk);
+          if (jc) setJamendoClientId(jc);
           setOtaInfo(info);
 
           setTimeout(() => {
@@ -3654,6 +3649,27 @@ function AppInner() {
   }, [state.offlineTracks]);
   const isDl = useCallback((id: string) => downloadedIdSet.has(id), [downloadedIdSet]);
   const [resumeTick, setResumeTick] = useState(0);
+  const offlineIndex = useMemo(() => {
+    const valid = state.offlineTracks.filter((x) => Boolean(x.localFileName || x.localPath));
+    return valid.map((x) => {
+      const xt = normMatchStr(cleanTrackTitle(x.title));
+      const xa = normMatchStr(x.artist).replace(/\s*\btopic\b$/i, '').trim();
+      const xaGeneric = isGenericArtistName(xa);
+      const xCombined = normMatchStr(`${cleanTrackTitle(x.title)} ${xaGeneric ? '' : xa}`);
+      return {
+        track: x,
+        ytId: extractYTIdFromTrack(x),
+        extUrl: (x.externalURL || x.downloadURL || '').trim(),
+        normTitle: xt,
+        normArtist: xa,
+        isGenericArtist: xaGeneric,
+        normCombined: xCombined,
+        tokens: xCombined.split(' ').filter((w) => w.length >= 2),
+        duration: x.duration,
+      };
+    });
+  }, [state.offlineTracks]);
+
   const isTrackDownloaded = useCallback(
     (t: Track | null | undefined): boolean => {
       if (!t) return false;
@@ -3662,9 +3678,54 @@ function AppInner() {
       if (t.youtubeVideoId && (downloadedIdSet.has(t.youtubeVideoId) || downloadedIdSet.has(`yt-${t.youtubeVideoId}`))) {
         return true;
       }
-      return Boolean(findMatchingOfflineTrack(t, state.offlineTracks));
+      if (!offlineIndex.length) return false;
+      const tYt = extractYTIdFromTrack(t);
+      const tExt = (t.externalURL || t.downloadURL || '').trim();
+      if (
+        offlineIndex.some(
+          (entry) =>
+            entry.track.id === t.id ||
+            (tYt && entry.ytId && tYt === entry.ytId) ||
+            (tExt && entry.extUrl && tExt === entry.extUrl),
+        )
+      ) {
+        return true;
+      }
+      const tt = normMatchStr(cleanTrackTitle(t.title));
+      const ta = normMatchStr(t.artist).replace(/\s*\btopic\b$/i, '').trim();
+      const taGeneric = isGenericArtistName(ta);
+      const tCombined = normMatchStr(`${cleanTrackTitle(t.title)} ${taGeneric ? '' : ta}`);
+      const tAllTokens = new Set(tCombined.split(' ').filter((w) => w.length >= 2));
+
+      return offlineIndex.some((entry) => {
+        const bothDur = t.duration > 20 && entry.duration > 20;
+        const durWithin3s = !bothDur || Math.abs(t.duration - entry.duration) <= 3;
+        const durPlausible = !bothDur || Math.abs(t.duration - entry.duration) <= 15;
+        const artistMatch =
+          !taGeneric &&
+          !entry.isGenericArtist &&
+          (entry.normArtist === ta ||
+            (entry.normArtist.length >= 4 && ta.length >= 4 && (entry.normArtist.includes(ta) || ta.includes(entry.normArtist))));
+        const titleMatch =
+          Boolean(tt && entry.normTitle) &&
+          (tt === entry.normTitle ||
+            (tt.length >= 4 && entry.normTitle.length >= 4 && (entry.normTitle.includes(tt) || tt.includes(entry.normTitle))));
+        if (artistMatch && titleMatch && durPlausible) return true;
+        if (artistMatch && bothDur && Math.abs(t.duration - entry.duration) <= 3) return true;
+        if (tCombined.length >= 6 && entry.normCombined.length >= 6 && tCombined === entry.normCombined && durWithin3s) {
+          return true;
+        }
+        if (!entry.isGenericArtist && entry.normTitle.length >= 3 && entry.normArtist.length >= 3 && durPlausible) {
+          if (entry.tokens.length >= 2 && entry.tokens.every((tok) => tAllTokens.has(tok))) return true;
+        }
+        if (tt.length >= 4 && entry.normTitle.length >= 4 && tt === entry.normTitle && (taGeneric || entry.isGenericArtist) && durWithin3s) {
+          return true;
+        }
+        return false;
+      });
     },
-    [downloadedIdSet, state.offlineTracks, resumeTick],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [downloadedIdSet, offlineIndex, resumeTick],
   );
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -3752,14 +3813,15 @@ function AppInner() {
 
   const handleRemoveFromHome = useCallback((tr: Track) => {
     const uid = cloudSessionRef.current?.uid || null;
+    const ytId = extractYTIdFromTrack(tr);
+    const keysToHide = [tr.id, ...(ytId ? [ytId] : [])].filter(Boolean);
     try { NativeHaptics?.impact?.('light'); } catch {}
     try {
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     } catch {}
     setContextMenuTrack(null);
     setHiddenHomeIds((prev) => {
-      if (prev.includes(tr.id)) return prev;
-      const next = [...prev, tr.id];
+      const next = Array.from(new Set([...prev, ...keysToHide]));
       saveHiddenHomeIds(next, uid);
       return next;
     });
@@ -3769,8 +3831,9 @@ function AppInner() {
         try {
           LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
         } catch {}
+        const removeSet = new Set(keysToHide);
         setHiddenHomeIds((prev) => {
-          const restored = prev.filter((id) => id !== tr.id);
+          const restored = prev.filter((id) => !removeSet.has(id));
           saveHiddenHomeIds(restored, uid);
           return restored;
         });
@@ -3942,7 +4005,7 @@ function AppInner() {
   const handleBatchShareFiles = useCallback(async () => {
     const ar = stateRef.current.language === 'ar';
     const idSet = new Set(selectedFileIds);
-    const targets = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+    const targets = allLibraryTracks.filter((x) => idSet.has(x.id));
     if (targets.length === 0) return;
 
     let cleanDir = downloadsDirRef.current;
@@ -3953,30 +4016,55 @@ function AppInner() {
     }
 
     const fileEntries: Array<{ track: Track; path: string; url: string; title: string; artist: string }> = [];
+    const linkEntries: Array<{ title: string; artist: string; url: string }> = [];
     for (const tr of targets) {
       let rawLocalPath = tr.localPath || '';
       if (tr.localFileName && cleanDir) {
         rawLocalPath = `${cleanDir}/${tr.localFileName}`;
       }
-      if (!rawLocalPath) continue;
-      const stripped = rawLocalPath.replace(/^file:\/\//i, '');
-      const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
-      fileEntries.push({
-        track: tr,
-        path: normalized,
-        url: `file://${encodeURI(normalized)}`,
-        title: cleanTrackTitle(tr.title),
-        artist: tr.artist || '',
-      });
+      if (rawLocalPath) {
+        const stripped = rawLocalPath.replace(/^file:\/\//i, '');
+        const normalized = stripped.startsWith('/') ? stripped : `/${stripped}`;
+        fileEntries.push({
+          track: tr,
+          path: normalized,
+          url: `file://${encodeURI(normalized)}`,
+          title: cleanTrackTitle(tr.title),
+          artist: tr.artist || '',
+        });
+      } else {
+        const shareUrl =
+          tr.externalURL ||
+          (tr.youtubeVideoId ? `https://www.youtube.com/watch?v=${tr.youtubeVideoId}` : tr.downloadURL || tr.streamURL || '');
+        linkEntries.push({
+          title: cleanTrackTitle(tr.title),
+          artist: tr.artist || '',
+          url: shareUrl,
+        });
+      }
     }
 
-    if (fileEntries.length === 0) {
+    if (fileEntries.length === 0 && linkEntries.length === 0) {
       Alert.alert(
         'iD Music',
         ar
-          ? 'لم يتم العثور على ملفات صوتية محلية صالحة للمشاركة.'
-          : 'No valid local audio files found to share.',
+          ? 'لم يتم العثور على عناصر صالحة للمشاركة.'
+          : 'No valid tracks found to share.',
       );
+      return;
+    }
+
+    if (fileEntries.length === 0 && linkEntries.length > 0) {
+      const msg = linkEntries
+        .map((e) => [e.artist ? `${e.title} — ${e.artist}` : e.title, e.url].filter(Boolean).join('\n'))
+        .join('\n\n');
+      try {
+        await Share.share({
+          message: msg,
+          ...(linkEntries.length === 1 && linkEntries[0].url ? { url: linkEntries[0].url } : {}),
+          title: linkEntries.length === 1 ? linkEntries[0].title : 'iD Music',
+        });
+      } catch {}
       return;
     }
 
@@ -4025,12 +4113,12 @@ function AppInner() {
         break;
       }
     }
-  }, [selectedFileIds, showToast]);
+  }, [allLibraryTracks, selectedFileIds, showToast]);
 
   const handleBatchFavoriteFiles = useCallback(() => {
     const ar = stateRef.current.language === 'ar';
     const idSet = new Set(selectedFileIds);
-    const targets = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+    const targets = allLibraryTracks.filter((x) => idSet.has(x.id));
     if (targets.length === 0) return;
 
     const favIds = new Set(stateRef.current.favorites.map((x) => x.id));
@@ -4058,20 +4146,20 @@ function AppInner() {
           : `Added ${targets.length} to Favorites`,
       );
     }
-  }, [selectedFileIds, persist, showToast]);
+  }, [allLibraryTracks, selectedFileIds, persist, showToast]);
 
   const handleBatchDeleteFiles = useCallback(() => {
     const ar = stateRef.current.language === 'ar';
     const idSet = new Set(selectedFileIds);
-    const targets = stateRef.current.offlineTracks.filter((x) => idSet.has(x.id));
+    const targets = allLibraryTracks.filter((x) => idSet.has(x.id));
     if (targets.length === 0) return;
 
     const count = targets.length;
     Alert.alert(
       ar ? `حذف ${count} ${count === 1 ? 'أغنية' : 'أغاني'}؟` : `Delete ${count} ${count === 1 ? 'song' : 'songs'}?`,
       ar
-        ? 'سيتم حذف الملفات الصوتية المحددة نهائياً من التخزين على هذا الجهاز.'
-        : 'The selected audio files will be permanently deleted from offline storage on this device.',
+        ? 'سيتم حذف العناصر المحددة (والملفات المحفوظة محلياً) نهائياً.'
+        : 'The selected items (and any downloaded files) will be permanently removed.',
       [
         { text: ar ? 'إلغاء' : 'Cancel', style: 'cancel' },
         {
@@ -4098,14 +4186,7 @@ function AppInner() {
             }
             const deletedFileNames = new Set(targets.map((t) => t.localFileName).filter(Boolean) as string[]);
             const cleanOrStripBatch = (list: Track[]) =>
-              list
-                .map((x) => {
-                  const match = idSet.has(x.id) || (x.localFileName && deletedFileNames.has(x.localFileName));
-                  if (!match) return x;
-                  const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
-                  return hasOnline ? { ...x, localPath: undefined, localFileName: undefined, isOffline: false } : null;
-                })
-                .filter((x): x is Track => Boolean(x));
+              list.filter((x) => !(idSet.has(x.id) || (x.localFileName && deletedFileNames.has(x.localFileName))));
             persist((prev) => ({
               ...prev,
               offlineTracks: prev.offlineTracks.filter((x) => !idSet.has(x.id)),
@@ -4127,7 +4208,7 @@ function AppInner() {
         },
       ],
     );
-  }, [selectedFileIds, persist, showToast]);
+  }, [allLibraryTracks, selectedFileIds, persist, showToast]);
 
   const handleAddToQueue = useCallback((tr: Track) => {
     const resolved = resolveTrack(tr);
@@ -5390,7 +5471,10 @@ function AppInner() {
             }
             contentContainerStyle={{ paddingBottom: listBottomPad }}>
             <SpeedDialGrid
-              tracks={speedDialTracks.filter((t) => !hiddenHomeIds.includes(t.id))}
+              tracks={speedDialTracks.filter((t) => {
+                const ytId = extractYTIdFromTrack(t);
+                return !hiddenHomeIds.includes(t.id) && (!ytId || !hiddenHomeIds.includes(ytId));
+              })}
               pinnedIds={pinnedIdSet}
               downloadedIds={downloadedIdSet}
               currentTrackId={currentTrack?.id}
@@ -5404,7 +5488,12 @@ function AppInner() {
             <View style={styles.section}>
               <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
               {(() => {
-                const visibleRecent = state.recentlyPlayed.filter((t) => !hiddenHomeIds.includes(t.id)).slice(0, 12);
+                const visibleRecent = state.recentlyPlayed
+                  .filter((t) => {
+                    const ytId = extractYTIdFromTrack(t);
+                    return !hiddenHomeIds.includes(t.id) && (!ytId || !hiddenHomeIds.includes(ytId));
+                  })
+                  .slice(0, 12);
                 return visibleRecent.length > 0 ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
                   {visibleRecent.map((t) => {
@@ -6929,6 +7018,31 @@ function AppInner() {
                       </>
                     )}
                   </View>
+                  {hiddenHomeIds.length > 0 && (
+                    <>
+                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() => {
+                          const uid = cloudSessionRef.current?.uid || null;
+                          try { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); } catch {}
+                          setHiddenHomeIds([]);
+                          saveHiddenHomeIds([], uid);
+                          showToast(isRTL ? 'تمت استعادة العناصر المخفية ✓' : 'Hidden Home items restored ✓');
+                        }}
+                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 50, paddingVertical: 11 }}>
+                        <SettingsIconBadge size={24}>
+                          <SparklesSvgIcon size={19} color={theme.accent} />
+                        </SettingsIconBadge>
+                        <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
+                          {isRTL ? 'استعادة العناصر المخفية من الرئيسية' : 'Restore Hidden Home Items'}
+                        </Text>
+                        <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '600' }}>
+                          {hiddenHomeIds.length}
+                        </Text>
+                      </TouchableOpacity>
+                    </>
+                  )}
                 </View>
               </View>
             ) : null}

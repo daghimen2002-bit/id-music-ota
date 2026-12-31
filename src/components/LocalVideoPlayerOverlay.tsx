@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { fmtTime } from '../types';
 import { AudioEvents, NativeAudio } from '../services/native';
-import { IDVideoCoverNativeView, NativeAudioTools } from '../services/nativeV3';
+import { IDVideoCoverNativeView, NativeAudioTools, NativeVideoCover } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
 import { LiquidGlassLayer } from './LiquidGlass';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from './PlayerIcons';
@@ -159,6 +159,13 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [video?.id, dragY]);
 
+  const loopRef = useRef(loop);
+  loopRef.current = loop;
+  const hasNextRef = useRef(hasNext);
+  hasNextRef.current = hasNext;
+  const onNextRef = useRef(onNext);
+  onNextRef.current = onNext;
+
   // Keep video overlay Play/Pause & live timeline synced with IDAudioModule
   useEffect(() => {
     if (!video?.id || !AudioEvents) return;
@@ -179,8 +186,25 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
         setPaused(false);
       }
     });
+    const endSub = AudioEvents.addListener('onTrackEnded', () => {
+      if (loopRef.current) {
+        try {
+          NativeAudio.seek(0);
+          NativeAudio.resume();
+          pausedRef.current = false;
+          setPaused(false);
+          setCurrentTime(0);
+        } catch {}
+      } else if (hasNextRef.current && onNextRef.current) {
+        onNextRef.current();
+      } else {
+        pausedRef.current = true;
+        setPaused(true);
+      }
+    });
     return () => {
       sub.remove();
+      endSub.remove();
     };
   }, [video?.id]);
 
@@ -201,7 +225,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
         useNativeDriver: true,
       }).start(() => {
         if (expandedRef.current && !pausedRef.current) {
-          scheduleHideControls(2000);
+          scheduleHideControls(3500);
         }
       });
       revealControls(!pausedRef.current);
@@ -593,6 +617,21 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
               style={styles.chipBtn}>
               <Text style={styles.chipTxt}>PiP</Text>
             </TouchableOpacity>
+            {NativeVideoCover?.presentFullScreenVideo ? (
+              <TouchableOpacity
+                onPress={() => {
+                  try { NativeAudio.pause(); } catch {}
+                  pausedRef.current = true;
+                  setPaused(true);
+                  NativeVideoCover.presentFullScreenVideo(videoUri, {}, video.title).catch(() => {});
+                }}
+                activeOpacity={0.78}
+                style={styles.chipBtn}>
+                <Text style={styles.chipTxt}>
+                  {isRTL ? 'تقديم / ملء الشاشة' : 'Full Player'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity
               onPress={() => collapseWithSpring()}
               activeOpacity={0.78}
@@ -752,27 +791,27 @@ const styles = StyleSheet.create({
   controlBar: {
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 6,
   },
   transportRow: {
     flexDirection: 'row',
     direction: 'ltr',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 16,
+    gap: 12,
   },
   skipBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.14)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   mainPlayBtn: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
@@ -781,22 +820,23 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
   },
   pillAction: {
-    minWidth: 82,
-    height: 40,
-    paddingHorizontal: 14,
-    borderRadius: 20,
+    minWidth: 64,
+    height: 36,
+    paddingHorizontal: 10,
+    borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   pillActionTxt: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
   },
   secondaryRow: {
     justifyContent: 'center',
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 8,
   },
   chipBtn: {
     paddingHorizontal: 14,

@@ -76,7 +76,7 @@ export async function saveLyricOffset(
 ): Promise<void> {
   if (!memOffsets) await getSavedLyricOffset(track);
   if (!memOffsets) memOffsets = {};
-  const val = Number(offsetSec.toFixed(1));
+  const val = Number(offsetSec.toFixed(3));
   for (const k of getLyricsCacheKeys(track)) {
     memOffsets[k] = val;
   }
@@ -1060,7 +1060,18 @@ export async function fetchSyncedLyrics(
         clearTimeout(timer);
       }
       const songs: any[] = Array.isArray(sd?.result?.songs) ? sd.result.songs : [];
-      const bestSong = songs.find((s) => titleMatches(String(s?.name || ''), tTitle, 0.72));
+      const hasArtist = normText(tArtist).length >= 2;
+      const bestSong = songs.find((s) => {
+        const sTitle = String(s?.name || '');
+        if (!titleMatches(sTitle, tTitle, 0.72)) return false;
+        if (hasArtist) {
+          const sArtists = Array.isArray(s?.artists)
+            ? s.artists.map((a: any) => String(a?.name || '')).filter(Boolean).join(' ')
+            : String(s?.ar?.[0]?.name || '');
+          if (!artistMatches(sArtists, sTitle, tArtist)) return false;
+        }
+        return true;
+      });
       if (!bestSong?.id) return null;
       const ctrl2 = new AbortController();
       const timer2 = setTimeout(() => ctrl2.abort(), 2500);
@@ -1400,10 +1411,11 @@ export async function autoFetchLyricsCascade(
 }
 
 const NOT_FOUND_MAP_KEY = 'idmusic_lrc_not_found_v1';
-let memNotFoundMap: Record<string, string> | null = null;
+type NotFoundEntry = string | { sig: string; ts: number };
+let memNotFoundMap: Record<string, NotFoundEntry> | null = null;
 const inFlightCascadeMap = new Map<string, Promise<LyricsCascadeResult>>();
 
-function loadNotFoundMap(): Record<string, string> {
+function loadNotFoundMap(): Record<string, NotFoundEntry> {
   if (memNotFoundMap) return memNotFoundMap;
   try {
     const raw = FastKV.getString(NOT_FOUND_MAP_KEY);
@@ -1414,7 +1426,7 @@ function loadNotFoundMap(): Record<string, string> {
   return memNotFoundMap || {};
 }
 
-function saveNotFoundMap(map: Record<string, string>): void {
+function saveNotFoundMap(map: Record<string, NotFoundEntry>): void {
   memNotFoundMap = map;
   try {
     const entries = Object.entries(map);
@@ -1429,7 +1441,16 @@ export function isTrackMarkedNotFound(track: Pick<Track, 'id' | 'title' | 'artis
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   if (sig === '|') return false;
   const map = loadNotFoundMap();
-  return map[track.id] === sig;
+  const entry = map[track.id];
+  if (!entry) return false;
+  if (typeof entry === 'string') {
+    return entry === sig;
+  }
+  if (entry.sig !== sig) return false;
+  if (typeof entry.ts === 'number' && Date.now() - entry.ts > CASCADE_MISS_COOLDOWN_MS) {
+    return false;
+  }
+  return true;
 }
 
 export function markTrackNotFound(track: Pick<Track, 'id' | 'title' | 'artist'>): void {
@@ -1437,8 +1458,16 @@ export function markTrackNotFound(track: Pick<Track, 'id' | 'title' | 'artist'>)
   const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
   if (sig === '|') return;
   const map = loadNotFoundMap();
-  if (map[track.id] === sig) return;
-  saveNotFoundMap({ ...map, [track.id]: sig });
+  const existing = map[track.id];
+  if (
+    existing &&
+    typeof existing === 'object' &&
+    existing.sig === sig &&
+    Date.now() - existing.ts <= CASCADE_MISS_COOLDOWN_MS
+  ) {
+    return;
+  }
+  saveNotFoundMap({ ...map, [track.id]: { sig, ts: Date.now() } });
 }
 
 export function clearTrackNotFound(trackId: string): void {

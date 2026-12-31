@@ -395,6 +395,7 @@ export const NowPlayingModal: React.FC<Props> = ({
         track: targetTrack,
         plainLyrics: cleanedPlain,
         apiKey: key,
+        isCancelled: () => syncRunIdRef.current !== runId,
         onProgress: (done, total) => {
           if (syncRunIdRef.current === runId) {
             setAutoSyncProgress(

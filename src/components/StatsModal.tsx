@@ -142,7 +142,8 @@ export const StatsModal: React.FC<Props> = ({
           </View>
 
           {/* Top 5 Artists */}
-          <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor }]}>
+          <View style={[styles.sectionCard, { backgroundColor: 'transparent', overflow: 'hidden', borderColor: 'transparent' }]}>
+            <LiquidGlassLayer isDark={isDark} radius={18} variant="card" />
             <Text style={[styles.sectionTitle, { color: colors.text, textAlign: txtAlign }]}>
               {isRTL ? '🎤 أكثر 5 فنانين استماعاً' : '🎤 Top 5 Artists'}
             </Text>
