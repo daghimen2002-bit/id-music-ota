@@ -1,9 +1,11 @@
 import { NativeStorage } from './native';
+import { NativeKeychain } from './nativeV3';
 import type { PersistedState, Track } from '../types';
 import type { CloudLrcEntry, CloudOffsetEntry } from './lyrics';
 
 export const SYNC_BASE_URL = 'https://id-music-sync-624204247249.europe-west2.run.app';
 const AUTH_KEY = 'idmusic_cloud_auth_v1';
+const KEYCHAIN_DRIVE_TOKENS_KEY = 'idmusic_drive_oauth_tokens_v1';
 
 export interface CloudSession {
   uid: string;
@@ -83,14 +85,40 @@ export async function loadCloudSession(): Promise<CloudSession | null> {
   const raw = await NativeStorage.getItem(AUTH_KEY);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw);
-    return parsed?.uid && parsed?.refreshToken ? parsed : null;
+    const parsed = JSON.parse(raw) as CloudSession;
+    if (NativeKeychain?.getSecret) {
+      try {
+        const kcRaw = await NativeKeychain.getSecret(KEYCHAIN_DRIVE_TOKENS_KEY);
+        if (kcRaw) {
+          const kc = JSON.parse(kcRaw);
+          if (kc?.driveAccessToken && !parsed.driveAccessToken) parsed.driveAccessToken = kc.driveAccessToken;
+          if (kc?.driveRefreshToken && !parsed.driveRefreshToken) parsed.driveRefreshToken = kc.driveRefreshToken;
+          if (kc?.driveTokenExpiresAt && !parsed.driveTokenExpiresAt) parsed.driveTokenExpiresAt = kc.driveTokenExpiresAt;
+        }
+      } catch {}
+    }
+    return parsed?.uid && (parsed?.refreshToken || parsed?.driveAccessToken || parsed?.driveRefreshToken)
+      ? parsed
+      : null;
   } catch {
     return null;
   }
 }
 
 export async function saveCloudSession(session: CloudSession | null): Promise<void> {
+  if (NativeKeychain?.setSecret) {
+    try {
+      const tokenPayload =
+        session && (session.driveAccessToken || session.driveRefreshToken)
+          ? JSON.stringify({
+              driveAccessToken: session.driveAccessToken || '',
+              driveRefreshToken: session.driveRefreshToken || '',
+              driveTokenExpiresAt: session.driveTokenExpiresAt || 0,
+            })
+          : '';
+      await NativeKeychain.setSecret(KEYCHAIN_DRIVE_TOKENS_KEY, tokenPayload);
+    } catch {}
+  }
   await NativeStorage.setItem(AUTH_KEY, session ? JSON.stringify(session) : '');
 }
 

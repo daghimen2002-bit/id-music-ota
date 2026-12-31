@@ -178,17 +178,38 @@ export function buildDriveOAuthUrl(params: {
   loginHint?: string;
   useTokenFlow?: boolean;
 }): string {
+  const combinedScopes = `openid email profile ${DRIVE_SCOPE}`;
   const qs = [
     `client_id=${encodeURIComponent(params.clientId)}`,
     `redirect_uri=${encodeURIComponent(params.redirectUri)}`,
     `response_type=${params.useTokenFlow ? 'token' : 'code'}`,
-    `scope=${encodeURIComponent(DRIVE_SCOPE)}`,
+    `scope=${encodeURIComponent(combinedScopes)}`,
     `include_granted_scopes=true`,
-    ...(params.useTokenFlow ? [] : ['access_type=offline', 'prompt=consent']),
+    ...(params.useTokenFlow ? ['prompt=select_account consent'] : ['access_type=offline', 'prompt=consent']),
     ...(params.loginHint ? [`login_hint=${encodeURIComponent(params.loginHint)}`] : []),
     ...(params.state ? [`state=${encodeURIComponent(params.state)}`] : []),
   ];
   return `https://accounts.google.com/o/oauth2/v2/auth?${qs.join('&')}`;
+}
+
+export async function fetchGoogleUserInfo(accessToken: string): Promise<{
+  sub?: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+} | null> {
+  if (!accessToken) return null;
+  try {
+    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json && typeof json === 'object' ? json : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function exchangeDriveOAuthCode(params: {

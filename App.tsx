@@ -148,6 +148,7 @@ import {
   buildSyncStateV3,
   downloadDriveAudioWithProgress,
   downloadDriveCoverToLocal,
+  fetchGoogleUserInfo,
   GOOGLE_DRIVE_CLIENT_ID,
   GOOGLE_DRIVE_REDIRECT_URI,
   pullDriveSyncFiles,
@@ -1459,7 +1460,7 @@ function AppInner() {
   const cloudAuthBusyRef = useRef(false);
   const syncTimerRef = useRef<any>(null);
   const [driveStatus, setDriveStatus] = useState<{ state: DriveSyncStatusCode; message: string | null }>({
-    state: 'needs_drive_auth',
+    state: 'ok',
     message: null,
   });
   const [driveUploadState, setDriveUploadState] = useState<{
@@ -1844,22 +1845,24 @@ function AppInner() {
       if (!ses) return;
       const targetState = snapshotOverride || stateRef.current;
       const extras = await buildCloudSyncV2Extras(targetState);
-      const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(targetState), extras);
       let activeSes = ses;
-      if (res?.authExpired) {
-        const ar = stateRef.current.language === 'ar';
-        setCloudMsg(
-          ar
-            ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
-            : 'Google session expired — please sign out and sign in again.',
-        );
-      } else if (res?.error) {
-        const ar = stateRef.current.language === 'ar';
-        setCloudMsg(ar ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
-      } else if (res && !res.error) {
-        activeSes = res.session;
-        setCloudSession(activeSes);
-        setCloudMsg(null);
+      if (ses.idToken) {
+        const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(targetState), extras);
+        if (res?.authExpired) {
+          const ar = stateRef.current.language === 'ar';
+          setCloudMsg(
+            ar
+              ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
+              : 'Google session expired — please sign out and sign in again.',
+          );
+        } else if (res?.error) {
+          const ar = stateRef.current.language === 'ar';
+          setCloudMsg(ar ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
+        } else if (res && !res.error) {
+          activeSes = res.session;
+          setCloudSession(activeSes);
+          setCloudMsg(null);
+        }
       }
 
       if (activeSes.driveAccessToken || activeSes.driveRefreshToken) {
@@ -1924,18 +1927,23 @@ function AppInner() {
   } | null> => {
     lastCloudPullRef.current = Date.now();
     const ar = stateRef.current.language === 'ar';
-    const pulled = await pullLibraryFromCloud(ses);
-    if (!pulled) return null;
-    if (pulled.error) {
-      return {
-        session: pulled.session || ses,
-        queuedCount: 0,
-        error: pulled.error,
-        authExpired: pulled.authExpired,
-      };
+    let activeSes = ses;
+    let pulledState: any = null;
+    if (ses.idToken) {
+      const pulled = await pullLibraryFromCloud(ses);
+      if (!pulled) return null;
+      if (pulled.error) {
+        return {
+          session: pulled.session || ses,
+          queuedCount: 0,
+          error: pulled.error,
+          authExpired: pulled.authExpired,
+        };
+      }
+      activeSes = pulled.session || ses;
+      pulledState = pulled.state;
+      setCloudSession(activeSes);
     }
-    let activeSes = pulled.session || ses;
-    setCloudSession(activeSes);
 
     // Pull from Google Drive ID Music Cloud if Drive token is present
     let driveSyncState: any = null;
@@ -1972,7 +1980,7 @@ function AppInner() {
     let mergedSnapshot: PersistedState = stateRef.current;
     let finalPins = pinnedTracksRef.current || [];
 
-    const remote = pulled.state || (driveSyncState || driveLyricsDb ? ({} as any) : null);
+    const remote = pulledState || (driveSyncState || driveLyricsDb ? ({} as any) : null);
     if (remote) {
       const prev = stateRef.current;
       const uid = activeSes.uid || null;
@@ -2232,18 +2240,20 @@ function AppInner() {
 
     if (pushAfter) {
       const extras = await buildCloudSyncV2Extras(mergedSnapshot);
-      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), extras);
-      if (pushed) {
-        if (pushed.error) {
-          return {
-            session: pushed.session || activeSes,
-            queuedCount: 0,
-            error: pushed.error,
-            authExpired: pushed.authExpired,
-          };
+      if (activeSes.idToken) {
+        const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), extras);
+        if (pushed) {
+          if (pushed.error) {
+            return {
+              session: pushed.session || activeSes,
+              queuedCount: 0,
+              error: pushed.error,
+              authExpired: pushed.authExpired,
+            };
+          }
+          activeSes = pushed.session;
+          setCloudSession(activeSes);
         }
-        activeSes = pushed.session;
-        setCloudSession(activeSes);
       }
 
       if (driveOk && (activeSes.driveAccessToken || activeSes.driveRefreshToken)) {
@@ -2259,7 +2269,8 @@ function AppInner() {
             syncStateFileId: dPush.syncStateFileId || driveSyncFileIdsRef.current.syncStateFileId,
             lyricsDbFileId: dPush.lyricsDbFileId || driveSyncFileIdsRef.current.lyricsDbFileId,
           };
-          activeSes = dPush.session;
+          activeSes = { ...dPush.session, lastSyncedAt: new Date().toISOString() };
+          await saveCloudSession(activeSes);
           setCloudSession(activeSes);
           setDriveStatus({ state: 'ok', message: null });
         }
@@ -3495,23 +3506,50 @@ function AppInner() {
       }
       // Handle idmusic://drive-auth?access_token=...
       if (/^idmusic:\/\/drive-auth/i.test(rawUrl)) {
+        const errMatch = rawUrl.match(/[?&]error=([^&]+)/i);
+        if (errMatch?.[1]) {
+          const errStr = decodeURIComponent(errMatch[1]);
+          setDriveStatus({
+            state: 'needs_drive_auth',
+            message: errStr,
+          });
+          setCloudMsg(stateRef.current.language === 'ar' ? `فشل تسجيل الدخول: ${errStr}` : `Sign-in failed: ${errStr}`);
+          return;
+        }
         const tokMatch = rawUrl.match(/[#?&]access_token=([^&]+)/i);
         const expMatch = rawUrl.match(/[#?&]expires_in=(\d+)/i);
-        const ses = cloudSessionRef.current;
-        if (ses && tokMatch?.[1]) {
+        if (tokMatch?.[1]) {
           const accessToken = decodeURIComponent(tokMatch[1]);
           const expiresIn = expMatch?.[1] ? Number(expMatch[1]) : 3600;
-          const updated: CloudSession = {
-            ...ses,
-            driveAccessToken: accessToken,
-            driveTokenExpiresAt: Date.now() + expiresIn * 1000,
-            driveScopeGranted: true,
-          };
-          await saveCloudSession(updated);
-          setCloudSession(updated);
-          setDriveStatus({ state: 'ok', message: null });
-          reconcileAndSyncCloud(updated, true).then(() => runDriveBackgroundUpload());
-          showToast(stateRef.current.language === 'ar' ? 'تم تفعيل Google Drive ✓' : 'Google Drive connected ✓');
+          setCloudBusy(true);
+          setCloudMsg(null);
+          try {
+            const existing = cloudSessionRef.current;
+            const userInfo = await fetchGoogleUserInfo(accessToken);
+            const email = userInfo?.email || existing?.email || '';
+            const uid = existing?.uid || userInfo?.sub || (email ? `google:${email.toLowerCase()}` : `google:${Date.now()}`);
+            const updated: CloudSession = {
+              uid,
+              email,
+              displayName: userInfo?.name || email || existing?.displayName || 'Google User',
+              photoURL: userInfo?.picture || existing?.photoURL || '',
+              idToken: existing?.idToken || '',
+              refreshToken: existing?.refreshToken || '',
+              driveAccessToken: accessToken,
+              driveTokenExpiresAt: Date.now() + expiresIn * 1000,
+              driveScopeGranted: true,
+              driveClientId: GOOGLE_DRIVE_CLIENT_ID,
+            };
+            await saveCloudSession(updated);
+            setCloudSession(updated);
+            setAwaitingGoogleAuth(false);
+            setDriveStatus({ state: 'ok', message: null });
+            await reconcileAndSyncCloud(updated, true);
+            runDriveBackgroundUpload();
+            showToast(stateRef.current.language === 'ar' ? 'تم تسجيل الدخول وتفعيل Google Drive ✓' : 'Signed in & Google Drive connected ✓');
+          } finally {
+            setCloudBusy(false);
+          }
         }
         return;
       }
@@ -7912,8 +7950,11 @@ function AppInner() {
                       onPress={() => {
                         setCloudMsg(null);
                         lastTriedCodeRef.current = '';
-                        setAwaitingGoogleAuth(true);
-                        const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic&scope=${encodeURIComponent('https://www.googleapis.com/auth/drive.file')}&drive=1`;
+                        const authUrl = buildDriveOAuthUrl({
+                          clientId: GOOGLE_DRIVE_CLIENT_ID,
+                          redirectUri: GOOGLE_DRIVE_REDIRECT_URI,
+                          useTokenFlow: true,
+                        });
                         Linking.openURL(authUrl).catch(() => {
                           NativeStorage.openExternalURL(authUrl);
                         });
