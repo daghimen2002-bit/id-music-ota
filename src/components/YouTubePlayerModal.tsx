@@ -22,6 +22,7 @@ import { MiniShazamBars } from './MiniShazamBars';
 import { triggerTapHaptic } from '../utils/tapHaptics';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
+import { SFSymbol } from './SFSymbol';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
 import { NativeStorage } from '../services/native';
 import { NativeAudioTools } from '../services/nativeV3';
@@ -504,7 +505,13 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           {...ytHeaderPan.panHandlers}
           style={[styles.topBar, { paddingTop: safeTopPad, paddingBottom: 10, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <TouchableOpacity onPress={() => collapseYouTube()} style={styles.circleBtn} accessibilityLabel="Minimize player">
-            <Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -4 }}>⌄</Text>
+            <SFSymbol
+              name="chevron.down"
+              size={18}
+              weight="semibold"
+              color="#FFFFFF"
+              fallback={<Text style={{ color: '#FFF', fontSize: 20, fontWeight: '700', marginTop: -4 }}>⌄</Text>}
+            />
           </TouchableOpacity>
           <View style={[styles.modeSwitchPill, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity
@@ -534,10 +541,22 @@ export const YouTubePlayerModal: React.FC<Props> = ({
           </View>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TouchableOpacity onPress={onToggleFavorite} style={styles.circleBtn} accessibilityLabel="Favorite">
-              <Text style={{ fontSize: 18, color: isFavorite ? accent : '#FFF' }}>{isFavorite ? '♥' : '♡'}</Text>
+              <SFSymbol
+                name={isFavorite ? 'heart.fill' : 'heart'}
+                size={17}
+                weight="semibold"
+                color={isFavorite ? accent : '#FFFFFF'}
+                fallback={<Text style={{ fontSize: 18, color: isFavorite ? accent : '#FFF' }}>{isFavorite ? '♥' : '♡'}</Text>}
+              />
             </TouchableOpacity>
             <TouchableOpacity onPress={handleCloseStop} style={styles.circleBtn} accessibilityLabel="Close player">
-              <Text style={{ fontSize: 18, color: '#FFF', fontWeight: '700', marginTop: -1 }}>×</Text>
+              <SFSymbol
+                name="xmark"
+                size={16}
+                weight="semibold"
+                color="#FFFFFF"
+                fallback={<Text style={{ fontSize: 18, color: '#FFF', fontWeight: '700', marginTop: -1 }}>×</Text>}
+              />
             </TouchableOpacity>
           </View>
         </View>
@@ -784,7 +803,13 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                 onPress={() => onMorePress(track)}
                 style={styles.moreBtn}
                 accessibilityLabel="More options">
-                <Text style={{ color: '#FFFFFFEE', fontSize: 18, fontWeight: '800', marginTop: -2 }}>⋯</Text>
+                <SFSymbol
+                  name="ellipsis"
+                  size={18}
+                  weight="bold"
+                  color="#FFFFFFEE"
+                  fallback={<Text style={{ color: '#FFFFFFEE', fontSize: 18, fontWeight: '800', marginTop: -2 }}>⋯</Text>}
+                />
               </TouchableOpacity>
             )}
           </View>

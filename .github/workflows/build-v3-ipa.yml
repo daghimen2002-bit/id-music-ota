@@ -101,6 +101,7 @@ jobs:
               "IDVolumeSliderViewManager.h", "IDVolumeSliderViewManager.m",
               "IDRoutePickerViewManager.h", "IDRoutePickerViewManager.m",
               "IDBlurViewManager.h", "IDBlurViewManager.m",
+              "IDSFSymbolViewManager.h", "IDSFSymbolViewManager.m",
               "IDVideoCoverViewManager.h", "IDVideoCoverViewManager.m",
               "IDMediaPickerModule.h", "IDMediaPickerModule.m",
               "IDBackgroundDownloadModule.h", "IDBackgroundDownloadModule.m",

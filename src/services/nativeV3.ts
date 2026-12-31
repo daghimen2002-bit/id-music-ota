@@ -147,6 +147,10 @@ export const IDVideoCoverNativeView = hasViewManager('IDVideoCoverView')
   ? requireNativeComponent<any>('IDVideoCoverView')
   : null;
 
+export const IDSFSymbolNativeView = hasViewManager('IDSFSymbolView')
+  ? requireNativeComponent<any>('IDSFSymbolView')
+  : null;
+
 function utf8ToBase64(str: string): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const bytes: number[] = [];
@@ -266,6 +270,7 @@ export async function runNativeDiagnosticsAndConfirmHealth(): Promise<BootDiagno
     IDVolumeSliderView: hasViewManager('IDVolumeSliderView'),
     IDRoutePickerView: hasViewManager('IDRoutePickerView'),
     IDBlurView: hasViewManager('IDBlurView'),
+    IDSFSymbolView: hasViewManager('IDSFSymbolView'),
     IDVideoCoverView: hasViewManager('IDVideoCoverView'),
     IDMediaPickerModule: Boolean(IDMediaPickerModule),
     IDBackgroundDownloadModule: Boolean(IDBackgroundDownloadModule),

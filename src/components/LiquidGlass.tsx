@@ -1,10 +1,28 @@
 import React, { useRef } from 'react';
-import { Animated, Pressable, StyleSheet, View, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  StyleSheet,
+  UIManager,
+  View,
+  type PressableProps,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { IDBlurView } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
 
 export type LiquidGlassVariant = 'backdrop' | 'sheet' | 'card' | 'pill';
+
+const HAS_GLASS_STYLE_PROP = Boolean(
+  (UIManager.getViewManagerConfig?.('IDBlurView') as any)?.NativeProps?.glassStyle,
+);
+const IS_IOS26_GLASS_ACTIVE =
+  Platform.OS === 'ios' &&
+  parseFloat(String(Platform.Version)) >= 26 &&
+  HAS_GLASS_STYLE_PROP;
 
 interface LiquidGlassLayerProps {
   isDark: boolean;
@@ -18,9 +36,9 @@ interface LiquidGlassLayerProps {
 
 /**
  * Pure non-interactive (pointerEvents="none") Apple-style Liquid Glass layer.
- * Uses native UIVisualEffectView (IDBlurView) with airy translucent tint veils,
- * specular top rim highlights, and cool-grey/smoked bottom edges so artwork
- * colors softly bleed through in both Light Mode and Dark Mode.
+ * On iOS 26+ binaries, passes glassStyle="regular" + interactive to IDBlurView
+ * for real UIGlassEffect optical refraction & lensing with ultra-subtle tint veils.
+ * On older iOS/binaries, falls back to UIBlurEffect with airy translucent veils.
  */
 export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
   ({
@@ -43,9 +61,6 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
           borderCurve: 'continuous',
         };
 
-    // IDBlurViewManager supports: ultraThinMaterialDark, thinMaterialDark, materialDark,
-    // thickMaterialDark, dark, light, extraLight, regular, prominent, systemMaterial.
-    // Use explicit 'light' in Light Mode so Light Mode remains airy even if iOS is in Dark Mode.
     const blurType =
       variant === 'backdrop'
         ? isDark
@@ -63,8 +78,12 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
               ? 'materialDark'
               : 'light';
 
-    const blurAlpha =
-      variant === 'backdrop'
+    const useNativeGlass = IS_IOS26_GLASS_ACTIVE && variant !== 'backdrop';
+    const glassStyle = variant === 'backdrop' ? 'none' : 'regular';
+
+    const blurAlpha = useNativeGlass
+      ? 1.0
+      : variant === 'backdrop'
         ? isDark
           ? 0.54
           : 0.48
@@ -82,30 +101,46 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
 
     const resolvedTint =
       tintColor ||
-      (variant === 'backdrop'
-        ? isDark
-          ? 'rgba(0,0,0,0.40)'
-          : 'rgba(15,23,42,0.18)'
-        : variant === 'card'
-          ? isDark
-            ? 'rgba(28,28,32,0.46)'
-            : 'rgba(255,255,255,0.48)'
-          : variant === 'pill'
+      (useNativeGlass
+        ? variant === 'pill'
+          ? 'transparent'
+          : variant === 'card'
             ? isDark
-              ? 'rgba(28,28,32,0.44)'
-              : 'rgba(255,255,255,0.44)'
+              ? 'rgba(28,28,32,0.16)'
+              : 'rgba(255,255,255,0.14)'
             : isDark
-              ? 'rgba(22,22,26,0.58)'
-              : 'rgba(255,255,255,0.58)');
+              ? 'rgba(22,22,26,0.28)'
+              : 'rgba(255,255,255,0.24)'
+        : variant === 'backdrop'
+          ? isDark
+            ? 'rgba(0,0,0,0.40)'
+            : 'rgba(15,23,42,0.18)'
+          : variant === 'card'
+            ? isDark
+              ? 'rgba(28,28,32,0.46)'
+              : 'rgba(255,255,255,0.48)'
+            : variant === 'pill'
+              ? isDark
+                ? 'rgba(28,28,32,0.44)'
+                : 'rgba(255,255,255,0.44)'
+              : isDark
+                ? 'rgba(22,22,26,0.58)'
+                : 'rgba(255,255,255,0.58)');
 
     const outerBorder =
       borderColor ||
-      (isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.09)');
+      (useNativeGlass
+        ? isDark
+          ? 'rgba(255,255,255,0.12)'
+          : 'rgba(255,255,255,0.36)'
+        : isDark
+          ? 'rgba(255,255,255,0.16)'
+          : 'rgba(15,23,42,0.09)');
     const topHighlight = isDark ? 'rgba(255,255,255,0.26)' : 'rgba(255,255,255,0.88)';
     const bottomRim = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.11)';
 
     const sheenColors =
-      variant === 'backdrop'
+      variant === 'backdrop' || (useNativeGlass && variant === 'pill')
         ? null
         : isDark
           ? ['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.02)', 'rgba(0,0,0,0.06)']
@@ -119,13 +154,18 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
           <IDBlurView
             blurType={blurType}
             blurAlpha={blurAlpha}
+            glassStyle={glassStyle}
+            interactive={variant === 'pill'}
+            tintColor={useNativeGlass && tintColor ? tintColor : undefined}
             style={StyleSheet.absoluteFillObject}
           />
         ) : null}
-        <View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFillObject, { backgroundColor: resolvedTint }]}
-        />
+        {resolvedTint !== 'transparent' ? (
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFillObject, { backgroundColor: resolvedTint }]}
+          />
+        ) : null}
         {sheenColors && LinearGradient ? (
           <LinearGradient
             pointerEvents="none"
@@ -145,7 +185,7 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
               {
                 borderWidth: StyleSheet.hairlineWidth,
                 borderColor: outerBorder,
-                borderTopWidth: 0.75,
+                borderTopWidth: useNativeGlass ? StyleSheet.hairlineWidth : 0.75,
                 borderTopColor: topHighlight,
                 borderBottomWidth: topCornersOnly ? 0 : StyleSheet.hairlineWidth,
                 borderBottomColor: bottomRim,

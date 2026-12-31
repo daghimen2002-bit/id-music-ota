@@ -51,6 +51,7 @@ import {
 } from './src/services/geminiLyrics';
 import { clearTrackNotFound, startBackgroundLyricsIndexer } from './src/services/lyrics';
 import { BackChevronIcon, CopyLinkIcon, DiagonalFillArrowIcon, DownloadedCheckBadge, EditPencilIcon, HeartVectorIcon, HistoryClockIcon, MoreDotsIcon, NextIcon, NotificationBellIcon, PauseIcon, PinVectorIcon, PlayIcon, SelectCheckIcon, ShareTrayIcon, TabHomeIcon, TabLibraryIcon, TabSearchIcon, TabSettingsIcon, TabVideosIcon, TrashIcon, WhatsAppIcon } from './src/components/PlayerIcons';
+import { SFSymbol } from './src/components/SFSymbol';
 import { TrackRow } from './src/components/TrackRow';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
 import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
@@ -4925,7 +4926,7 @@ function AppInner() {
       {
         key: 'play_next',
         label: isRTL ? 'تشغيل التالي' : 'Play Next',
-        icon: <NextIcon size={19} color={colors.text} />,
+        icon: <SFSymbol name="text.insert" size={19} color={colors.text} fallback={<NextIcon size={19} color={colors.text} />} />,
         onPress: () => {
           handlePlayNext(resolved);
           setContextMenuTrack(null);
