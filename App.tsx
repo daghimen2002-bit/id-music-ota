@@ -293,7 +293,11 @@ function normMatchStr(s: string): string {
   if (!base) return '';
   return base
     .split(' ')
-    .map((w) => OFFLINE_ALIAS_MAP[w] || w)
+    .filter((w) => w !== 'al' && w !== 'el' && w !== 'the')
+    .map((w) => {
+      const strippedAr = w.startsWith('ال') && w.length >= 4 ? w.slice(2) : w;
+      return OFFLINE_ALIAS_MAP[w] || OFFLINE_ALIAS_MAP[strippedAr] || strippedAr;
+    })
     .join(' ');
 }
 
@@ -339,12 +343,13 @@ function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | und
   });
   if (bySource) return bySource;
 
-  // 3. Normalized title + artist (case-insensitive, trimmed, diacritics/punctuation normalized)
-  //    with optional ±3s duration tolerance when both durations exist
+  // 3. Normalized title + artist (case-insensitive, trimmed, diacritics/punctuation/alias normalized)
+  //    with optional duration tolerance when both durations exist
   const tt = normMatchStr(cleanTrackTitle(t.title));
   const ta = normMatchStr(t.artist).replace(/\s*\btopic\b$/i, '').trim();
   const taGeneric = isGenericArtistName(ta);
   const tCombined = normMatchStr(`${cleanTrackTitle(t.title)} ${taGeneric ? '' : ta}`);
+  const tAllTokens = new Set(tCombined.split(' ').filter((w) => w.length >= 2));
 
   return valid.find((x) => {
     const xt = normMatchStr(cleanTrackTitle(x.title));
@@ -362,17 +367,25 @@ function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | und
 
     const titleMatch =
       Boolean(tt && xt) &&
-      (tt === xt || (tt.length >= 6 && xt.length >= 6 && (xt.includes(tt) || tt.includes(xt))));
+      (tt === xt || (tt.length >= 4 && xt.length >= 4 && (xt.includes(tt) || tt.includes(xt))));
 
     if (artistMatch && titleMatch && durPlausible) return true;
 
     // Cross-script title fallback when artist + exact ±3s duration match
     if (artistMatch && bothDur && Math.abs(t.duration - x.duration) <= 3) return true;
 
-    // Combined "title artist" match (handles imported files with "Artist - Title" in title & generic artist)
+    // Combined "title artist" match (handles "Artist - Title" in YouTube titles & swapped order)
     const xCombined = normMatchStr(`${cleanTrackTitle(x.title)} ${xaGeneric ? '' : xa}`);
     if (tCombined.length >= 6 && xCombined.length >= 6 && tCombined === xCombined && durWithin3s) {
       return true;
+    }
+
+    // Token-set match: all title+artist tokens of the offline track appear in the tile's title+artist
+    if (!xaGeneric && xt.length >= 3 && xa.length >= 3 && durPlausible) {
+      const xTokens = xCombined.split(' ').filter((w) => w.length >= 2);
+      if (xTokens.length >= 2 && xTokens.every((tok) => tAllTokens.has(tok))) {
+        return true;
+      }
     }
 
     // Exact normalized title match when one side has a generic/missing artist tag
