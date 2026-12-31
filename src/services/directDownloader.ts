@@ -3,6 +3,8 @@ import { cleanTrackTitle, type Track } from '../types';
 import { NativeAudioTools, NativeFileSystem, NativeSystem } from './nativeV3';
 import { NativeStorage } from './native';
 import { fetchSyncedLyrics } from './lyrics';
+import { saveOriginalArtworkToCovers } from './artworkCache';
+import { upgradeArtworkUrl } from '../utils/artworkUrl';
 
 export interface DownloadFormatOption {
   id: string;
@@ -548,7 +550,7 @@ export async function startDirectFormatDownload(
         album: fmt.kind === 'video' ? 'Downloaded Video' : track.album || 'Downloads',
         duration: Number.isFinite(realDuration) && realDuration > 0 ? realDuration : 0,
         genre: fmt.kind === 'video' ? 'Video' : track.genre || 'Local',
-        artworkURL: track.artworkURL || undefined,
+        artworkURL: upgradeArtworkUrl(track.artworkURL, 1200) || track.artworkURL || undefined,
         isDownloadable: false,
         source: 'local',
         localFileName: fileName,
@@ -564,9 +566,10 @@ export async function startDirectFormatDownload(
       (async () => {
         try {
           let localCoverPath = '';
-          if (track.artworkURL && /^https?:\/\//i.test(track.artworkURL) && NativeAudioTools?.cacheArtworkToDisk) {
-            const cached = await NativeAudioTools.cacheArtworkToDisk(track.artworkURL, track.id).catch(() => null);
-            if (cached?.path) localCoverPath = String(cached.path).replace(/^file:\/\//i, '');
+          const hdArtUrl = upgradeArtworkUrl(track.artworkURL, 1200);
+          if (hdArtUrl && /^https?:\/\//i.test(hdArtUrl)) {
+            const savedCoverUri = await saveOriginalArtworkToCovers(hdArtUrl, `${track.id}_hd`).catch(() => null);
+            if (savedCoverUri) localCoverPath = savedCoverUri.replace(/^file:\/\//i, '');
           }
           if (fmt.kind === 'audio' && NativeAudioTools?.writeAudioMetadata) {
             await NativeAudioTools.writeAudioMetadata(destPath, {

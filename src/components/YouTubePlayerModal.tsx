@@ -669,6 +669,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
                 radius={16}
                 accent={accent}
                 iconSize={52}
+                highRes={true}
               />
             </View>
           </View>
@@ -684,6 +685,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               radius={12}
               accent={accent}
               iconSize={expanded ? 42 : 20}
+              highRes={expanded}
             />
           </Animated.View>
         )}

@@ -1,6 +1,7 @@
 import { cleanTrackTitle, type Track } from '../types';
 import { NativeStorage } from './native';
 import { isYouTubeRateLimited, searchYouTubeAPI } from './youtube';
+import { upgradeArtworkUrl } from '../utils/artworkUrl';
 
 export interface CanonicalTrackMeta {
   title: string;
@@ -186,7 +187,7 @@ async function fetchJSON(url: string, timeoutMs = 6000): Promise<any | null> {
 
 function upgradeITunesArtwork(url?: string): string | undefined {
   if (!url) return undefined;
-  return String(url).replace(/\/\d+x\d+bb\.(jpg|png)/i, '/600x600bb.$1');
+  return upgradeArtworkUrl(url, 1200);
 }
 
 /**

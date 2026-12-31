@@ -102,7 +102,7 @@ import FastImage from 'react-native-fast-image';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
 import { VideosTab, type GalleryVideoItem } from './src/components/VideosTab';
 import { LocalVideoPlayerOverlay } from './src/components/LocalVideoPlayerOverlay';
-import { markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
+import { isTrackManuallyEdited, markTrackManuallyEdited, resetAuditCooldowns, runLibraryAuditPool } from './src/services/libraryAuditor';
 import {
   enableArtworkCachingAfterBoot,
   exportArtworkCacheSnapshot,
@@ -112,7 +112,11 @@ import {
   initArtworkCacheSync,
   isArtworkCacheDownloadId,
   resolveLocalSandboxUri,
+  runBackgroundHdCoverMigration,
+  saveOriginalArtworkToCovers,
+  upgradeSingleTrackHdCover,
 } from './src/services/artworkCache';
+import { upgradeArtworkUrl } from './src/utils/artworkUrl';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -3355,6 +3359,59 @@ function AppInner() {
     });
   }, [hydrated, isOffline, state.offlineTracks.length]);
 
+  const hdCoverMigrationRanRef = useRef(false);
+  useEffect(() => {
+    if (!hydrated || isOffline || hdCoverMigrationRanRef.current || state.offlineTracks.length === 0) return;
+    hdCoverMigrationRanRef.current = true;
+    const timer = setTimeout(() => {
+      void runBackgroundHdCoverMigration(stateRef.current.offlineTracks, {
+        isOffline: () => isOffline,
+        isManuallyEdited: isTrackManuallyEdited,
+        onTrackCoverUpgraded: (trackId, localCoverUri) => {
+          const applyCover = (x: Track) => (x.id === trackId ? { ...x, artworkURL: localCoverUri } : x);
+          persist((prev) => ({
+            ...prev,
+            offlineTracks: prev.offlineTracks.map(applyCover),
+            favorites: prev.favorites.map(applyCover),
+            recentlyPlayed: prev.recentlyPlayed.map(applyCover),
+            playlists: prev.playlists.map((pl) => ({ ...pl, tracks: pl.tracks.map(applyCover) })),
+          }));
+          setSpeedDialTracks((prev) => prev.map(applyCover));
+          setQueue((prev) => {
+            const next = prev.map(applyCover);
+            queueRef.current = next;
+            return next;
+          });
+          setCurrentTrack((prev) => (prev && prev.id === trackId ? { ...prev, artworkURL: localCoverUri } : prev));
+          const cur = currentTrackRef.current;
+          if (cur && cur.id === trackId) {
+            const merged = { ...cur, artworkURL: localCoverUri };
+            currentTrackRef.current = merged;
+            NativeAudio.updateMeta({
+              id: merged.id,
+              title: cleanTrackTitle(merged.title),
+              artist: merged.artist,
+              album: merged.album,
+              duration: merged.duration,
+              artworkURL: localCoverUri,
+            });
+          }
+          const localItem = stateRef.current.offlineTracks.find((x) => x.id === trackId);
+          const rawPath = localItem?.localPath || (localItem?.localFileName && downloadsDirRef.current ? `${downloadsDirRef.current}/${localItem.localFileName}` : '');
+          if (rawPath && NativeAudioTools?.writeAudioMetadata) {
+            NativeAudioTools.writeAudioMetadata(rawPath.replace(/^file:\/\//i, ''), {
+              title: cleanTrackTitle(localItem?.title || ''),
+              artist: localItem?.artist || '',
+              album: localItem?.album || '',
+              artworkPath: localCoverUri.replace(/^file:\/\//i, ''),
+            }).catch(() => {});
+          }
+        },
+      });
+    }, 3200);
+    return () => clearTimeout(timer);
+  }, [hydrated, isOffline, state.offlineTracks.length, persist]);
+
   // Lightweight local listening time tracker (completely separate from Cloud Sync)
   useEffect(() => {
     if (!isPlaying || !currentTrack) return;
@@ -4423,16 +4480,15 @@ function AppInner() {
       let localCoverPath = '';
       let finalArtwork = target.artworkURL || '';
       if (info.coverUrl && /^https?:\/\//i.test(info.coverUrl)) {
-        finalArtwork = info.coverUrl;
-        if (NativeAudioTools?.cacheArtworkToDisk) {
-          try {
-            const cached = await NativeAudioTools.cacheArtworkToDisk(info.coverUrl, target.id);
-            if (cached?.path) {
-              localCoverPath = String(cached.path);
-              finalArtwork = localCoverPath.startsWith('file://') ? localCoverPath : `file://${localCoverPath}`;
-            }
-          } catch {}
-        }
+        const hdCoverUrl = upgradeArtworkUrl(info.coverUrl, 1200) || info.coverUrl;
+        finalArtwork = hdCoverUrl;
+        try {
+          const savedUri = await saveOriginalArtworkToCovers(hdCoverUrl, `${target.id}_hd_${Date.now()}`);
+          if (savedUri) {
+            localCoverPath = savedUri.replace(/^file:\/\//i, '');
+            finalArtwork = savedUri;
+          }
+        } catch {}
       }
 
       // Write updated tags/cover directly into local audio file when supported
@@ -4742,6 +4798,35 @@ function AppInner() {
         }
       };
 
+      const handleRefreshHdCover = async () => {
+        setEditSearchingCover(true);
+        try {
+          const targetForLookup: Track = {
+            ...resolved,
+            title: editTitleDraft.trim() || resolved.title,
+            artist: editArtistDraft.trim() || resolved.artist,
+            artworkURL: editArtworkDraft.trim() || resolved.artworkURL,
+          };
+          const savedUri = await upgradeSingleTrackHdCover(targetForLookup);
+          if (savedUri) {
+            setEditArtworkDraft(savedUri);
+            handleSaveEditedTrack(resolved.id, {
+              title: targetForLookup.title,
+              artist: targetForLookup.artist,
+              artworkURL: savedUri,
+            });
+            try { NativeHaptics?.notification?.('success'); } catch {}
+            showToast(isRTL ? 'تم تحديث الغلاف بأعلى جودة' : 'Refreshed cover in full HD');
+          } else {
+            Alert.alert('iD Music', isRTL ? 'لم يتم العثور على غلاف عالي الجودة.' : 'No HD cover found for this track.');
+          }
+        } catch {
+          Alert.alert('iD Music', isRTL ? 'تعذّر تحديث الغلاف حالياً.' : 'Could not refresh HD cover right now.');
+        } finally {
+          setEditSearchingCover(false);
+        }
+      };
+
       const handleInlineSave = () => {
         const cleanT = editTitleDraft.trim();
         if (!cleanT) {
@@ -4785,27 +4870,44 @@ function AppInner() {
             <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingBottom: 6 }}>
               <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 12 }}>
                 <Artwork uri={editArtworkDraft.trim() || undefined} size={64} radius={12} accent={theme.accent} iconSize={24} />
-                <TouchableOpacity
-                  disabled={editSearchingCover}
-                  onPress={handleInlineCoverSearch}
-                  style={{
-                    flex: 1,
-                    borderWidth: 1,
-                    borderColor: theme.accent,
-                    backgroundColor: tileBg,
-                    borderRadius: 12,
-                    paddingVertical: 10,
-                    paddingHorizontal: 12,
-                    alignItems: 'center',
-                  }}>
-                  {editSearchingCover ? (
-                    <ActivityIndicator color={theme.accent} size="small" />
-                  ) : (
-                    <Text style={{ color: theme.accent, fontSize: 13.5, fontWeight: '600' }}>
-                      {isRTL ? 'بحث عن غلاف تلقائياً' : 'Search Cover Art'}
+                <View style={{ flex: 1, gap: 8 }}>
+                  <TouchableOpacity
+                    disabled={editSearchingCover}
+                    onPress={handleInlineCoverSearch}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.accent,
+                      backgroundColor: tileBg,
+                      borderRadius: 12,
+                      paddingVertical: 9,
+                      paddingHorizontal: 12,
+                      alignItems: 'center',
+                    }}>
+                    {editSearchingCover ? (
+                      <ActivityIndicator color={theme.accent} size="small" />
+                    ) : (
+                      <Text style={{ color: theme.accent, fontSize: 13.5, fontWeight: '600' }}>
+                        {isRTL ? 'بحث عن غلاف تلقائياً' : 'Search Cover Art'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={editSearchingCover}
+                    onPress={handleRefreshHdCover}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      backgroundColor: tileBg,
+                      borderRadius: 12,
+                      paddingVertical: 8,
+                      paddingHorizontal: 12,
+                      alignItems: 'center',
+                    }}>
+                    <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>
+                      {isRTL ? 'تحديث الغلاف بجودة عالية' : 'Refresh HD Cover'}
                     </Text>
-                  )}
-                </TouchableOpacity>
+                  </TouchableOpacity>
+                </View>
               </View>
 
               <View style={{ gap: 5 }}>

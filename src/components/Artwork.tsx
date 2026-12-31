@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import FastImage from 'react-native-fast-image';
 import { isCleanArtworkURL } from '../types';
+import { getArtworkFallbackChain, upgradeArtworkUrl } from '../utils/artworkUrl';
 import { useAppTheme } from '../theme/ThemeContext';
 import { MusicNoteSvgIcon } from './SettingsIcons';
 import {
@@ -24,6 +25,7 @@ interface Props {
   radius?: number;
   accent?: string;
   iconSize?: number;
+  highRes?: boolean;
 }
 
 export const Artwork: React.FC<Props> = React.memo(({
@@ -35,50 +37,79 @@ export const Artwork: React.FC<Props> = React.memo(({
   radius = 10,
   accent: _accent = '#FA2D48',
   iconSize = 22,
+  highRes = false,
 }) => {
   const { colors, isDark } = useAppTheme();
   const [failed, setFailed] = useState(false);
+  const [fallbackIdx, setFallbackIdx] = useState(0);
   const [sandboxTick, setSandboxTick] = useState(0);
-  const [localUri, setLocalUri] = useState<string | undefined>(() => getCachedArtworkUri(uri));
+  const w = width ?? size;
+  const h = height ?? size;
+  const targetSize = highRes || w >= 180 || h >= 180 ? 1200 : 400;
+  const [localUri, setLocalUri] = useState<string | undefined>(() =>
+    getCachedArtworkUri(upgradeArtworkUrl(uri, targetSize)),
+  );
 
   useEffect(() => {
     return subscribeSandboxDirs(() => {
       setFailed(false);
+      setFallbackIdx(0);
       setSandboxTick((t) => t + 1);
     });
   }, []);
 
   useEffect(() => {
     setFailed(false);
+    setFallbackIdx(0);
     const healedInput = resolveLocalSandboxUri(uri);
-    const resolved = getCachedArtworkUri(healedInput);
+    const upgradedInput = upgradeArtworkUrl(healedInput, targetSize);
+    if (highRes && upgradedInput && /^https?:\/\//i.test(upgradedInput)) {
+      setLocalUri(undefined);
+      return;
+    }
+    const resolved = getCachedArtworkUri(upgradedInput);
     setLocalUri(resolved);
-    if (!healedInput || !isCleanArtworkURL(healedInput)) return;
+    if (!upgradedInput || !isCleanArtworkURL(upgradedInput)) return;
     if (!resolved?.startsWith('file://')) {
-      cacheArtworkNatively(healedInput).then((cached) => {
+      cacheArtworkNatively(upgradedInput).then((cached) => {
         if (cached?.startsWith('file://')) {
           setFailed(false);
           setLocalUri(resolveLocalSandboxUri(cached));
         } else {
-          queueArtworkCache(healedInput);
+          queueArtworkCache(upgradedInput);
         }
       });
-      return subscribeArtworkCached(healedInput, (cachedPath) => {
+      return subscribeArtworkCached(upgradedInput, (cachedPath) => {
         setFailed(false);
         setLocalUri(resolveLocalSandboxUri(cachedPath));
       });
     }
-  }, [uri, sandboxTick]);
+  }, [uri, sandboxTick, targetSize, highRes]);
 
-  const w = width ?? size;
-  const h = height ?? size;
   const healedUri = resolveLocalSandboxUri(uri);
-  const activeUri = resolveLocalSandboxUri(localUri) || healedUri;
+  const remoteCandidates = React.useMemo(
+    () => getArtworkFallbackChain(healedUri, targetSize),
+    [healedUri, targetSize],
+  );
+  const currentRemoteCandidate = remoteCandidates[fallbackIdx] || healedUri;
+  const resolvedLocal = resolveLocalSandboxUri(localUri);
+  const activeUri =
+    resolvedLocal?.startsWith('file://')
+      ? resolvedLocal
+      : currentRemoteCandidate;
   const resolvedVideoUri = resolveLocalSandboxUri(videoUri);
   const isLocalFile = Boolean(activeUri?.startsWith('file://'));
   const valid = !failed && isCleanArtworkURL(activeUri);
   const showVideoFrame = Boolean(resolvedVideoUri && IDVideoCoverNativeView && !isLocalFile);
   const VideoThumb: any = IDVideoCoverNativeView;
+
+  const handleRemoteError = () => {
+    if (fallbackIdx + 1 < remoteCandidates.length) {
+      setFallbackIdx((i) => i + 1);
+    } else {
+      setFailed(true);
+    }
+  };
 
   return (
     <View
@@ -103,9 +134,9 @@ export const Artwork: React.FC<Props> = React.memo(({
             resizeMode="cover"
             fadeDuration={0}
             onError={() => {
-              if (uri && activeUri !== uri) {
-                invalidateCachedArtwork(uri);
-                setLocalUri(uri);
+              if (healedUri && activeUri !== healedUri) {
+                invalidateCachedArtwork(upgradeArtworkUrl(healedUri, targetSize));
+                setLocalUri(healedUri);
               } else {
                 setFailed(true);
               }
@@ -120,9 +151,7 @@ export const Artwork: React.FC<Props> = React.memo(({
             }}
             style={{ width: w, height: h }}
             resizeMode={FastImage.resizeMode?.cover || 'cover'}
-            onError={() => {
-              setFailed(true);
-            }}
+            onError={handleRemoteError}
           />
         ) : (
           <Image
@@ -134,9 +163,7 @@ export const Artwork: React.FC<Props> = React.memo(({
             style={{ width: w, height: h }}
             resizeMode="cover"
             fadeDuration={0}
-            onError={() => {
-              setFailed(true);
-            }}
+            onError={handleRemoteError}
           />
         )
       ) : (

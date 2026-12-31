@@ -2012,6 +2012,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                     radius={20}
                     accent={accent}
                     iconSize={72}
+                    highRes={true}
                   />
                 </Animated.View>
                 {/* Physical LEFT double-tap zone (-10s even in RTL) */}

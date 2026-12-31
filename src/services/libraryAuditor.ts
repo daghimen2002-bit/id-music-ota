@@ -2,6 +2,8 @@ import { type Track } from '../types';
 import { FastKV, NativeAudioTools, NativeFileSystem, NativeSystem } from './nativeV3';
 import { NativeStorage } from './native';
 import { fetchSyncedLyrics, listenAndGetLyrics } from './lyrics';
+import { saveOriginalArtworkToCovers } from './artworkCache';
+import { upgradeArtworkUrl } from '../utils/artworkUrl';
 
 export type LyricsType = 'synced' | 'plain' | 'none';
 
@@ -71,6 +73,12 @@ export async function updateTrackAuditState(trackId: string, patch: Partial<Trac
 export async function markTrackManuallyEdited(trackId: string): Promise<void> {
   if (!trackId) return;
   await updateTrackAuditState(trackId, { manuallyEdited: true, lowConfidence: false });
+}
+
+export async function isTrackManuallyEdited(trackId: string): Promise<boolean> {
+  if (!trackId) return false;
+  const map = await ensureAuditCache();
+  return Boolean(map[trackId]?.manuallyEdited);
 }
 
 export async function resetAuditCooldowns(): Promise<void> {
@@ -284,15 +292,15 @@ export async function runLibraryAuditPool(opts: AuditRunOptions): Promise<number
           }
         }
 
-        // Step 2: Cache artwork to disk (8s timeout) & embed metadata safely in background
+        // Step 2: Cache original full-HD artwork to Documents/covers & embed metadata safely in background
         let localCoverPath = '';
-        const coverSrc = foundCoverUrl || (activeArtwork && /^https?:\/\//i.test(activeArtwork) ? activeArtwork : '');
-        if (coverSrc && NativeAudioTools?.cacheArtworkToDisk) {
+        const rawCoverSrc = foundCoverUrl || (activeArtwork && /^https?:\/\//i.test(activeArtwork) ? activeArtwork : '');
+        const coverSrc = rawCoverSrc ? upgradeArtworkUrl(rawCoverSrc, 1200) || rawCoverSrc : '';
+        if (coverSrc) {
           try {
-            const cached = await withTimeout(NativeAudioTools.cacheArtworkToDisk(coverSrc, track.id), 8000, null);
-            if (cached?.path) {
-              localCoverPath = String(cached.path).replace(/^file:\/\//i, '');
-              const fileUri = `file://${localCoverPath}`;
+            const fileUri = await withTimeout(saveOriginalArtworkToCovers(coverSrc, `${track.id}_hd`), 9000, null);
+            if (fileUri) {
+              localCoverPath = fileUri.replace(/^file:\/\//i, '');
               if (fileUri !== activeArtwork) {
                 activeArtwork = fileUri;
                 onMetaConfirmed(track.id, { artworkURL: fileUri });

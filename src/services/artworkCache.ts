@@ -1,9 +1,12 @@
 import { InteractionManager } from 'react-native';
-import { isCleanArtworkURL } from '../types';
+import { cleanTrackTitle, isCleanArtworkURL, type Track } from '../types';
+import { getArtworkFallbackChain, upgradeArtworkUrl } from '../utils/artworkUrl';
+import { fetchCanonicalTrackMeta } from './metadata';
 import { NativeStorage } from './native';
-import { FastKV, NativeAudioTools } from './nativeV3';
+import { FastKV, NativeAudioTools, NativeFileSystem } from './nativeV3';
 
 const ART_CACHE_KEY = 'idmusic_art_cache_v1';
+const HD_MIGRATED_KEY = 'idmusic_hd_covers_migrated_v1';
 const MAX_ART_CACHE = 120;
 const MAX_CONCURRENT = 2;
 
@@ -292,3 +295,239 @@ export function handleArtworkDownloadError(artId: string) {
   }
   pumpQueue();
 }
+
+const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function bytesToBase64(bytes: Uint8Array): string {
+  let out = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < len ? bytes[i + 1] : 0;
+    const b2 = i + 2 < len ? bytes[i + 2] : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += B64_ALPHA[(n >> 18) & 63];
+    out += B64_ALPHA[(n >> 12) & 63];
+    out += i + 1 < len ? B64_ALPHA[(n >> 6) & 63] : '=';
+    out += i + 2 < len ? B64_ALPHA[n & 63] : '=';
+  }
+  return out;
+}
+
+async function getDocsDir(): Promise<string> {
+  if (currentDocumentsDir) return currentDocumentsDir;
+  try {
+    const dirs = await NativeFileSystem?.getDirectories?.();
+    if (dirs?.documents) {
+      currentDocumentsDir = String(dirs.documents).replace(/\/+$/, '');
+      if (dirs.caches) currentCachesDir = String(dirs.caches).replace(/\/+$/, '');
+      return currentDocumentsDir;
+    }
+  } catch {}
+  return '';
+}
+
+/**
+ * Downloads original full-resolution cover artwork directly to Documents/covers/
+ * with ZERO downscaling or low-quality JPEG recompression.
+ */
+export async function saveOriginalArtworkToCovers(remoteUrl: string, fileKey: string): Promise<string | null> {
+  const candidates = getArtworkFallbackChain(remoteUrl, 1200);
+  if (!candidates.length) return null;
+
+  const docsDir = await getDocsDir();
+  const safeId = String(fileKey || 'cover').replace(/[^A-Za-z0-9_-]/g, '_');
+
+  if (docsDir && NativeFileSystem?.writeFileBase64) {
+    for (const candidate of candidates) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 8000);
+      try {
+        const res = await fetch(candidate, { signal: ac.signal });
+        if (!res.ok) continue;
+        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) continue;
+        const buf = await res.arrayBuffer();
+        if (!buf || buf.byteLength < 1024) continue;
+        const ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : 'jpg';
+        const destPath = `${docsDir}/covers/${safeId}.${ext}`;
+        const b64 = bytesToBase64(new Uint8Array(buf));
+        await NativeFileSystem.writeFileBase64(destPath, b64, false);
+        return `file://${destPath}`;
+      } catch {
+        // Try next fallback candidate
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  // Fallback to native cacheArtworkToDisk only if NativeFileSystem is unavailable
+  if (NativeAudioTools?.cacheArtworkToDisk) {
+    for (const candidate of candidates) {
+      try {
+        const cached = await NativeAudioTools.cacheArtworkToDisk(candidate, safeId);
+        if (cached?.path) {
+          const p = String(cached.path);
+          return p.startsWith('file://') ? p : `file://${p}`;
+        }
+      } catch {}
+    }
+  }
+
+  return null;
+}
+
+function extractYouTubeIdForCover(track: Track): string {
+  const cands = [
+    track.youtubeVideoId || '',
+    (track as any).videoId || '',
+    String(track.id || '').replace(/^(?:ytm?|youtube)[:_-]/i, ''),
+    track.externalURL || '',
+  ];
+  for (const raw of cands) {
+    const s = String(raw || '').trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+    const m = s.match(/(?:v=|youtu\.be\/|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/);
+    if (m?.[1]) return m[1];
+  }
+  return '';
+}
+
+async function lookupITunesHdCover(title: string, artist?: string): Promise<string | null> {
+  const cleanT = cleanTrackTitle(title || '').trim();
+  const cleanA = (artist || '').replace(/^(?:offline|youtube(?:\s+music)?|local)$/i, '').trim();
+  const term = `${cleanA} ${cleanT}`.trim();
+  if (term.length < 3) return null;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 7000);
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&limit=1`,
+      { signal: ac.signal },
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const hit = Array.isArray(json?.results) ? json.results[0] : null;
+    const raw = hit?.artworkUrl100 || hit?.artworkUrl60;
+    return raw ? upgradeArtworkUrl(String(raw), 1200) || null : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function upgradeSingleTrackHdCover(track: Track): Promise<string | null> {
+  if (!track) return null;
+  const remoteCandidate =
+    (track as any).originalArtwork ||
+    (track as any).remoteArtwork ||
+    (track.artworkURL && /^https?:\/\//i.test(track.artworkURL) ? track.artworkURL : '');
+
+  const candidates: string[] = [];
+  const pushUrl = (u?: string | null) => {
+    const up = u ? upgradeArtworkUrl(u, 1200) : undefined;
+    if (up && /^https?:\/\//i.test(up) && !candidates.includes(up)) {
+      candidates.push(up);
+    }
+  };
+
+  pushUrl(remoteCandidate);
+
+  const ytId = extractYouTubeIdForCover(track);
+  if (ytId) {
+    pushUrl(`https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`);
+  }
+
+  // Try existing candidates first before hitting search APIs
+  const fileKey = `${track.id}_hd_${Date.now()}`;
+  for (const url of candidates) {
+    const saved = await saveOriginalArtworkToCovers(url, fileKey);
+    if (saved) return saved;
+  }
+
+  // Fallback to canonical metadata lookup (iTunes / Deezer / YouTube)
+  if (track.title) {
+    try {
+      const canon = await fetchCanonicalTrackMeta(track.title, track.artist, track.duration);
+      if (canon?.artworkURL) {
+        const saved = await saveOriginalArtworkToCovers(canon.artworkURL, fileKey);
+        if (saved) return saved;
+      }
+    } catch {}
+
+    const itunesUrl = await lookupITunesHdCover(track.title, track.artist);
+    if (itunesUrl) {
+      const saved = await saveOriginalArtworkToCovers(itunesUrl, fileKey);
+      if (saved) return saved;
+    }
+  }
+
+  return null;
+}
+
+let hdMigrationRunning = false;
+
+export async function runBackgroundHdCoverMigration(
+  tracks: Track[],
+  opts: {
+    isOffline: () => boolean;
+    isManuallyEdited: (trackId: string) => Promise<boolean>;
+    onTrackCoverUpgraded: (trackId: string, localCoverUri: string) => void;
+  },
+): Promise<void> {
+  if (hdMigrationRunning || !tracks.length || opts.isOffline()) return;
+  hdMigrationRunning = true;
+  try {
+    let migratedList: string[] = [];
+    try {
+      const raw = FastKV.getString(HD_MIGRATED_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) migratedList = parsed.map(String);
+      }
+    } catch {}
+    const migratedSet = new Set<string>(migratedList);
+    const persistMigrated = () => {
+      try {
+        FastKV.set(HD_MIGRATED_KEY, JSON.stringify(Array.from(migratedSet)));
+      } catch {}
+    };
+
+    const queue = tracks.filter((t) => {
+      if (!t?.id || migratedSet.has(t.id)) return false;
+      // Skip video-only tracks that intentionally use real video frames without remote covers
+      if ((t.genre === 'Video' || t.album === 'Downloaded Video') && !t.artworkURL) return false;
+      return true;
+    });
+
+    const CONCURRENCY = 2;
+    for (let i = 0; i < queue.length; i += CONCURRENCY) {
+      if (opts.isOffline()) break;
+      const batch = queue.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batch.map(async (track) => {
+          try {
+            if (await opts.isManuallyEdited(track.id)) {
+              migratedSet.add(track.id);
+              return;
+            }
+            const savedUri = await upgradeSingleTrackHdCover(track);
+            if (savedUri) {
+              opts.onTrackCoverUpgraded(track.id, savedUri);
+            }
+            migratedSet.add(track.id);
+          } catch {}
+        }),
+      );
+      persistMigrated();
+      if (i + CONCURRENCY < queue.length) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+    persistMigrated();
+  } finally {
+    hdMigrationRunning = false;
+  }
+}
+

@@ -2,6 +2,26 @@ import type { Track } from '../types';
 import { API_BASE_URL } from '../config/fetcherConfig';
 import { NativeStorage } from './native';
 import { NativeKeychain } from './nativeV3';
+import { upgradeArtworkUrl } from '../utils/artworkUrl';
+
+function pickBestYtmThumb(thumbs: any[], vid?: string): string {
+  let bestUrl = '';
+  let bestArea = -1;
+  if (Array.isArray(thumbs)) {
+    for (const th of thumbs) {
+      const u = String(th?.url || '').trim();
+      if (!u) continue;
+      const area = (Number(th?.width) || 0) * (Number(th?.height) || 0);
+      if (area >= bestArea) {
+        bestArea = area;
+        bestUrl = u;
+      }
+    }
+  }
+  const normalized = bestUrl.startsWith('//') ? `https:${bestUrl}` : bestUrl;
+  const fallback = vid ? `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg` : '';
+  return upgradeArtworkUrl(normalized || fallback, 1200) || fallback;
+}
 
 const YT_KEY_STORAGE = 'idmusic_yt_api_key_v1';
 const JAMENDO_ID_STORAGE = 'idmusic_jamendo_client_id_v1';
@@ -173,9 +193,7 @@ async function searchYouTubeInnerTube(
             vr.lengthText?.runs?.[0]?.text ||
             '';
           const thumbs = Array.isArray(vr.thumbnail?.thumbnails) ? vr.thumbnail.thumbnails : [];
-          const rawThumb = thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '').trim() : '';
-          const bestThumb = rawThumb.startsWith('//') ? `https:${rawThumb}` : rawThumb;
-          const art = bestThumb || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+          const art = pickBestYtmThumb(thumbs, vid);
 
           tracks.push({
             id: `yt-${vid}`,
@@ -346,8 +364,7 @@ async function searchYouTubeMusicInnerTube(
       const artist = decodeHtml(artistParts[0] || 'YouTube Music');
 
       const thumbs: any[] = card?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-      const bestThumb = thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '') : '';
-      const artworkURL = bestThumb || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+      const artworkURL = pickBestYtmThumb(thumbs, vid);
 
       tracks.push({
         id: `yt-${vid}`,
@@ -402,8 +419,7 @@ async function searchYouTubeMusicInnerTube(
       const artist = decodeHtml(artistParts[0] || 'YouTube Music');
 
       const thumbs: any[] = item?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-      const bestThumb = thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '') : '';
-      const artworkURL = bestThumb || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+      const artworkURL = pickBestYtmThumb(thumbs, vid);
 
       tracks.push({
         id: `yt-${vid}`,
@@ -620,10 +636,14 @@ export async function searchYouTubeAPI(
       .map((x) => {
         const vid = String(x.id.videoId);
         const sn = x.snippet || {};
-        const art =
-          sn.thumbnails?.high?.url ||
-          sn.thumbnails?.medium?.url ||
-          sn.thumbnails?.default?.url;
+        const art = upgradeArtworkUrl(
+          sn.thumbnails?.maxres?.url ||
+            sn.thumbnails?.standard?.url ||
+            sn.thumbnails?.high?.url ||
+            sn.thumbnails?.medium?.url ||
+            sn.thumbnails?.default?.url,
+          1200,
+        );
         return {
           id: `yt-${vid}`,
           youtubeVideoId: vid,
