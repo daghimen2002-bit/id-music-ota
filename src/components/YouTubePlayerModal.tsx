@@ -98,6 +98,56 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   const [bgTint, setBgTint] = useState('#11131A');
   const [bottomTab, setBottomTab] = useState<'lyrics' | 'upnext'>('lyrics');
   const [showOffsetBar, setShowOffsetBar] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(false);
+  const controlsOpacity = useRef(new Animated.Value(0)).current;
+  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const isYTPlayingRef = useRef(isYTPlaying);
+  isYTPlayingRef.current = isYTPlaying;
+  const controlsVisibleRef = useRef(controlsVisible);
+  controlsVisibleRef.current = controlsVisible;
+
+  const clearYTControlsTimer = () => {
+    if (hideControlsTimerRef.current) {
+      clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
+    }
+  };
+
+  const hideYTControls = () => {
+    clearYTControlsTimer();
+    setControlsVisible(false);
+    Animated.timing(controlsOpacity, {
+      toValue: 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const scheduleYTControlsHide = (delayMs = 3500) => {
+    clearYTControlsTimer();
+    if (!expandedRef.current || !isYTPlayingRef.current) return;
+    hideControlsTimerRef.current = setTimeout(() => {
+      if (expandedRef.current && isYTPlayingRef.current) {
+        hideYTControls();
+      }
+    }, delayMs);
+  };
+
+  const revealYTControls = (autoHide = true) => {
+    clearYTControlsTimer();
+    setControlsVisible(true);
+    Animated.timing(controlsOpacity, {
+      toValue: 1,
+      duration: 160,
+      useNativeDriver: true,
+    }).start();
+    if (autoHide && expandedRef.current && isYTPlayingRef.current) {
+      scheduleYTControlsHide(3500);
+    }
+  };
+
   const posterOpacity = useRef(new Animated.Value(1)).current;
   const ytDragY = useRef(new Animated.Value(0)).current;
   const ytCollapsingRef = useRef(false);
@@ -121,6 +171,9 @@ export const YouTubePlayerModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (expanded) {
+      clearYTControlsTimer();
+      setControlsVisible(false);
+      controlsOpacity.setValue(0);
       ytCollapsingRef.current = false;
       ytDragY.setValue(winH);
       Animated.timing(ytDragY, {
@@ -130,6 +183,9 @@ export const YouTubePlayerModal: React.FC<Props> = ({
         useNativeDriver: true,
       }).start();
     } else {
+      clearYTControlsTimer();
+      setControlsVisible(false);
+      controlsOpacity.setValue(0);
       ytDragY.setValue(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -200,6 +256,7 @@ export const YouTubePlayerModal: React.FC<Props> = ({
     return () => {
       if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
       if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+      clearYTControlsTimer();
     };
   }, []);
 
@@ -236,6 +293,9 @@ export const YouTubePlayerModal: React.FC<Props> = ({
   useEffect(() => {
     if (!track?.youtubeVideoId) return;
     if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
+    clearYTControlsTimer();
+    setControlsVisible(false);
+    controlsOpacity.setValue(0);
     posterOpacity.setValue(1);
     setCurrentTime(0);
     setSmoothTime(0);
@@ -533,6 +593,98 @@ export const YouTubePlayerModal: React.FC<Props> = ({
               iconSize={expanded ? 42 : 20}
             />
           </Animated.View>
+        )}
+        {expanded && IDYouTubeNative && (
+          <>
+            <TouchableOpacity
+              activeOpacity={1}
+              onPress={() => {
+                if (controlsVisible) {
+                  hideYTControls();
+                } else {
+                  revealYTControls(true);
+                }
+              }}
+              style={StyleSheet.absoluteFillObject}
+              accessibilityLabel={controlsVisible ? 'Hide video controls' : 'Show video controls'}
+            />
+            <Animated.View
+              pointerEvents={controlsVisible ? 'box-none' : 'none'}
+              style={[
+                StyleSheet.absoluteFillObject,
+                {
+                  opacity: controlsOpacity,
+                  backgroundColor: 'rgba(0,0,0,0.32)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                },
+              ]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 26 }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    seekBy(-10);
+                    scheduleYTControlsHide(3500);
+                  }}
+                  activeOpacity={0.75}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 22,
+                    backgroundColor: 'rgba(18,18,22,0.58)',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: 'rgba(255,255,255,0.22)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                  accessibilityLabel="Seek backward 10 seconds">
+                  <SeekBack10Icon size={20} color="#FFFFFF" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    const willPlay = !isYTPlaying;
+                    togglePlayPause();
+                    if (willPlay) {
+                      scheduleYTControlsHide(3500);
+                    } else {
+                      clearYTControlsTimer();
+                    }
+                  }}
+                  activeOpacity={0.82}
+                  style={{
+                    width: 58,
+                    height: 58,
+                    borderRadius: 29,
+                    backgroundColor: 'rgba(18,18,22,0.72)',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: 'rgba(255,255,255,0.28)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                  accessibilityLabel={isYTPlaying ? 'Pause' : 'Play'}>
+                  {isYTPlaying ? <PauseIcon size={26} color="#FFFFFF" /> : <PlayIcon size={26} color="#FFFFFF" />}
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    seekBy(10);
+                    scheduleYTControlsHide(3500);
+                  }}
+                  activeOpacity={0.75}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 22,
+                    backgroundColor: 'rgba(18,18,22,0.58)',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: 'rgba(255,255,255,0.22)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                  accessibilityLabel="Seek forward 10 seconds">
+                  <SeekForward10Icon size={20} color="#FFFFFF" />
+                </TouchableOpacity>
+              </View>
+            </Animated.View>
+          </>
         )}
       </View>
 

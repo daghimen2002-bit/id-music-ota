@@ -354,8 +354,43 @@ function consonantSkel(tok: string): string {
     .replace(/(.)\1+/g, '$1');
 }
 
+const VERIFIED_ALIAS_PAIRS: Array<[string, string]> = [
+  ['bosny', 'بوسني'],
+  ['sultan', 'سلطان'],
+  ['omani', 'عماني'],
+  ['aalouch', 'علوش'],
+  ['alouch', 'علوش'],
+  ['elissa', 'اليسا'],
+  ['amr', 'عمرو'],
+  ['diab', 'دياب'],
+  ['sherine', 'شيرين'],
+  ['tamer', 'تامر'],
+  ['hosny', 'حسني'],
+  ['nancy', 'نانسي'],
+  ['ajram', 'عجرم'],
+  ['kazem', 'كاظم'],
+  ['majid', 'ماجد'],
+  ['mohandes', 'مهندس'],
+  ['nassif', 'ناصيف'],
+  ['zeytoun', 'زيتون'],
+  ['asala', 'اصالة'],
+  ['wael', 'وائل'],
+  ['kfoury', 'كفوري'],
+  ['hussain', 'حسين'],
+  ['jassmi', 'جسمي'],
+  ['maktooba', 'مكتوبة'],
+  ['leek', 'ليك'],
+];
+
 function tokensEqual(a: string, b: string): boolean {
   if (a === b) return true;
+  if (
+    VERIFIED_ALIAS_PAIRS.some(
+      ([x, y]) => (a === x && b === y) || (a === y && b === x),
+    )
+  ) {
+    return true;
+  }
   if (a.length >= 3 && b.length >= 3 && skelToken(a) === skelToken(b)) return true;
   if (a.length >= 5 && b.length >= 5 && a[0] === b[0]) {
     const ca = consonantSkel(a);
@@ -1503,24 +1538,43 @@ function isPlaceholderFallbackArtistEarly(rawArtist: string): boolean {
   return !clean || clean.length < 2 || /^(?:unknown|various|artist|imported|local|downloaded|offline|online|غير\s*معروف|مجهول)$/i.test(clean);
 }
 
-function findNestedVideoId(obj: any): string {
-  if (!obj) return '';
+function collectYTMusicListItems(obj: any, out: any[] = []): any[] {
+  if (!obj) return out;
   if (Array.isArray(obj)) {
-    for (const it of obj) {
-      const hit = findNestedVideoId(it);
-      if (hit) return hit;
-    }
-    return '';
+    for (const it of obj) collectYTMusicListItems(it, out);
+    return out;
   }
-  if (typeof obj !== 'object') return '';
-  const cand =
-    obj?.musicResponsiveListItemRenderer?.playlistItemData?.videoId ||
-    obj?.videoId ||
-    obj?.watchEndpoint?.videoId;
-  if (typeof cand === 'string' && /^[A-Za-z0-9_-]{11}$/.test(cand)) return cand;
+  if (typeof obj !== 'object') return out;
+  if (obj.musicResponsiveListItemRenderer) {
+    out.push(obj.musicResponsiveListItemRenderer);
+    return out;
+  }
   for (const k of Object.keys(obj)) {
-    const hit = findNestedVideoId(obj[k]);
-    if (hit) return hit;
+    collectYTMusicListItems(obj[k], out);
+  }
+  return out;
+}
+
+function extractRendererColText(col: any): string {
+  const runs = col?.musicResponsiveListItemFlexColumnRenderer?.text?.runs;
+  if (!Array.isArray(runs)) return '';
+  return runs.map((r: any) => String(r?.text || '')).join('').trim();
+}
+
+function findVerifiedYTMusicVideoId(obj: any, targetTitle: string, targetArtist: string): string {
+  const items = collectYTMusicListItems(obj);
+  const hasArtist = normText(targetArtist).length >= 2;
+  for (const item of items) {
+    const vid =
+      item?.playlistItemData?.videoId ||
+      item?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
+    if (typeof vid !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(vid)) continue;
+    const cols = Array.isArray(item?.flexColumns) ? item.flexColumns : [];
+    const candTitle = extractRendererColText(cols[0]);
+    const candArtist = extractRendererColText(cols[1]);
+    if (!candTitle || !titleMatches(candTitle, targetTitle, 0.72)) continue;
+    if (hasArtist && !artistMatches(candArtist, candTitle, targetArtist)) continue;
+    return vid;
   }
   return '';
 }
@@ -1605,7 +1659,7 @@ async function fetchYouTubeMusicLyrics(title: string, artist: string, knownVideo
     });
     if (!sRes.ok) return '';
     const sData = await sRes.json();
-    videoId = findNestedVideoId(sData);
+    videoId = findVerifiedYTMusicVideoId(sData, title, artist);
   }
   if (!videoId) return '';
 

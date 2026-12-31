@@ -261,8 +261,24 @@ function getCopyableSourceUrl(t: Track): string {
   return '';
 }
 
+const OFFLINE_ALIAS_MAP: Record<string, string> = {
+  bosny: 'بوسني',
+  sultan: 'سلطان',
+  omani: 'عماني',
+  aalouch: 'علوش',
+  alouch: 'علوش',
+  maktooba: 'مكتوبه',
+  leek: 'ليك',
+  elissa: 'اليسا',
+  amr: 'عمرو',
+  diab: 'دياب',
+  sherine: 'شيرين',
+  tamer: 'تامر',
+  hosny: 'حسني',
+};
+
 function normMatchStr(s: string): string {
-  return (s || '')
+  const base = (s || '')
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -274,6 +290,11 @@ function normMatchStr(s: string): string {
     .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  if (!base) return '';
+  return base
+    .split(' ')
+    .map((w) => OFFLINE_ALIAS_MAP[w] || w)
+    .join(' ');
 }
 
 function isGenericArtistName(normArtist: string): boolean {

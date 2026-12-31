@@ -58,12 +58,12 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
   const [loop, setLoop] = useState(false);
   const [pip, setPip] = useState(false);
   const [resizeMode, setResizeMode] = useState<'contain' | 'cover'>('contain');
-  const [controlsVisible, setControlsVisible] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const controlsOpacity = useRef(new Animated.Value(1)).current;
+  const controlsOpacity = useRef(new Animated.Value(0)).current;
   const dragY = useRef(new Animated.Value(0)).current;
   const onCollapseRef = useRef(onCollapse);
   const onExpandRef = useRef(onExpand);
@@ -92,7 +92,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
     }).start();
   };
 
-  const scheduleHideControls = (delayMs = 2000) => {
+  const scheduleHideControls = (delayMs = 3500) => {
     clearHideTimer();
     if (!expandedRef.current || pausedRef.current) return;
     hideTimerRef.current = setTimeout(() => {
@@ -111,7 +111,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       useNativeDriver: true,
     }).start();
     if (autoHide && expandedRef.current && !pausedRef.current) {
-      scheduleHideControls(2000);
+      scheduleHideControls(3500);
     }
   };
 
@@ -124,7 +124,9 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
       setDuration(Number(video.duration || 0));
       dragY.setValue(0);
       pausedRef.current = false;
-      revealControls(true);
+      clearHideTimer();
+      setControlsVisible(false);
+      controlsOpacity.setValue(0);
 
       const playUri =
         video.uri ||
@@ -507,7 +509,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
                   try { NativeAudio.setVolume(next ? 0 : 1); } catch {}
                   return next;
                 });
-                scheduleHideControls(2000);
+                scheduleHideControls(3500);
               }}
               activeOpacity={0.78}
               style={[styles.pillAction, muted && { backgroundColor: 'rgba(239,68,68,0.28)' }]}>
@@ -521,7 +523,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
                 disabled={!hasPrev || !onPrev}
                 onPress={() => {
                   onPrev?.();
-                  scheduleHideControls(2000);
+                  scheduleHideControls(3500);
                 }}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 activeOpacity={0.75}
@@ -545,7 +547,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
                 disabled={!hasNext || !onNext}
                 onPress={() => {
                   onNext?.();
-                  scheduleHideControls(2000);
+                  scheduleHideControls(3500);
                 }}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 activeOpacity={0.75}
@@ -558,7 +560,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             <TouchableOpacity
               onPress={() => {
                 setResizeMode((r) => (r === 'contain' ? 'cover' : 'contain'));
-                scheduleHideControls(2000);
+                scheduleHideControls(3500);
               }}
               activeOpacity={0.78}
               style={styles.pillAction}>
@@ -574,7 +576,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             <TouchableOpacity
               onPress={() => {
                 setLoop((l) => !l);
-                scheduleHideControls(2000);
+                scheduleHideControls(3500);
               }}
               activeOpacity={0.78}
               style={[styles.chipBtn, loop && { borderColor: accent, backgroundColor: accent + '30' }]}>
@@ -585,7 +587,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = ({
             <TouchableOpacity
               onPress={() => {
                 setPip((p) => !p);
-                scheduleHideControls(2000);
+                scheduleHideControls(3500);
               }}
               activeOpacity={0.78}
               style={styles.chipBtn}>
