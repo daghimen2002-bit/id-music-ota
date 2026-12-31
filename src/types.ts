@@ -30,6 +30,8 @@ export interface Track {
   addedAt?: number;
   notes?: string;
   viewCountText?: string;
+  pinnedAt?: number;
+  playedAt?: number;
 }
 
 export interface FileFolder {

@@ -19,6 +19,11 @@ export interface CustomLyricsMetaEntry {
   text: string;
   updatedAt: number;
   deleted?: boolean;
+  title?: string;
+  artist?: string;
+  youtubeVideoId?: string;
+  titleNorm?: string;
+  artistNorm?: string;
 }
 
 export interface CloudSyncV2Extras {

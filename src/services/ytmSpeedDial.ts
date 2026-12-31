@@ -250,10 +250,12 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     merged.push(t);
   };
 
-  // Priority: Pinned -> Most-Played (in-app) -> Backfill
-  for (const t of pinned) pushUnique(knownById.get(t.id) || t);
+  // Priority: Pinned (newest pinnedAt first) -> Recently Played (newest playedAt first) -> Most-Played -> Backfill
+  const sortedPinned = [...pinned].sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0));
+  const sortedRecent = [...recentlyPlayed].sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0));
+  for (const t of sortedPinned) pushUnique(knownById.get(t.id) || t);
+  for (const t of sortedRecent) pushUnique(t);
   for (const t of topStatTracks) pushUnique(t);
-  for (const t of recentlyPlayed) pushUnique(t);
   for (const t of favorites) pushUnique(t);
   for (const t of offlineTracks) pushUnique(t);
   for (const t of trendingTracks) pushUnique(t);

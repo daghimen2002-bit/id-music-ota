@@ -41,6 +41,11 @@ export interface CloudLrcEntry {
   plain?: string;
   src?: LyricsResult['source'];
   sig?: string;
+  title?: string;
+  artist?: string;
+  youtubeVideoId?: string;
+  titleNorm?: string;
+  artistNorm?: string;
   ts: number;
 }
 
@@ -209,14 +214,28 @@ async function loadCache() {
   return memCache;
 }
 
-async function saveCacheEntry(idOrKeys: string | string[], entry: { rawSynced?: string; plain?: string; src?: LyricsResult['source']; sig?: string }) {
+async function saveCacheEntry(
+  idOrKeys: string | string[],
+  entry: {
+    rawSynced?: string;
+    plain?: string;
+    src?: LyricsResult['source'];
+    sig?: string;
+    title?: string;
+    artist?: string;
+    youtubeVideoId?: string;
+    titleNorm?: string;
+    artistNorm?: string;
+  },
+) {
   const hasSynced = Boolean(entry.rawSynced && entry.rawSynced.trim().length > 20);
   const hasListenedPlain =
     Boolean(entry.plain && entry.plain.trim().length > 15) &&
     (entry.src === 'shazam-lrclib' ||
       entry.src === 'shazam-plain' ||
       entry.src === 'recognized-lrclib' ||
-      entry.src === 'ai-transcribed');
+      entry.src === 'ai-transcribed' ||
+      entry.src === 'custom');
   if (!hasSynced && !hasListenedPlain) return;
   const cache = await loadCache();
   const keys = Array.isArray(idOrKeys) ? idOrKeys : [idOrKeys];
@@ -237,6 +256,34 @@ async function saveCacheEntry(idOrKeys: string | string[], entry: { rawSynced?: 
     await NativeStorage.setItem(CACHE_KEY, raw);
   } catch {}
   emitLyricsChanged();
+}
+
+export async function saveSyncedOrCustomLyricsToCache(
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>,
+  text: string,
+  src: LyricsResult['source'] = 'custom',
+): Promise<void> {
+  const cleaned = cleanLyricsText(text);
+  if (!cleaned || cleaned.trim().length <= 15) return;
+  const hasTimestamps = /\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/.test(cleaned);
+  const ytId =
+    track.youtubeVideoId ||
+    (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    undefined;
+  const titleNorm = normalizeTrackKey(track.title || '');
+  const artistNorm = normText(cleanChannelArtist(track.artist || ''));
+  const sig = `${normText(track.title || '')}|${normText(track.artist || '')}`;
+  const keys = getCanonicalLyricsKeys(track);
+  await saveCacheEntry(keys, {
+    ...(hasTimestamps ? { rawSynced: cleaned } : { plain: cleaned }),
+    src,
+    sig,
+    ...(track.title ? { title: track.title } : {}),
+    ...(track.artist ? { artist: track.artist } : {}),
+    ...(ytId ? { youtubeVideoId: ytId } : {}),
+    ...(titleNorm ? { titleNorm } : {}),
+    ...(artistNorm ? { artistNorm } : {}),
+  });
 }
 
 export async function exportLyricsCloudSnapshot(): Promise<{
@@ -261,6 +308,11 @@ export async function exportLyricsCloudSnapshot(): Promise<{
       ...(v.plain ? { plain: v.plain } : {}),
       ...(v.src ? { src: v.src } : {}),
       ...(v.sig ? { sig: v.sig } : {}),
+      ...(v.title ? { title: v.title } : {}),
+      ...(v.artist ? { artist: v.artist } : {}),
+      ...(v.youtubeVideoId ? { youtubeVideoId: v.youtubeVideoId } : {}),
+      ...(v.titleNorm ? { titleNorm: v.titleNorm } : {}),
+      ...(v.artistNorm ? { artistNorm: v.artistNorm } : {}),
       ts: v.ts || Date.now(),
     };
   }
@@ -310,6 +362,11 @@ export async function mergeLyricsCloudSnapshot(
           plain: rEntry.plain || local.plain,
           src: rEntry.src || local.src,
           sig: rEntry.sig || local.sig,
+          title: rEntry.title || local.title,
+          artist: rEntry.artist || local.artist,
+          youtubeVideoId: rEntry.youtubeVideoId || local.youtubeVideoId,
+          titleNorm: rEntry.titleNorm || local.titleNorm,
+          artistNorm: rEntry.artistNorm || local.artistNorm,
           ts: rEntry.ts || Date.now(),
         };
         changed = true;
@@ -513,6 +570,172 @@ function normText(s: string): string {
     .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function normalizeTrackKey(s: string): string {
+  return normText(cleanFilenameForLookup(s || ''));
+}
+
+export interface FuzzyMatchMeta {
+  title?: string;
+  artist?: string;
+  youtubeVideoId?: string;
+  titleNorm?: string;
+  artistNorm?: string;
+  sig?: string;
+  updatedAt?: number;
+}
+
+function fuzzyTokenMatch(a: string, b: string): boolean {
+  if (tokensEqual(a, b)) return true;
+  if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) return true;
+  return false;
+}
+
+function calcTokenOverlap(aStr: string, bStr: string): number {
+  const aToks = aStr.split(' ').filter((w) => w.length >= 2);
+  const bToks = bStr.split(' ').filter((w) => w.length >= 2);
+  if (!aToks.length || !bToks.length) return 0;
+  let hits = 0;
+  for (const at of aToks) {
+    if (bToks.some((bt) => fuzzyTokenMatch(at, bt))) hits += 1;
+  }
+  const minLen = Math.min(aToks.length, bToks.length);
+  return hits / Math.max(1, minLen);
+}
+
+export function findFuzzyLyricsInRecord<T>(
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'externalURL' | 'title' | 'artist'>,
+  records: Record<string, T> | undefined | null,
+  getMeta: (key: string, val: T) => FuzzyMatchMeta | null | undefined,
+  isValidValue?: (val: T) => boolean,
+): { key: string; value: T; meta?: FuzzyMatchMeta } | null {
+  if (!records || typeof records !== 'object') return null;
+
+  const ytId =
+    track.youtubeVideoId ||
+    (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    '';
+  const trackId = track.id || '';
+
+  const qTitleRaw = normalizeTrackKey(track.title || '');
+  const qArtistRaw = normText(cleanChannelArtist(track.artist || ''));
+  const ext = extractArtistAndTitle(expandHandle(track.title || ''), cleanChannelArtist(track.artist || ''));
+  const qTitleExt = normalizeTrackKey(ext.title || '');
+  const qArtistExt = normText(cleanChannelArtist(ext.artist || ''));
+
+  const qPairs: Array<{ tNorm: string; aNorm: string }> = [];
+  if (qTitleRaw) qPairs.push({ tNorm: qTitleRaw, aNorm: qArtistRaw });
+  if (qTitleExt && (qTitleExt !== qTitleRaw || qArtistExt !== qArtistRaw)) {
+    qPairs.push({ tNorm: qTitleExt, aNorm: qArtistExt });
+  }
+
+  const parsedEntries: Array<{
+    key: string;
+    value: T;
+    meta?: FuzzyMatchMeta;
+    ytId: string;
+    tNorm: string;
+    aNorm: string;
+  }> = [];
+
+  for (const [key, value] of Object.entries(records)) {
+    if (isValidValue && !isValidValue(value)) continue;
+    const meta = getMeta(key, value) || undefined;
+    let mYtId = meta?.youtubeVideoId || '';
+    if (!mYtId && key.startsWith('yt:')) mYtId = key.slice(3);
+
+    let tNorm = meta?.titleNorm || (meta?.title ? normalizeTrackKey(meta.title) : '');
+    let aNorm = meta?.artistNorm || (meta?.artist ? normText(cleanChannelArtist(meta.artist)) : '');
+    if ((!tNorm || !aNorm) && meta?.sig && meta.sig.includes('|')) {
+      const [st, sa] = meta.sig.split('|');
+      if (!tNorm && st) tNorm = normText(st);
+      if (!aNorm && sa) aNorm = normText(sa);
+    }
+    if (key.startsWith('meta:')) {
+      const rest = key.slice(5);
+      const sep = rest.indexOf('|');
+      if (sep !== -1) {
+        if (!aNorm) aNorm = normText(rest.slice(0, sep));
+        if (!tNorm) tNorm = normText(rest.slice(sep + 1));
+      }
+    } else if (key.startsWith('title:') && !tNorm) {
+      tNorm = normText(key.slice(6));
+    }
+
+    parsedEntries.push({ key, value, meta, ytId: mYtId, tNorm, aNorm });
+  }
+
+  // Priority 1: Exact youtubeVideoId
+  if (ytId) {
+    const exactYt = parsedEntries.find((e) => e.ytId === ytId || e.key === `yt:${ytId}`);
+    if (exactYt) return { key: exactYt.key, value: exactYt.value, meta: exactYt.meta };
+  }
+
+  // Priority 2: Exact trackId
+  if (trackId) {
+    const exactId = parsedEntries.find((e) => e.key === trackId);
+    if (exactId) return { key: exactId.key, value: exactId.value, meta: exactId.meta };
+  }
+
+  // Priority 3: Exact normalized title::artist
+  for (const qp of qPairs) {
+    if (!qp.tNorm || !qp.aNorm) continue;
+    const exactMetaKey = `meta:${qp.aNorm}|${qp.tNorm}`;
+    const exactMeta = parsedEntries.find(
+      (e) => e.key === exactMetaKey || (e.tNorm === qp.tNorm && e.aNorm === qp.aNorm),
+    );
+    if (exactMeta) return { key: exactMeta.key, value: exactMeta.value, meta: exactMeta.meta };
+  }
+
+  // Priority 4: Fuzzy Arabic/English token-overlap & prefix/substring match
+  let best: { entry: (typeof parsedEntries)[number]; score: number } | null = null;
+  for (const e of parsedEntries) {
+    if (!e.tNorm || e.tNorm.length < 3) continue;
+    for (const qp of qPairs) {
+      if (!qp.tNorm || qp.tNorm.length < 3) continue;
+
+      let artistOk = false;
+      let artistScore = 0;
+      if (qp.aNorm && e.aNorm) {
+        if (qp.aNorm === e.aNorm) {
+          artistOk = true;
+          artistScore = 1;
+        } else {
+          const aOv = calcTokenOverlap(qp.aNorm, e.aNorm);
+          if (aOv >= 0.5 || qp.aNorm.includes(e.aNorm) || e.aNorm.includes(qp.aNorm)) {
+            artistOk = true;
+            artistScore = Math.max(aOv, 0.7);
+          } else if (calcTokenOverlap(qp.tNorm, e.aNorm) >= 0.5 || calcTokenOverlap(e.tNorm, qp.aNorm) >= 0.5) {
+            artistOk = true;
+            artistScore = 0.5;
+          }
+        }
+      } else {
+        const eToks = e.tNorm.split(' ').filter((w) => w.length >= 2);
+        if (eToks.length >= 2 || e.tNorm.length >= 6) {
+          artistOk = true;
+          artistScore = 0.3;
+        }
+      }
+      if (!artistOk) continue;
+
+      const tOv = calcTokenOverlap(qp.tNorm, e.tNorm);
+      const isPrefixOrSub =
+        qp.tNorm.length >= 6 &&
+        e.tNorm.length >= 6 &&
+        (qp.tNorm.includes(e.tNorm) || e.tNorm.includes(qp.tNorm));
+      if (tOv >= 0.6 || isPrefixOrSub) {
+        const titleScore = isPrefixOrSub ? Math.max(tOv, 0.85) : tOv;
+        const score = titleScore * 2 + artistScore + ((e.meta?.updatedAt || 0) / 1e15);
+        if (!best || score > best.score) {
+          best = { entry: e, score };
+        }
+      }
+    }
+  }
+
+  return best ? { key: best.entry.key, value: best.entry.value, meta: best.entry.meta } : null;
 }
 
 /** Phonetic skeleton so Arabic transliterations ("Maktooba" / "Maktoba" / "Maktouba", "Leek" / "Lik", "Tamly" / "Tamally") match reliably. */
@@ -987,6 +1210,51 @@ export async function fetchSyncedLyrics(
         source: hit.src || 'lrclib',
       };
     }
+  }
+
+  // Fuzzy cross-device / cross-player cache fallback (handles Arabic variants & truncated offline titles)
+  const fuzzyHit = findFuzzyLyricsInRecord(
+    track,
+    cache,
+    (_k, v) => ({
+      title: v.title,
+      artist: v.artist,
+      youtubeVideoId: v.youtubeVideoId,
+      titleNorm: v.titleNorm,
+      artistNorm: v.artistNorm,
+      sig: v.sig,
+      updatedAt: v.ts,
+    }),
+    (v) =>
+      Boolean(
+        v &&
+          ((v.rawSynced && v.rawSynced.trim().length > 20) ||
+            ((v.src === 'shazam-lrclib' ||
+              v.src === 'shazam-plain' ||
+              v.src === 'ai-transcribed' ||
+              v.src === 'recognized-lrclib' ||
+              v.src === 'custom') &&
+              v.plain &&
+              v.plain.trim().length > 15)),
+      ),
+  );
+  if (fuzzyHit?.value) {
+    const hit = fuzzyHit.value;
+    let resolvedOffset = savedOffset;
+    if (!resolvedOffset) {
+      resolvedOffset = await getSavedLyricOffset({
+        id: fuzzyHit.key,
+        youtubeVideoId: hit.youtubeVideoId,
+        title: hit.title || '',
+        artist: hit.artist || '',
+      });
+    }
+    return {
+      synced: hit.rawSynced ? parseLRC(hit.rawSynced) : [],
+      plain: hit.plain || '',
+      offsetSec: resolvedOffset,
+      source: hit.src || 'lrclib',
+    };
   }
 
   if (cascadeOpts?.isCancelled?.()) return { synced: [], plain: '', source: 'none' };

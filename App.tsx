@@ -120,8 +120,11 @@ import { upgradeArtworkUrl } from './src/utils/artworkUrl';
 import {
   clearTrackNotFound,
   exportLyricsCloudSnapshot,
+  findFuzzyLyricsInRecord,
   getCanonicalLyricsKeys,
   mergeLyricsCloudSnapshot,
+  normalizeTrackKey,
+  saveSyncedOrCustomLyricsToCache,
   startBackgroundLyricsIndexer,
   subscribeLyricsChanged,
 } from './src/services/lyrics';
@@ -330,11 +333,33 @@ function getTrackIdentityKey(t: Track): string {
 function findCustomLyricsForTrack(
   track: Track | null | undefined,
   customLyrics: Record<string, string>,
+  customLyricsMeta?: Record<string, CustomLyricsMetaEntry>,
 ): string {
   if (!track || !customLyrics) return '';
-  if (customLyrics[track.id]) return customLyrics[track.id];
+  if (customLyrics[track.id] && !customLyricsMeta?.[track.id]?.deleted) return customLyrics[track.id];
   for (const k of getCanonicalLyricsKeys(track)) {
-    if (customLyrics[k]) return customLyrics[k];
+    if (customLyrics[k] && !customLyricsMeta?.[k]?.deleted) return customLyrics[k];
+  }
+  const fuzzy = findFuzzyLyricsInRecord(
+    track,
+    customLyrics,
+    (k) => {
+      const m = customLyricsMeta?.[k];
+      return m
+        ? {
+            title: m.title,
+            artist: m.artist,
+            youtubeVideoId: m.youtubeVideoId,
+            titleNorm: m.titleNorm,
+            artistNorm: m.artistNorm,
+            updatedAt: m.updatedAt,
+          }
+        : undefined;
+    },
+    (val) => Boolean(val && typeof val === 'string' && val.trim().length > 0),
+  );
+  if (fuzzy?.value && !customLyricsMeta?.[fuzzy.key]?.deleted) {
+    return fuzzy.value;
   }
   return '';
 }
@@ -1649,8 +1674,19 @@ function AppInner() {
       const targetState = snapshotOverride || stateRef.current;
       const extras = await buildCloudSyncV2Extras(targetState);
       const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(targetState), extras);
-      if (res && !res.error) {
+      if (res?.authExpired) {
+        const ar = stateRef.current.language === 'ar';
+        setCloudMsg(
+          ar
+            ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
+            : 'Google session expired — please sign out and sign in again.',
+        );
+      } else if (res?.error) {
+        const ar = stateRef.current.language === 'ar';
+        setCloudMsg(ar ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
+      } else if (res && !res.error) {
         setCloudSession(res.session);
+        setCloudMsg(null);
       }
     }, 2500);
   }, [buildCloudSyncPayload, buildCloudSyncV2Extras]);
@@ -2023,7 +2059,46 @@ function AppInner() {
     setActiveYTTrack(null);
     setYtExpanded(false);
     const playURL = fresh.localPath || fresh.streamURL || fresh.downloadURL;
-    if (!playURL) return;
+    if (!playURL) {
+      if (fresh.youtubeVideoId) {
+        NativeAudio.pause();
+        setIsPlaying(false);
+        setActiveYTTrack(fresh);
+        if (!silent) setYtExpanded(true);
+        schedulePlayCount(fresh);
+        persist((prev) => ({
+          ...prev,
+          recentlyPlayed: [{ ...fresh, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== fresh.id)].slice(0, 60),
+        }));
+        return;
+      }
+      if (fresh.title) {
+        const q = `${cleanTrackTitle(fresh.title)} ${fresh.artist || ''}`.trim();
+        searchYouTubeMusicAPI(q, 3)
+          .then((hits) => {
+            const yt = hits?.tracks?.find((h) => h.youtubeVideoId);
+            if (!yt) return;
+            const playable: Track = {
+              ...yt,
+              id: fresh.id || yt.id,
+              title: fresh.title || yt.title,
+              artist: fresh.artist || yt.artist,
+              artworkURL: fresh.artworkURL || yt.artworkURL,
+            };
+            NativeAudio.pause();
+            setIsPlaying(false);
+            setActiveYTTrack(playable);
+            if (!silent) setYtExpanded(true);
+            schedulePlayCount(playable);
+            persist((prev) => ({
+              ...prev,
+              recentlyPlayed: [{ ...playable, playedAt: Date.now() } as Track, ...prev.recentlyPlayed.filter((x) => x.id !== playable.id)].slice(0, 60),
+            }));
+          })
+          .catch(() => {});
+      }
+      return;
+    }
 
     const extCheck = /\.(webm|opus|ogg|mkv)(?:$|[?#])/i.exec(fresh.localFileName || playURL);
     if (extCheck) {
@@ -2549,7 +2624,20 @@ function AppInner() {
       const ses = cloudSessionRef.current;
       if (!ses) return;
       if (Date.now() - lastCloudPullRef.current < 30000) return;
-      reconcileAndSyncCloud(ses, true);
+      reconcileAndSyncCloud(ses, true).then((res) => {
+        const ar = stateRef.current.language === 'ar';
+        if (res?.authExpired) {
+          setCloudMsg(
+            ar
+              ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
+              : 'Google session expired — please sign out and sign in again.',
+          );
+        } else if (res?.error) {
+          setCloudMsg(ar ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
+        } else if (res && !res.error) {
+          setCloudMsg(null);
+        }
+      });
     });
     return () => sub.remove();
   }, [reconcileAndSyncCloud]);
@@ -2563,7 +2651,17 @@ function AppInner() {
       const ses = cloudSessionRef.current;
       if (!ses) return;
       const res = await reconcileAndSyncCloud(ses, true);
-      if (res && !res.error) {
+      const ar = stateRef.current.language === 'ar';
+      if (res?.authExpired) {
+        setCloudMsg(
+          ar
+            ? 'انتهت صلاحية جلسة Google — يرجى تسجيل الخروج ثم الدخول مجدداً.'
+            : 'Google session expired — please sign out and sign in again.',
+        );
+      } else if (res?.error) {
+        setCloudMsg(ar ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
+      } else if (res && !res.error) {
+        setCloudMsg(null);
         try { FastKV.set(markerKey, String(Date.now())); } catch {}
       }
     }, 1800);
@@ -4931,7 +5029,9 @@ function AppInner() {
     const wasPinned = isTrackPinned(pinnedTracksRef.current, resolved.id);
     setPinnedTracks((prev) => {
       const exists = isTrackPinned(prev, resolved.id);
-      const next = exists ? prev.filter((x) => x.id !== resolved.id) : [resolved, ...prev].slice(0, 27);
+      const next = exists
+        ? prev.filter((x) => x.id !== resolved.id)
+        : [{ ...resolved, pinnedAt: Date.now() } as Track, ...prev].slice(0, 27);
       pinnedTracksRef.current = next;
       try { FastKV.set(PINNED_TS_KEY, String(Date.now())); } catch {}
       savePinnedTracks(next, cloudSessionRef.current?.uid || null);
@@ -7775,7 +7875,7 @@ function AppInner() {
           accent={theme.accent}
           isRTL={isRTL}
           isFavorite={activeYTTrack ? isFav(activeYTTrack.id) : false}
-          customLyrics={findCustomLyricsForTrack(activeYTTrack, state.customLyrics)}
+          customLyrics={findCustomLyricsForTrack(activeYTTrack, state.customLyrics, customLyricsMetaRef.current)}
           bottomOffset={MINI_BOTTOM_OFFSET}
           upNextTracks={(() => {
             const seen = new Set<string>();
@@ -8133,7 +8233,7 @@ function AppInner() {
         hapticsState={hapticsState}
         outputLatency={outputLatency}
         audioDebug={audioDebug}
-        lyrics={findCustomLyricsForTrack(currentTrack, state.customLyrics)}
+        lyrics={findCustomLyricsForTrack(currentTrack, state.customLyrics, customLyricsMetaRef.current)}
         accent={theme.accent}
         isRTL={isRTL}
         s={s}
@@ -8197,11 +8297,25 @@ function AppInner() {
             stateRef.current.favorites.find((x) => x.id === tid);
           const keys = targetObj ? Array.from(new Set([tid, ...getCanonicalLyricsKeys(targetObj)])) : [tid];
           const now = Date.now();
+          const titleNorm = targetObj?.title ? normalizeTrackKey(targetObj.title) : undefined;
+          const artistNorm = targetObj?.artist ? normalizeTrackKey(targetObj.artist) : undefined;
           const nextMeta: Record<string, CustomLyricsMetaEntry> = { ...(customLyricsMetaRef.current || {}) };
           for (const k of keys) {
-            nextMeta[k] = { text: txt, updatedAt: now, ...(txt.trim() ? {} : { deleted: true }) };
+            nextMeta[k] = {
+              text: txt,
+              updatedAt: now,
+              ...(txt.trim() ? {} : { deleted: true }),
+              ...(targetObj?.title ? { title: targetObj.title } : {}),
+              ...(targetObj?.artist ? { artist: targetObj.artist } : {}),
+              ...(targetObj?.youtubeVideoId ? { youtubeVideoId: targetObj.youtubeVideoId } : {}),
+              ...(titleNorm ? { titleNorm } : {}),
+              ...(artistNorm ? { artistNorm } : {}),
+            };
           }
           saveCustomLyricsMeta(nextMeta);
+          if (txt.trim() && targetObj) {
+            saveSyncedOrCustomLyricsToCache(targetObj, txt, 'custom').catch(() => {});
+          }
           persist((prev) => {
             const nextLyrics = { ...prev.customLyrics };
             for (const k of keys) {
