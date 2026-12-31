@@ -8010,6 +8010,7 @@ function AppInner() {
             style={{
               width: '100%',
               maxWidth: 440,
+              maxHeight: Math.round(winH * 0.72),
               backgroundColor: 'transparent',
               overflow: 'hidden',
               borderRadius: 22,
@@ -8070,7 +8071,11 @@ function AppInner() {
                 <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
                   {isRTL ? 'الجديد في التحديث' : "What's New"}
                 </Text>
-                <View style={{ gap: 6 }}>
+                <ScrollView
+                  style={{ maxHeight: Math.round(winH * 0.36) }}
+                  contentContainerStyle={{ gap: 6 }}
+                  showsVerticalScrollIndicator
+                  nestedScrollEnabled>
                   {notesList.map((line, i) => (
                     <View
                       key={`upd-note-${i}`}
@@ -8083,7 +8088,7 @@ function AppInner() {
                       </Text>
                     </View>
                   ))}
-                </View>
+                </ScrollView>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginTop: 4 }}>
                   <TouchableOpacity
                     disabled={otaInstalling}
@@ -8113,7 +8118,7 @@ function AppInner() {
               </View>
               );
             })() : (() => {
-              const curVer = otaInfo?.otaVersion || 189;
+              const curVer = otaInfo?.otaVersion || 191;
               const curManifest =
                 liveManifestMeta && (!liveManifestMeta.otaVersion || liveManifestMeta.otaVersion === curVer)
                   ? liveManifestMeta
@@ -8153,7 +8158,11 @@ function AppInner() {
                       </Text>
                     </TouchableOpacity>
                     {showCurrentChangelog && (
-                      <View style={{ gap: 6, marginTop: 2 }}>
+                      <ScrollView
+                        style={{ maxHeight: Math.round(winH * 0.36), marginTop: 2 }}
+                        contentContainerStyle={{ gap: 6 }}
+                        showsVerticalScrollIndicator
+                        nestedScrollEnabled>
                         {curNotes.map((line, i) => (
                           <View
                             key={`cur-note-${i}`}
@@ -8166,7 +8175,7 @@ function AppInner() {
                             </Text>
                           </View>
                         ))}
-                      </View>
+                      </ScrollView>
                     )}
                   </View>
                 )}
