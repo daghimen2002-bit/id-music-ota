@@ -25,6 +25,7 @@ interface Props {
   selected?: boolean;
   cardStyle?: boolean;
   minimalMeta?: boolean;
+  searchBadge?: 'Library' | 'YT';
   onPress: () => void;
   onOpenMenu?: () => void;
   onDownload?: () => void;
@@ -51,6 +52,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   selected = false,
   cardStyle = false,
   minimalMeta = false,
+  searchBadge,
   onPress,
   onOpenMenu,
   onDownload,
@@ -392,6 +394,15 @@ export const TrackRow: React.FC<Props> = React.memo(({
         </Text>
         <View style={[styles.subRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {indexNumber !== undefined && isDownloaded && <DownloadedCheckBadge size={12} />}
+          {minimalMeta && !cardStyle && (searchBadge === 'Library' || (isDownloaded && searchBadge !== 'YT')) ? (
+            <View style={[styles.badge, { backgroundColor: '#30D1581F' }]}>
+              <Text style={[styles.badgeTxt, { color: '#30D158' }]}>Library</Text>
+            </View>
+          ) : minimalMeta && !cardStyle && (searchBadge === 'YT' || track.source === 'youtube') ? (
+            <View style={[styles.badge, { backgroundColor: '#FF00331A' }]}>
+              <Text style={[styles.badgeTxt, { color: '#FF0033' }]}>YT</Text>
+            </View>
+          ) : null}
           {!cardStyle && !minimalMeta && Boolean(badgeLabel) && (
             <View
               style={[
@@ -417,7 +428,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
               </Text>
             </View>
           )}
-          {minimalMeta && Boolean(track.viewCountText) && (
+          {minimalMeta && (searchBadge === 'YT' || (!searchBadge && track.source === 'youtube')) && Boolean(track.viewCountText) && (
             <Text
               numberOfLines={1}
               style={[
@@ -478,14 +489,14 @@ export const TrackRow: React.FC<Props> = React.memo(({
       </View>
 
       {!selectMode &&
-        ((dlProgress !== undefined && dlProgress > 0 && dlProgress < 1) ||
-          (!isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload) ||
+        ((!minimalMeta && dlProgress !== undefined && dlProgress > 0 && dlProgress < 1) ||
+          (!minimalMeta && !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload) ||
           onCopyLink ||
           onOpenMenu) && (
           <View style={[styles.actions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            {dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
+            {!minimalMeta && dlProgress !== undefined && dlProgress > 0 && dlProgress < 1 ? (
               <Text style={[styles.pct, { color: accent }]}>{Math.round(dlProgress * 100)}%</Text>
-            ) : !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
+            ) : !minimalMeta && !isDownloaded && (track.isDownloadable || track.downloadURL) && onDownload ? (
               <TouchableOpacity
                 onPress={(e) => { e?.stopPropagation?.(); onDownload(); }}
                 style={[styles.pillAction, { backgroundColor: colors.card, borderColor: colors.border }]}

@@ -284,21 +284,27 @@ async function searchYouTubeMusicInnerTube(
       const titleRuns = extractYTMusicRuns(cols[0]);
       const title = decodeHtml(titleRuns.join(' ').trim() || 'YouTube Music');
 
-      const metaRuns = extractYTMusicRuns(cols[1]);
       let duration = 0;
       let viewCountText: string | undefined;
       const artistParts: string[] = [];
-      for (const part of metaRuns) {
-        if (!part || part === '•' || part === '·' || /^(song|video|single|ep|album)$/i.test(part)) continue;
-        if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(part)) {
-          duration = parseDurationString(part);
-          continue;
+      for (let ci = 1; ci < cols.length; ci++) {
+        const metaRuns = extractYTMusicRuns(cols[ci]);
+        for (const part of metaRuns) {
+          if (!part || part === '•' || part === '·' || /^(song|video|single|ep|album)$/i.test(part)) continue;
+          if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(part)) {
+            if (!duration) duration = parseDurationString(part);
+            continue;
+          }
+          if (
+            /\b\d+(?:[.,]\d+)?\s*[KMB]?\s*(?:plays?|views?)\b/i.test(part) ||
+            /\d+(?:[.,]\d+)?\s*(?:مليون|ألف|الف|مليار)?\s*(?:مشاهدة|مشاهدات|تشغيل|مرة)/i.test(part) ||
+            (ci >= 2 && /^\d+(?:[.,]\d+)?\s*[KMB]$/i.test(part))
+          ) {
+            if (!viewCountText) viewCountText = part;
+            continue;
+          }
+          if (ci === 1) artistParts.push(part);
         }
-        if (/views?|plays?|مشاهدة|استماع|مليون|ألف|\b\d+(?:[.,]\d+)?\s*[KMB]\b/i.test(part)) {
-          if (!viewCountText) viewCountText = part;
-          continue;
-        }
-        artistParts.push(part);
       }
       const artist = decodeHtml(artistParts[0] || 'YouTube Music');
 

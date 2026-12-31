@@ -1264,11 +1264,7 @@ function AppInner() {
         .trim();
     const nq = norm(rawQ);
     if (!nq) return [] as Track[];
-    const pool: Track[] = [
-      ...(state.offlineTracks || []),
-      ...(state.favorites || []),
-      ...(state.recentlyPlayed || []),
-    ];
+    const pool: Track[] = [...(state.offlineTracks || [])];
     const seen = new Set<string>();
     const out: Track[] = [];
     for (const tr of pool) {
@@ -1280,7 +1276,7 @@ function AppInner() {
       }
     }
     return out;
-  }, [query, state.offlineTracks, state.favorites, state.recentlyPlayed]);
+  }, [query, state.offlineTracks]);
 
   const queueRef = useRef(queue);
   const idxRef = useRef(currentIndex);
@@ -5142,6 +5138,7 @@ function AppInner() {
     inSelectMode = false,
     cardStyle = false,
     minimalMeta = false,
+    searchBadge?: 'Library' | 'YT',
   ) => {
     const selectedSet = inSelectMode ? new Set(selectedFileIds) : null;
     return tracks.map((tr, i) => (
@@ -5161,6 +5158,7 @@ function AppInner() {
         selected={Boolean(selectedSet?.has(tr.id))}
         cardStyle={cardStyle}
         minimalMeta={minimalMeta}
+        searchBadge={searchBadge}
         onPress={() => {
           if (inSelectMode) {
             handleToggleSelectFile(tr.id);
@@ -6301,7 +6299,7 @@ function AppInner() {
                         {instantLibraryMatches.length}
                       </Text>
                     </View>
-                    {renderTrackList(instantLibraryMatches, false, false, (tr) => recordSearchResultTap(tr, query))}
+                    {renderTrackList(instantLibraryMatches, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true, 'Library')}
                   </View>
                 )}
 
@@ -6321,7 +6319,7 @@ function AppInner() {
                     </View>
                   ) : (
                     <View style={{ width: '100%', maxWidth: 880, alignSelf: 'center' }}>
-                      {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true)}
+                      {renderTrackList(searchResults, false, false, (tr) => recordSearchResultTap(tr, query), false, false, true, 'YT')}
                     </View>
                   )
                 ) : (state.recentSearchTracks?.length || 0) > 0 || state.recentSearches.length > 0 ? (
