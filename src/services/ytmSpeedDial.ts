@@ -3,13 +3,18 @@ import { getTopTracks, isPreviewTrack, loadListeningStats, seedListeningStatsIfE
 import { hasMessyDownloadedTitle, isPlaceholderArtist } from './metadata';
 import { NativeStorage } from './native';
 
-const PINNED_KEY = 'idmusic_speed_dial_pinned_v1';
-const CACHE_KEY = 'idmusic_speed_dial_cache_v1';
+const PINNED_KEY_BASE = 'idmusic_speed_dial_pinned_v1';
+const CACHE_KEY_BASE = 'idmusic_speed_dial_cache_v1';
 const MAX_SPEED_DIAL = 27; // 3 pages (24 slots on iPad 4x2, 27 on iPhone 3x3)
 
-export async function loadPinnedTracks(): Promise<Track[]> {
+function getScopedKey(base: string, scopeUid?: string | null): string {
+  const uid = scopeUid && scopeUid.trim() ? scopeUid.trim() : 'guest';
+  return `${base}_${uid}`;
+}
+
+export async function loadPinnedTracks(scopeUid?: string | null): Promise<Track[]> {
   try {
-    const raw = await NativeStorage.getItem(PINNED_KEY);
+    const raw = await NativeStorage.getItem(getScopedKey(PINNED_KEY_BASE, scopeUid));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((t) => t && t.id && t.title && !isPreviewTrack(t)) : [];
@@ -18,9 +23,12 @@ export async function loadPinnedTracks(): Promise<Track[]> {
   }
 }
 
-export async function savePinnedTracks(tracks: Track[]): Promise<void> {
+export async function savePinnedTracks(tracks: Track[], scopeUid?: string | null): Promise<void> {
   try {
-    await NativeStorage.setItem(PINNED_KEY, JSON.stringify(tracks.slice(0, MAX_SPEED_DIAL)));
+    await NativeStorage.setItem(
+      getScopedKey(PINNED_KEY_BASE, scopeUid),
+      JSON.stringify(tracks.slice(0, MAX_SPEED_DIAL)),
+    );
   } catch {}
 }
 
@@ -29,9 +37,9 @@ export function isTrackPinned(pinned: Track[], id?: string): boolean {
   return pinned.some((t) => t.id === id);
 }
 
-export async function loadCachedSpeedDial(): Promise<Track[]> {
+export async function loadCachedSpeedDial(scopeUid?: string | null): Promise<Track[]> {
   try {
-    const raw = await NativeStorage.getItem(CACHE_KEY);
+    const raw = await NativeStorage.getItem(getScopedKey(CACHE_KEY_BASE, scopeUid));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((t) => t && t.id && t.title && !isPreviewTrack(t)) : [];
@@ -40,9 +48,12 @@ export async function loadCachedSpeedDial(): Promise<Track[]> {
   }
 }
 
-async function saveCachedSpeedDial(tracks: Track[]): Promise<void> {
+async function saveCachedSpeedDial(tracks: Track[], scopeUid?: string | null): Promise<void> {
   try {
-    await NativeStorage.setItem(CACHE_KEY, JSON.stringify(tracks.slice(0, MAX_SPEED_DIAL)));
+    await NativeStorage.setItem(
+      getScopedKey(CACHE_KEY_BASE, scopeUid),
+      JSON.stringify(tracks.slice(0, MAX_SPEED_DIAL)),
+    );
   } catch {}
 }
 
@@ -80,16 +91,15 @@ export interface BuildSpeedDialInput {
   offlineTracks: Track[];
   playlists: Playlist[];
   trendingTracks: Track[];
-  ytmHistory?: Track[];
+  scopeUid?: string | null;
   fetchRemote?: boolean;
 }
 
 /**
  * Builds the 3-page Speed Dial list (24 slots on iPad 4x2, 27 on iPhone 3x3):
  * 1) Pinned tracks first
- * 2) In-app most-played tracks (downloaded + YouTube streams, excluding 30s previews)
- * 3) YouTube Music signed-in history/home tracks (if connected via IDYouTubeAuthModule)
- * 4) Clean non-preview backfill (Recently Played -> Favorites -> Offline -> Trending)
+ * 2) In-app most-played tracks (downloaded + streams, excluding 30s previews)
+ * 3) Clean non-preview backfill (Recently Played -> Favorites -> Offline -> Trending)
  */
 export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<Track[]> {
   const {
@@ -99,7 +109,7 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     offlineTracks,
     playlists,
     trendingTracks,
-    ytmHistory = [],
+    scopeUid,
   } = input;
 
   // Build quick lookup maps (preferring downloaded offline copies)
@@ -240,9 +250,8 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     merged.push(t);
   };
 
-  // Priority: Pinned -> Signed-in YouTube Music History/Home -> Most-Played (in-app) -> Backfill
+  // Priority: Pinned -> Most-Played (in-app) -> Backfill
   for (const t of pinned) pushUnique(knownById.get(t.id) || t);
-  for (const t of ytmHistory) pushUnique(t);
   for (const t of topStatTracks) pushUnique(t);
   for (const t of recentlyPlayed) pushUnique(t);
   for (const t of favorites) pushUnique(t);
@@ -250,7 +259,7 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
   for (const t of trendingTracks) pushUnique(t);
 
   if (merged.length > 0) {
-    await saveCachedSpeedDial(merged);
+    await saveCachedSpeedDial(merged, scopeUid);
   }
   return merged;
 }

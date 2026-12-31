@@ -34,7 +34,12 @@ export interface ListeningStats {
   artists: Record<string, ArtistStatEntry>;
 }
 
-const STATS_KEY = 'idmusic_local_stats_v1';
+const STATS_KEY_BASE = 'idmusic_local_stats_v1';
+let activeStatsScope = 'guest';
+
+function getStatsKey(): string {
+  return `${STATS_KEY_BASE}_${activeStatsScope}`;
+}
 
 const EMPTY_STATS: ListeningStats = {
   totalSeconds: 0,
@@ -46,21 +51,40 @@ const EMPTY_STATS: ListeningStats = {
 let memStats: ListeningStats | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
+export function setStatsAccountScope(uid?: string | null): void {
+  const nextScope = uid && uid.trim() ? uid.trim() : 'guest';
+  if (nextScope === activeStatsScope) return;
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    if (memStats) {
+      const prevKey = getStatsKey();
+      const raw = JSON.stringify(memStats);
+      try { FastKV.set(prevKey, raw); } catch {}
+      NativeStorage.setItem(prevKey, raw).catch(() => {});
+    }
+  }
+  activeStatsScope = nextScope;
+  memStats = null;
+}
+
 function scheduleFlush() {
   if (!memStats) return;
   if (flushTimer) clearTimeout(flushTimer);
+  const key = getStatsKey();
   flushTimer = setTimeout(() => {
     if (!memStats) return;
     const raw = JSON.stringify(memStats);
-    FastKV.set(STATS_KEY, raw);
-    NativeStorage.setItem(STATS_KEY, raw).catch(() => {});
+    FastKV.set(key, raw);
+    NativeStorage.setItem(key, raw).catch(() => {});
   }, 1200);
 }
 
 export async function loadListeningStats(): Promise<ListeningStats> {
   if (memStats) return memStats;
+  const key = getStatsKey();
   try {
-    const raw = FastKV.getString(STATS_KEY) || (await NativeStorage.getItem(STATS_KEY));
+    const raw = FastKV.getString(key) || (await NativeStorage.getItem(key));
     if (raw) {
       const parsed = JSON.parse(raw);
       memStats = {
@@ -69,7 +93,7 @@ export async function loadListeningStats(): Promise<ListeningStats> {
         tracks: parsed?.tracks && typeof parsed.tracks === 'object' ? parsed.tracks : {},
         artists: parsed?.artists && typeof parsed.artists === 'object' ? parsed.artists : {},
       };
-      FastKV.set(STATS_KEY, JSON.stringify(memStats));
+      FastKV.set(key, JSON.stringify(memStats));
       return memStats;
     }
   } catch {}
@@ -194,9 +218,10 @@ export async function resetListeningStats(): Promise<ListeningStats> {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
+  const key = getStatsKey();
   memStats = { totalSeconds: 0, totalPlays: 0, tracks: {}, artists: {} };
   const raw = JSON.stringify(memStats);
-  try { FastKV.set(STATS_KEY, raw); } catch {}
-  await NativeStorage.setItem(STATS_KEY, raw).catch(() => {});
+  try { FastKV.set(key, raw); } catch {}
+  await NativeStorage.setItem(key, raw).catch(() => {});
   return memStats;
 }

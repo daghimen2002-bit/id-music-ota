@@ -1,6 +1,5 @@
 import { NativeStorage } from './native';
 import type { PersistedState, Track } from '../types';
-import { loadCachedYouTubeMusicPersonalTracks } from './ytmHistory';
 
 export const SYNC_BASE_URL = 'https://id-music-sync-624204247249.europe-west2.run.app';
 const AUTH_KEY = 'idmusic_cloud_auth_v1';
@@ -88,7 +87,6 @@ export function isInternalSyncPlaylist(id?: string): boolean {
 export async function pushLibraryToCloud(
   session: CloudSession,
   state: PersistedState,
-  ytmPersonalTracks?: Track[],
 ): Promise<{ session: CloudSession; updatedAt: string } | null> {
   const cloudOffline = (state.offlineTracks || [])
     .filter((t) => {
@@ -100,22 +98,6 @@ export async function pushLibraryToCloud(
       const { localPath: _lp, localFileName: _lf, ...rest } = t;
       return rest;
     });
-
-  // Safe cross-device YouTube Music personal track metadata (NO Google cookies uploaded!)
-  const cachedYtm = loadCachedYouTubeMusicPersonalTracks();
-  const rawYtmSource: Track[] =
-    Array.isArray(ytmPersonalTracks) && ytmPersonalTracks.length > 0
-      ? ytmPersonalTracks
-      : [...cachedYtm.home, ...cachedYtm.history];
-  const seenYtm = new Set<string>();
-  const cleanYtmPersonal: Track[] = [];
-  for (const t of rawYtmSource) {
-    if (!t?.id || seenYtm.has(t.id)) continue;
-    seenYtm.add(t.id);
-    const { localPath: _lp, localFileName: _lf, ...rest } = t;
-    cleanYtmPersonal.push({ ...rest, isOffline: false });
-    if (cleanYtmPersonal.length >= 40) break;
-  }
 
   const userPlaylists = (state.playlists || [])
     .filter((p) => !isInternalSyncPlaylist(p.id))
@@ -135,16 +117,6 @@ export async function pushLibraryToCloud(
       description: JSON.stringify((state.fileFolders || []).slice(0, 40)),
       tracks: [],
     },
-    ...(cleanYtmPersonal.length > 0
-      ? [
-          {
-            id: SYNC_YTM_PERSONAL_ID,
-            name: '__sync_ytm_personal__',
-            description: String(Date.now()),
-            tracks: cleanYtmPersonal,
-          },
-        ]
-      : []),
   ];
 
   const payload = {
@@ -192,7 +164,7 @@ export async function pushLibraryToCloud(
 
 export async function pullLibraryFromCloud(
   session: CloudSession,
-): Promise<{ session: CloudSession; state: Partial<PersistedState> | null; ytmPersonalTracks?: Track[] } | null> {
+): Promise<{ session: CloudSession; state: Partial<PersistedState> | null } | null> {
   let cur = session;
   let res = await fetch(`${SYNC_BASE_URL}/api/sync`, {
     method: 'GET',
@@ -210,12 +182,11 @@ export async function pullLibraryFromCloud(
   if (!res.ok) return null;
   const json = await res.json();
   const raw = json.state || null;
-  if (!raw) return { session: cur, state: null, ytmPersonalTracks: [] };
+  if (!raw) return { session: cur, state: null };
 
   const rawPlaylists: any[] = Array.isArray(raw.playlists) ? raw.playlists : [];
   const offEntry = rawPlaylists.find((p) => p?.id === SYNC_OFFLINE_ID);
   const fldEntry = rawPlaylists.find((p) => p?.id === SYNC_FOLDERS_ID);
-  const ytmEntry = rawPlaylists.find((p) => p?.id === SYNC_YTM_PERSONAL_ID);
   const cleanPlaylists = rawPlaylists.filter((p) => !isInternalSyncPlaylist(p?.id));
 
   let syncedFolders = Array.isArray(raw.fileFolders) ? raw.fileFolders : [];
@@ -232,11 +203,8 @@ export async function pullLibraryFromCloud(
     ? offEntry.tracks
     : [];
 
-  const syncedYtmPersonal: Track[] = Array.isArray(ytmEntry?.tracks) ? ytmEntry.tracks : [];
-
   return {
     session: cur,
-    ytmPersonalTracks: syncedYtmPersonal,
     state: {
       ...raw,
       playlists: cleanPlaylists,

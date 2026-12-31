@@ -103,7 +103,6 @@ import {
   NativeSystem,
   NativeVideoCover,
   NativeWifiTransfer,
-  NativeYouTubeAuth,
   WifiTransferEvents,
   runNativeDiagnosticsAndConfirmHealth,
 } from './src/services/nativeV3';
@@ -133,7 +132,12 @@ import {
   SYNC_BASE_URL,
   type CloudSession,
 } from './src/services/cloudSync';
-import { isPreviewTrack, recordListeningTick, recordTrackPlay } from './src/services/listeningStats';
+import {
+  isPreviewTrack,
+  recordListeningTick,
+  recordTrackPlay,
+  setStatsAccountScope,
+} from './src/services/listeningStats';
 import { StatsModal } from './src/components/StatsModal';
 import { TrackEditorModal } from './src/components/TrackEditorModal';
 import { SpeedDialGrid } from './src/components/SpeedDialGrid';
@@ -144,15 +148,6 @@ import {
   loadPinnedTracks,
   savePinnedTracks,
 } from './src/services/ytmSpeedDial';
-import {
-  clearCachedYouTubeMusicPersonalTracks,
-  clearPersistedYouTubeMusicCookies,
-  fetchYouTubeMusicPersonalTracks,
-  getYouTubeMusicAuthState,
-  loadCachedYouTubeMusicPersonalTracks,
-  saveCachedYouTubeMusicPersonalTracks,
-  savePersistedYouTubeMusicCookies,
-} from './src/services/ytmHistory';
 import { ThemeProvider, useAppTheme, type ThemeColors } from './src/theme/ThemeContext';
 import {
   cleanTrackTitle,
@@ -496,14 +491,6 @@ function AppInner() {
   const [isOffline, setIsOffline] = useState(false);
   const [wifiRunning, setWifiRunning] = useState(false);
   const [wifiUrl, setWifiUrl] = useState('');
-  const [ytmConnected, setYtmConnected] = useState(false);
-  const [ytmPersonalTracks, setYtmPersonalTracks] = useState<Track[]>([]);
-  const [ytmAuthExpired, setYtmAuthExpired] = useState(false);
-  const [ytmSyncCount, setYtmSyncCount] = useState(0);
-  const [ytmDiagReason, setYtmDiagReason] = useState('');
-  const [ytmRefreshing, setYtmRefreshing] = useState(false);
-  const ytmPersonalRef = useRef<Track[]>([]);
-  ytmPersonalRef.current = ytmPersonalTracks;
   const [backingUp, setBackingUp] = useState(false);
   const nativeSleepActiveRef = useRef(false);
   const [supportsHaptics, setSupportsHaptics] = useState(false);
@@ -523,7 +510,6 @@ function AppInner() {
   const libraryScrollRef = useRef<ScrollView>(null);
   const searchScrollRef = useRef<ScrollView>(null);
   const settingsScrollRef = useRef<ScrollView>(null);
-  const ytmBrowserAuthPendingRef = useRef(false);
   const genreResultsYRef = useRef(0);
   const [loadingHome, setLoadingHome] = useState(false);
 
@@ -548,18 +534,9 @@ function AppInner() {
   const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
   const [localVideoExpanded, setLocalVideoExpanded] = useState(false);
   const activeLocalVideoRef = useRef<GalleryVideoItem | null>(null);
-  const ytmAuthPollTimerRef = useRef<any>(null);
   useEffect(() => {
     activeLocalVideoRef.current = activeLocalVideo;
   }, [activeLocalVideo]);
-  useEffect(() => {
-    return () => {
-      if (ytmAuthPollTimerRef.current) {
-        clearInterval(ytmAuthPollTimerRef.current);
-        ytmAuthPollTimerRef.current = null;
-      }
-    };
-  }, []);
 
   const openLocalVideoTrack = useCallback((t: Track) => {
     const raw = String(t.localPath || t.streamURL || '');
@@ -1494,21 +1471,10 @@ function AppInner() {
       const rawMerged = JSON.stringify(mergedSnapshot);
       try { FastKV.set(STORE_KEY, rawMerged); } catch {}
       NativeStorage.setItem(STORE_KEY, rawMerged);
-      // Pull cross-device YouTube Music personal tracks from iD Music Cloud (for iPad / devices without direct YT login)
-      const cloudYtm = Array.isArray(pulled.ytmPersonalTracks) ? pulled.ytmPersonalTracks : [];
-      if (cloudYtm.length > 0 && (!ytmConnected || ytmPersonalRef.current.length === 0)) {
-        const cleanCloudYtm = cloudYtm.filter((t) => t?.id && !isLocalOnlyTrack(t)).slice(0, 40);
-        if (cleanCloudYtm.length > 0) {
-          saveCachedYouTubeMusicPersonalTracks([], cleanCloudYtm);
-          setYtmPersonalTracks(cleanCloudYtm);
-          setYtmSyncCount(cleanCloudYtm.length);
-          setYtmDiagReason(isRTL ? 'مزامنة سحابية من iPhone' : 'Synced via iD Cloud');
-        }
-      }
     }
 
     if (pushAfter) {
-      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), ytmPersonalRef.current);
+      const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot));
       if (pushed) {
         activeSes = pushed.session;
         setCloudSession(activeSes);
@@ -1516,7 +1482,7 @@ function AppInner() {
     }
 
     return { session: activeSes, queuedCount: 0 };
-  }, [buildCloudSyncPayload, isLocalOnlyTrack, isRTL, stripLocalFields, ytmConnected]);
+  }, [buildCloudSyncPayload, isLocalOnlyTrack, stripLocalFields]);
 
   const reconcileCloudRef = useRef(reconcileAndSyncCloud);
   reconcileCloudRef.current = reconcileAndSyncCloud;
@@ -1820,16 +1786,20 @@ function AppInner() {
       try {
         fastRaw = FastKV.getString(STORE_KEY);
       } catch {}
-      const [storageRaw, snapRaw, startupRaw, dlDir, pins, cachedSD, ses] = await Promise.all([
+      const [storageRaw, snapRaw, startupRaw, dlDir, ses] = await Promise.all([
         fastRaw ? Promise.resolve(fastRaw) : NativeStorage.getItem(STORE_KEY),
         NativeStorage.getItem(BOOT_SNAPSHOT_KEY),
         NativeStorage.getItem(STARTUP_SNAPSHOT_KEY),
         NativeStorage.getDownloadsPath(),
-        loadPinnedTracks(),
-        loadCachedSpeedDial(),
         loadCloudSession(),
       ]);
       const raw = fastRaw || storageRaw;
+      if (cancelled) return;
+      setStatsAccountScope(ses?.uid || null);
+      const [pins, cachedSD] = await Promise.all([
+        loadPinnedTracks(ses?.uid),
+        loadCachedSpeedDial(ses?.uid),
+      ]);
       if (cancelled) return;
 
       const cleanDlDir = (dlDir || '').replace(/\/+$/, '');
@@ -3086,96 +3056,12 @@ function AppInner() {
       );
     }
 
-    // Immediately hydrate cached YouTube Music history/home for instant startup
-    const cachedYtm = loadCachedYouTubeMusicPersonalTracks();
-    if (cachedYtm.history.length > 0 || cachedYtm.home.length > 0) {
-      const mergedCached: Track[] = [];
-      const seenCached = new Set<string>();
-      for (const t of [...cachedYtm.home, ...cachedYtm.history]) {
-        if (!t?.id || seenCached.has(t.id)) continue;
-        seenCached.add(t.id);
-        mergedCached.push(t);
-      }
-      if (mergedCached.length > 0) {
-        setYtmPersonalTracks(mergedCached);
-        setYtmSyncCount(mergedCached.length);
-      }
-    }
-
-    getYouTubeMusicAuthState()
-      .then((auth) => {
-        if (!auth) return;
-        setYtmConnected(auth.signedIn);
-        if (auth.signedIn) {
-          fetchYouTubeMusicPersonalTracks(27)
-            .then(({ history, home, status, reason, historyCount }) => {
-              setYtmDiagReason(reason || '');
-              if (status === 'expired') {
-                setYtmAuthExpired(true);
-                return;
-              }
-              setYtmAuthExpired(false);
-              const combined: Track[] = [];
-              const seen = new Set<string>();
-              for (const t of [...home, ...history]) {
-                if (!t?.id || seen.has(t.id)) continue;
-                seen.add(t.id);
-                combined.push(t);
-              }
-              if (combined.length > 0) {
-                setYtmPersonalTracks(combined);
-                setYtmSyncCount(historyCount || combined.length);
-              }
-            })
-            .catch(() => {});
-        } else {
-          setYtmAuthExpired(false);
-        }
-      })
-      .catch(() => {});
-
     return () => {
       unsubNet?.();
       engineSubs.forEach((x) => x?.remove?.());
       wifiSubs.forEach((x) => x?.remove?.());
     };
   }, [persist, showToast]);
-
-  // Silent background refresh of YouTube Music history on foreground (throttled to 10 min)
-  const lastYtmBgSyncRef = useRef<number>(Date.now());
-  useEffect(() => {
-    if (!ytmConnected || ytmAuthExpired) return;
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState !== 'active') return;
-      const now = Date.now();
-      if (now - lastYtmBgSyncRef.current < 10 * 60 * 1000) return;
-      lastYtmBgSyncRef.current = now;
-      fetchYouTubeMusicPersonalTracks(27)
-        .then(({ history, home, status, reason, historyCount }) => {
-          setYtmDiagReason(reason || '');
-          if (status === 'expired') {
-            setYtmAuthExpired(true);
-            return;
-          }
-          if (status === 'ok') {
-            setYtmAuthExpired(false);
-            const combined: Track[] = [];
-            const seen = new Set<string>();
-            for (const t of [...home, ...history]) {
-              if (!t?.id || seen.has(t.id)) continue;
-              seen.add(t.id);
-              combined.push(t);
-            }
-            if (combined.length > 0) {
-              setYtmPersonalTracks(combined);
-              setYtmSyncCount(historyCount || combined.length);
-            }
-          }
-        })
-        .catch(() => {});
-    });
-    return () => sub.remove();
-  }, [ytmConnected, ytmAuthExpired]);
 
   // v3: Keep downloaded My Files indexed in iOS CoreSpotlight
   useEffect(() => {
@@ -4248,23 +4134,51 @@ function AppInner() {
         offlineTracks: st.offlineTracks,
         playlists: st.playlists,
         trendingTracks,
-        ytmHistory: ytmPersonalRef.current,
+        scopeUid: cloudSessionRef.current?.uid || null,
         fetchRemote,
       });
-      if (list.length > 0) {
-        setSpeedDialTracks((prev) => (sameIdList(prev, list) ? prev : list));
-      }
+      setSpeedDialTracks((prev) => (sameIdList(prev, list) ? prev : list));
     } finally {
       setSpeedDialRefreshing(false);
     }
   }, [trendingTracks]);
 
-  // Refresh Speed Dial whenever signed-in YouTube Music history loads
+  // Scope Speed Dial, Recently Played, listeningStats & pins strictly to active Google account (zero cross-account bleed)
+  const prevAccountUidRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (ytmPersonalTracks.length > 0) {
-      refreshSpeedDial(false);
+    if (!hydrated) return;
+    const nextUid = cloudSession?.uid || null;
+    if (prevAccountUidRef.current === undefined) {
+      prevAccountUidRef.current = nextUid;
+      return;
     }
-  }, [ytmPersonalTracks, refreshSpeedDial]);
+    const prevUid = prevAccountUidRef.current;
+    if (prevUid === nextUid) return;
+    prevAccountUidRef.current = nextUid;
+
+    setStatsAccountScope(nextUid);
+    if (prevUid !== null) {
+      persistRef.current?.((prev) => ({
+        ...prev,
+        favorites: [],
+        playlists: [],
+        recentlyPlayed: [],
+        recentSearches: [],
+      }));
+      setSpeedDialTracks([]);
+    }
+
+    (async () => {
+      const [nextPins, nextSD] = await Promise.all([
+        loadPinnedTracks(nextUid),
+        loadCachedSpeedDial(nextUid),
+      ]);
+      setPinnedTracks(nextPins);
+      pinnedTracksRef.current = nextPins;
+      setSpeedDialTracks(nextSD);
+      await refreshSpeedDial(false, nextPins);
+    })().catch(() => {});
+  }, [cloudSession?.uid, hydrated, refreshSpeedDial]);
 
   const onPlaySpeedDialTrack = useCallback((t: Track, list: Track[]) => {
     playTrack(t, list);
@@ -4342,7 +4256,7 @@ function AppInner() {
       const exists = isTrackPinned(prev, resolved.id);
       const next = exists ? prev.filter((x) => x.id !== resolved.id) : [resolved, ...prev].slice(0, 27);
       pinnedTracksRef.current = next;
-      savePinnedTracks(next);
+      savePinnedTracks(next, cloudSessionRef.current?.uid || null);
       refreshSpeedDial(false, next);
       return next;
     });
@@ -6647,7 +6561,7 @@ function AppInner() {
             </View>
 
             {/* 3. Power Tools (Ultra-Clean Apple Music Grouped List) */}
-            {(NativeWifiTransfer || NativeYouTubeAuth || NativeSystem) ? (
+            {(NativeWifiTransfer || NativeSystem) ? (
               <View>
                 <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
                   {isRTL ? 'أدوات متقدمة' : 'POWER TOOLS'}
@@ -6693,176 +6607,6 @@ function AppInner() {
                         }}
                       />
                     </View>
-                  ) : null}
-
-                  {NativeYouTubeAuth ? (
-                    <>
-                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                      <TouchableOpacity
-                        activeOpacity={0.72}
-                        onPress={async () => {
-                          try {
-                            if (ytmConnected && !ytmAuthExpired) {
-                              await NativeYouTubeAuth.signOutYouTubeMusic();
-                              clearCachedYouTubeMusicPersonalTracks();
-                              await clearPersistedYouTubeMusicCookies();
-                              setYtmConnected(false);
-                              setYtmAuthExpired(false);
-                              setYtmSyncCount(0);
-                              setYtmDiagReason('');
-                              setYtmPersonalTracks([]);
-                              showToast(isRTL ? 'تم تسجيل الخروج من YouTube Music' : 'Signed out of YouTube Music');
-                            } else {
-                              const res = await NativeYouTubeAuth.presentYouTubeMusicLogin();
-                              const ok = Boolean(
-                                res?.signedIn ||
-                                  res?.loggedIn ||
-                                  (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader),
-                              );
-                              setYtmConnected(ok);
-                              if (ok) {
-                                await savePersistedYouTubeMusicCookies(res);
-                                setYtmAuthExpired(false);
-                                showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
-                                fetchYouTubeMusicPersonalTracks(27)
-                                  .then(({ history, home, status, reason, historyCount }) => {
-                                    setYtmDiagReason(reason || '');
-                                    if (status === 'expired') {
-                                      setYtmAuthExpired(true);
-                                      return;
-                                    }
-                                    const combined: Track[] = [];
-                                    const seen = new Set<string>();
-                                    for (const t of [...home, ...history]) {
-                                      if (!t?.id || seen.has(t.id)) continue;
-                                      seen.add(t.id);
-                                      combined.push(t);
-                                    }
-                                    if (combined.length > 0) {
-                                      setYtmPersonalTracks(combined);
-                                      setYtmSyncCount(historyCount || combined.length);
-                                    }
-                                  })
-                                  .catch(() => {});
-                              }
-                            }
-                          } catch {}
-                        }}
-                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 52, paddingVertical: 11 }}>
-                        <SettingsIconBadge size={24}>
-                          <YoutubeMusicSvgIcon size={20} color="#FF3B30" />
-                        </SettingsIconBadge>
-                        <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                          <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
-                            YouTube Music
-                          </Text>
-                          {ytmAuthExpired ? (
-                            <Text numberOfLines={1} style={{ color: '#F59E0B', fontSize: 12.5, marginTop: 1 }}>
-                              {isRTL ? 'انتهت الجلسة — اضغط للتجديد' : 'Session expired — tap to reconnect'}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <View
-                          style={{
-                            paddingHorizontal: 11,
-                            paddingVertical: 5.5,
-                            borderRadius: 999,
-                            backgroundColor: ytmAuthExpired
-                              ? 'rgba(245,158,11,0.16)'
-                              : ytmConnected
-                                ? (isDark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.08)')
-                                : theme.accent + '1A',
-                          }}>
-                          <Text
-                            style={{
-                              color: ytmAuthExpired ? '#F59E0B' : ytmConnected ? colors.textSecondary : theme.accent,
-                              fontSize: 12.5,
-                              fontWeight: '600',
-                            }}>
-                            {ytmAuthExpired
-                              ? (isRTL ? 'تجديد' : 'Reconnect')
-                              : ytmConnected
-                                ? (isRTL ? 'خروج' : 'Sign Out')
-                                : (isRTL ? 'دخول' : 'Sign In')}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-
-                      {(!ytmConnected || ytmAuthExpired) && NativeBrowser?.isAvailable ? (
-                        <>
-                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                          <TouchableOpacity
-                            activeOpacity={0.72}
-                            onPress={() => {
-                              ytmBrowserAuthPendingRef.current = true;
-                              showToast(
-                                isRTL
-                                  ? 'سجّل الدخول من Google ثم أغلق المتصفح'
-                                  : 'Sign in with Google, then close the browser',
-                              );
-                              NativeBrowser.openBrowser(
-                                'https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&continue=https%3A%2F%2Fwww.youtube.com%2F',
-                              );
-                              if (ytmAuthPollTimerRef.current) {
-                                clearInterval(ytmAuthPollTimerRef.current);
-                                ytmAuthPollTimerRef.current = null;
-                              }
-                              let attempts = 0;
-                              const maxAttempts = 40;
-                              const timer = setInterval(async () => {
-                                attempts += 1;
-                                if (!ytmBrowserAuthPendingRef.current || attempts > maxAttempts) {
-                                  clearInterval(timer);
-                                  if (ytmAuthPollTimerRef.current === timer) ytmAuthPollTimerRef.current = null;
-                                  ytmBrowserAuthPendingRef.current = false;
-                                  return;
-                                }
-                                try {
-                                  const res = await NativeYouTubeAuth?.getYouTubeMusicCookies?.();
-                                  const ok = Boolean(
-                                    res?.signedIn ||
-                                      res?.loggedIn ||
-                                      (typeof res?.cookieCount === 'number' && res.cookieCount > 0 && res?.cookieHeader && /SAPISID=|__Secure-3PAPISID=|SID=/.test(res.cookieHeader)),
-                                  );
-                                  if (!ok) return;
-                                  clearInterval(timer);
-                                  if (ytmAuthPollTimerRef.current === timer) ytmAuthPollTimerRef.current = null;
-                                  ytmBrowserAuthPendingRef.current = false;
-                                  await savePersistedYouTubeMusicCookies(res);
-                                  setYtmConnected(true);
-                                  setYtmAuthExpired(false);
-                                  showToast(isRTL ? 'تم الاتصال بـ YouTube Music ✓' : 'YouTube Music connected ✓');
-                                  const { history, home, status, reason, historyCount } = await fetchYouTubeMusicPersonalTracks(27);
-                                  setYtmDiagReason(reason || '');
-                                  if (status === 'ok') {
-                                    const combined: Track[] = [];
-                                    const seen = new Set<string>();
-                                    for (const t of [...home, ...history]) {
-                                      if (!t?.id || seen.has(t.id)) continue;
-                                      seen.add(t.id);
-                                      combined.push(t);
-                                    }
-                                    if (combined.length > 0) {
-                                      setYtmPersonalTracks(combined);
-                                      setYtmSyncCount(historyCount || combined.length);
-                                    }
-                                  }
-                                } catch {}
-                              }, 3000);
-                              ytmAuthPollTimerRef.current = timer;
-                            }}
-                            style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 50, paddingVertical: 11 }}>
-                            <SettingsIconBadge size={24}>
-                              <GlobeSvgIcon size={20} color={colors.textSecondary} />
-                            </SettingsIconBadge>
-                            <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                              {isRTL ? 'دخول متوافق (iPad / Google)' : 'Compatible Sign-In (iPad)'}
-                            </Text>
-                            <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
-                          </TouchableOpacity>
-                        </>
-                      ) : null}
-                    </>
                   ) : null}
 
                   {/* AI Lyrics (Gemini) — Clean single row with Edit pill when saved */}
