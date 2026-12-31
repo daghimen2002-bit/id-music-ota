@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Animated, Easing, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Artwork } from './Artwork';
+import { LiveEqOverlay } from './LiveEqOverlay';
 import { DownloadedCheckBadge, HeartVectorIcon, MoreDotsIcon, NextIcon, TrashIcon } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
@@ -12,12 +13,14 @@ let activeSwipeClose: (() => void) | null = null;
 interface Props {
   track: Track;
   isCurrent: boolean;
+  isPlaying?: boolean;
   isFavorite: boolean;
   isDownloaded: boolean;
   dlProgress?: number;
   accent: string;
   isRTL: boolean;
   indexNumber?: number;
+  staggerIndex?: number;
   selectMode?: boolean;
   selected?: boolean;
   cardStyle?: boolean;
@@ -35,12 +38,14 @@ interface Props {
 export const TrackRow: React.FC<Props> = React.memo(({
   track,
   isCurrent,
+  isPlaying = false,
   isFavorite,
   isDownloaded,
   dlProgress,
   accent,
   isRTL,
   indexNumber,
+  staggerIndex,
   selectMode = false,
   selected = false,
   cardStyle = false,
@@ -55,6 +60,29 @@ export const TrackRow: React.FC<Props> = React.memo(({
   onDelete,
 }) => {
   const { colors, isDark } = useAppTheme();
+  const shouldStagger = typeof staggerIndex === 'number' && staggerIndex >= 0 && staggerIndex < 10;
+  const enterOpacity = useRef(new Animated.Value(shouldStagger ? 0 : 1)).current;
+  const enterY = useRef(new Animated.Value(shouldStagger ? 10 : 0)).current;
+  useEffect(() => {
+    if (!shouldStagger) return;
+    const delay = (staggerIndex || 0) * 25;
+    Animated.parallel([
+      Animated.timing(enterOpacity, {
+        toValue: 1,
+        duration: 210,
+        delay,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(enterY, {
+        toValue: 0,
+        duration: 220,
+        delay,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [shouldStagger, staggerIndex, enterOpacity, enterY]);
   const actionCount = (onPlayNext ? 1 : 0) + (onFavorite ? 1 : 0) + (onDelete ? 1 : 0);
   const swipeEnabled = !selectMode && actionCount > 0;
   const maxReveal = actionCount * 56;
@@ -302,31 +330,14 @@ export const TrackRow: React.FC<Props> = React.memo(({
               />
             );
           })()}
-          {cardStyle && isCurrent && (
-            <View
-              pointerEvents="none"
-              style={{
-                ...StyleSheet.absoluteFillObject,
-                borderRadius: 15,
-                borderCurve: 'continuous',
-                backgroundColor: 'rgba(0,0,0,0.30)',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}>
-              <View
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 14,
-                  backgroundColor: 'rgba(255,255,255,0.92)',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}>
-                <Text style={{ color: '#000000', fontSize: 11, fontWeight: '900', marginLeft: 1.5 }}>▶</Text>
-              </View>
-            </View>
+          {isCurrent && (
+            <LiveEqOverlay
+              isPlaying={isPlaying}
+              radius={cardStyle ? 15 : 8}
+              barHeight={cardStyle ? 18 : 15}
+            />
           )}
-          {isDownloaded && !cardStyle && (
+          {isDownloaded && !cardStyle && !isCurrent && (
             <View style={{ position: 'absolute', bottom: 3, right: 3 }} pointerEvents="none">
               <DownloadedCheckBadge size={12} />
             </View>
@@ -590,7 +601,10 @@ export const TrackRow: React.FC<Props> = React.memo(({
       </Animated.View>
       <Animated.View
         {...panResponder.panHandlers}
-        style={{ transform: [{ translateX }] }}>
+        style={{
+          opacity: enterOpacity,
+          transform: [{ translateX }, { translateY: enterY }],
+        }}>
         {rowContent}
       </Animated.View>
       {!cardStyle && (
@@ -614,6 +628,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   prev.track.artworkURL === next.track.artworkURL &&
   prev.track.duration === next.track.duration &&
   prev.isCurrent === next.isCurrent &&
+  prev.isPlaying === next.isPlaying &&
   prev.isFavorite === next.isFavorite &&
   prev.isDownloaded === next.isDownloaded &&
   prev.dlProgress === next.dlProgress &&

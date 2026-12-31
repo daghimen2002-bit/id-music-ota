@@ -22,6 +22,8 @@ import {
 } from 'react-native';
 import { Artwork } from './Artwork';
 import { LiquidGlassLayer } from './LiquidGlass';
+import { LiveEqOverlay } from './LiveEqOverlay';
+import { MarqueeText } from './MarqueeText';
 import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { GeminiLyricsModal } from './GeminiLyricsModal';
@@ -781,15 +783,178 @@ export const NowPlayingModal: React.FC<Props> = ({
     }
   };
   const ambientFade = useRef(new Animated.Value(1)).current;
+  const ambientDrift1 = useRef(new Animated.Value(0)).current;
+  const ambientDrift2 = useRef(new Animated.Value(0)).current;
+  const artSwipeX = useRef(new Animated.Value(0)).current;
+  const artSlideOpacity = useRef(new Animated.Value(1)).current;
+  const artRubberScale = useRef(new Animated.Value(1)).current;
+  const playMorphAnim = useRef(new Animated.Value(isPlaying ? 1 : 0)).current;
+  const scrubThickAnim = useRef(new Animated.Value(1)).current;
+  const volIconScale = useRef(new Animated.Value(1)).current;
+  const activeLyricScale = useRef(new Animated.Value(1)).current;
+  const onNextRef = useRef(onNext);
+  const onPrevRef = useRef(onPrev);
+  const handleDismissRef = useRef(() => {});
+  const lastSwipeDirRef = useRef<-1 | 1>(1);
+  onNextRef.current = onNext;
+  onPrevRef.current = onPrev;
 
+  // #12 Living Ambient Glow — slow organic breathing/drifting color orbs
   useEffect(() => {
-    ambientFade.setValue(0.35);
-    Animated.timing(ambientFade, {
-      toValue: 1,
-      duration: 520,
+    if (!visible) return;
+    const loop1 = Animated.loop(
+      Animated.sequence([
+        Animated.timing(ambientDrift1, {
+          toValue: 1,
+          duration: 6200,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(ambientDrift1, {
+          toValue: 0,
+          duration: 6200,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    const loop2 = Animated.loop(
+      Animated.sequence([
+        Animated.timing(ambientDrift2, {
+          toValue: 1,
+          duration: 7800,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(ambientDrift2, {
+          toValue: 0,
+          duration: 7800,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop1.start();
+    loop2.start();
+    return () => {
+      loop1.stop();
+      loop2.stop();
+    };
+  }, [visible, ambientDrift1, ambientDrift2]);
+
+  // #16 Play/Pause smooth 150ms crossfade + scale morph
+  useEffect(() => {
+    Animated.timing(playMorphAnim, {
+      toValue: isPlaying ? 1 : 0,
+      duration: 150,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();
-  }, [track?.id, track?.artworkURL, ambientFade]);
+  }, [isPlaying, playMorphAnim]);
+
+  // #13 Artwork Slide + Crossfade on Track Change
+  useEffect(() => {
+    ambientFade.setValue(0.35);
+    artSlideOpacity.setValue(0.42);
+    artSwipeX.setValue(lastSwipeDirRef.current * 34);
+    Animated.parallel([
+      Animated.timing(ambientFade, {
+        toValue: 1,
+        duration: 520,
+        useNativeDriver: true,
+      }),
+      Animated.timing(artSlideOpacity, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.spring(artSwipeX, {
+        toValue: 0,
+        damping: 22,
+        stiffness: 260,
+        mass: 0.72,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [track?.id, track?.artworkURL, ambientFade, artSlideOpacity, artSwipeX]);
+
+  // #14 Swipe Left/Right on Artwork + #15 Rubber-Band Stretch + Vertical Swipe-Down Dismiss
+  const artPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        (Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15) ||
+        (g.dy > 10 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15) ||
+        (g.dy < -14 && Math.abs(g.dy) > Math.abs(g.dx) * 1.3),
+      onPanResponderMove: (_evt, g) => {
+        if (Math.abs(g.dx) > Math.abs(g.dy)) {
+          const dampedX = Math.max(-130, Math.min(130, g.dx * 0.58));
+          artSwipeX.setValue(dampedX);
+          const stretch = 1 + Math.min(0.035, Math.abs(dampedX) / 2600);
+          artRubberScale.setValue(stretch);
+        } else if (g.dy > 0) {
+          dragY.setValue(g.dy);
+        } else {
+          // Upward rubber-band over-drag stretch
+          const upStretch = 1 + Math.min(0.045, Math.abs(g.dy) / 1800);
+          artRubberScale.setValue(upStretch);
+        }
+      },
+      onPanResponderRelease: (_evt, g) => {
+        Animated.spring(artRubberScale, {
+          toValue: 1,
+          damping: 18,
+          stiffness: 260,
+          useNativeDriver: true,
+        }).start();
+        if (Math.abs(g.dx) > Math.abs(g.dy)) {
+          if (g.dx < -64 || g.vx < -0.45) {
+            lastSwipeDirRef.current = 1;
+            hapticTap('light');
+            onNextRef.current();
+          } else if (g.dx > 64 || g.vx > 0.45) {
+            lastSwipeDirRef.current = -1;
+            hapticTap('light');
+            onPrevRef.current();
+          } else {
+            Animated.spring(artSwipeX, {
+              toValue: 0,
+              damping: 20,
+              stiffness: 280,
+              useNativeDriver: true,
+            }).start();
+          }
+        } else if (g.dy > 115 || g.vy > 0.65) {
+          handleDismissRef.current();
+        } else {
+          Animated.spring(dragY, {
+            toValue: 0,
+            damping: 22,
+            stiffness: 280,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.parallel([
+          Animated.spring(artSwipeX, { toValue: 0, damping: 20, stiffness: 260, useNativeDriver: true }),
+          Animated.spring(artRubberScale, { toValue: 1, damping: 18, stiffness: 260, useNativeDriver: true }),
+          Animated.spring(dragY, { toValue: 0, damping: 22, stiffness: 260, useNativeDriver: true }),
+        ]).start();
+      },
+    }),
+  ).current;
+
+  const triggerVolIconPop = (active: boolean) => {
+    Animated.spring(volIconScale, {
+      toValue: active ? 1.24 : 1,
+      damping: 14,
+      stiffness: 320,
+      mass: 0.55,
+      useNativeDriver: true,
+    }).start();
+  };
   const [barWidth, setBarWidth] = useState(300);
   const [scrubPreview, setScrubPreview] = useState<number | null>(null);
   const scrubTargetRef = useRef<number | null>(null);
@@ -938,17 +1103,25 @@ export const NowPlayingModal: React.FC<Props> = ({
     );
   }, [track?.id, syncedLines]);
 
-  // Smoothly auto-scroll to keep the active line centered!
+  // Smoothly auto-scroll to keep the active line centered + #21 Elastic Lyric Focus pop!
   useEffect(() => {
     if (!visible || panel !== 'lyrics' || editingLyrics) return;
     if (activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
+    activeLyricScale.setValue(0.95);
+    Animated.spring(activeLyricScale, {
+      toValue: 1,
+      damping: 14,
+      stiffness: 280,
+      mass: 0.65,
+      useNativeDriver: true,
+    }).start();
     if (userScrolling.current) return;
     const layout = lineLayouts.current[activeIdx];
     if (!layout || !scrollRef.current) return;
     lastScrolledIdx.current = activeIdx;
     const targetY = Math.max(0, layout.y - scrollViewH.current * 0.36 + layout.h * 0.5);
     scrollRef.current.scrollTo({ y: targetY, animated: true });
-  }, [activeIdx, visible, panel, editingLyrics]);
+  }, [activeIdx, visible, panel, editingLyrics, activeLyricScale]);
 
   useEffect(() => {
     return () => {
@@ -956,11 +1129,12 @@ export const NowPlayingModal: React.FC<Props> = ({
     };
   }, []);
 
+  handleDismissRef.current = handleDismissAnimated;
+
   if (!track) return null;
   const total = Math.max(duration || track.duration || 1, 1);
   const shownTime = scrubPreview !== null ? scrubPreview : currentTime;
   const pct = Math.min(Math.max(shownTime / total, 0), 1);
-  const artSize = Math.min(Dimensions.get('window').width - 72, 330);
 
   const computeScrubSecFromX = (x: number): number => {
     const ratio = Math.min(Math.max(x / Math.max(barWidth, 1), 0), 1);
@@ -968,6 +1142,14 @@ export const NowPlayingModal: React.FC<Props> = ({
   };
 
   const handleScrubGrant = (e: any) => {
+    hapticTap('light');
+    Animated.spring(scrubThickAnim, {
+      toValue: 1.85,
+      damping: 18,
+      stiffness: 320,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
     const locX = Number(e?.nativeEvent?.locationX ?? 0);
     const pageX = Number(e?.nativeEvent?.pageX ?? locX);
     barOriginXRef.current = pageX - locX;
@@ -987,6 +1169,13 @@ export const NowPlayingModal: React.FC<Props> = ({
   };
 
   const handleScrubCommit = (e: any) => {
+    Animated.spring(scrubThickAnim, {
+      toValue: 1,
+      damping: 18,
+      stiffness: 280,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
     const pageX = Number(e?.nativeEvent?.pageX);
     const fallbackX = Number.isFinite(pageX)
       ? pageX - barOriginXRef.current
@@ -1064,6 +1253,17 @@ export const NowPlayingModal: React.FC<Props> = ({
     outputRange: [0, 0.94, 1],
   });
 
+  const winW = Dimensions.get('window').width;
+  const fullBleedH = Math.min(Math.round(winH * 0.56), Math.round(winW * 1.18), 490);
+  const meltBg = domColors?.background || '#0A0A0F';
+  const combinedArtScale = Animated.multiply(
+    artScale.interpolate({
+      inputRange: [0.84, 1],
+      outputRange: [0.95, 1.03],
+    }),
+    artRubberScale,
+  );
+
   return (
     <Animated.View
       style={[
@@ -1088,13 +1288,106 @@ export const NowPlayingModal: React.FC<Props> = ({
         <LinearGradient
           colors={
             domColors
-              ? [domColors.primary + 'AA', domColors.secondary + 'DD', domColors.background + 'F5']
-              : ['rgba(18,18,26,0.52)', 'rgba(8,8,14,0.72)', 'rgba(6,6,12,0.88)']
+              ? [domColors.primary + 'AA', domColors.secondary + 'DD', domColors.background + 'FA']
+              : ['rgba(18,18,26,0.58)', 'rgba(8,8,14,0.82)', 'rgba(6,6,12,0.96)']
           }
           locations={[0, 0.45, 1]}
           style={StyleSheet.absoluteFillObject}
           pointerEvents="none"
         />
+
+        {/* #12 Living Ambient Glow — slow drifting/breathing color orbs */}
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: winH * 0.38,
+            left: -winW * 0.15,
+            width: winW * 0.9,
+            height: winW * 0.9,
+            borderRadius: winW * 0.45,
+            backgroundColor: (domColors?.primary || accent) + '30',
+            transform: [
+              { translateX: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-22, 34] }) },
+              { translateY: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-14, 24] }) },
+              { scale: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.12] }) },
+            ],
+            opacity: ambientDrift1.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.55, 0.88, 0.55] }),
+          }}
+        />
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            bottom: -winW * 0.18,
+            right: -winW * 0.18,
+            width: winW * 0.85,
+            height: winW * 0.85,
+            borderRadius: winW * 0.425,
+            backgroundColor: (domColors?.secondary || accent) + '2A',
+            transform: [
+              { translateX: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [24, -28] }) },
+              { translateY: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [18, -22] }) },
+              { scale: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [1.08, 0.90] }) },
+            ],
+            opacity: ambientDrift2.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.5, 0.82, 0.5] }),
+          }}
+        />
+
+        {/* #3 Full-Bleed Melted Artwork on Every Song (Cover View) */}
+        {panel === 'art' && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              height: fullBleedH,
+              overflow: 'hidden',
+            }}>
+            <Animated.View
+              style={{
+                flex: 1,
+                opacity: artSlideOpacity,
+                transform: [{ translateX: artSwipeX }, { scale: combinedArtScale }],
+              }}>
+              {isCleanArtworkURL(track.artworkURL) ? (
+                <Image
+                  source={{ uri: track.artworkURL }}
+                  style={{ width: '100%', height: '100%' }}
+                  resizeMode="cover"
+                />
+              ) : (
+                <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                  <Artwork
+                    uri={track.artworkURL}
+                    videoUri={getTrackVideoThumbUri(track)}
+                    size={Math.max(winW, fullBleedH)}
+                    radius={0}
+                    accent={accent}
+                    iconSize={84}
+                  />
+                </View>
+              )}
+            </Animated.View>
+            {/* Top status bar & grabber subtle vignette */}
+            <LinearGradient
+              colors={['rgba(0,0,0,0.44)', 'transparent']}
+              locations={[0, 1]}
+              style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 92 }}
+              pointerEvents="none"
+            />
+            {/* Seamless multi-stop bottom dissolve into dominant color backdrop */}
+            <LinearGradient
+              colors={['transparent', 'transparent', `${meltBg}99`, `${meltBg}E8`, meltBg]}
+              locations={[0, 0.40, 0.70, 0.89, 1]}
+              style={StyleSheet.absoluteFillObject}
+              pointerEvents="none"
+            />
+          </View>
+        )}
+
         <View style={styles.scrim} pointerEvents="none" />
 
         <SafeAreaView style={styles.safe}>
@@ -1603,8 +1896,8 @@ export const NowPlayingModal: React.FC<Props> = ({
                     contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
                     {syncedLines.map((line, i) => {
                       const isActive = i === activeIdx;
-                      const isPast = activeIdx >= 0 && i < activeIdx;
-                      const isNear = Math.abs(i - activeIdx) === 1;
+                      const dist = activeIdx >= 0 ? Math.abs(i - activeIdx) : 2;
+                      const depthOpacity = dist === 1 ? 0.48 : dist === 2 ? 0.28 : 0.16;
                       const rtlLine = isArabicLine(line.text);
                       return (
                         <TouchableOpacity
@@ -1628,26 +1921,27 @@ export const NowPlayingModal: React.FC<Props> = ({
                           }}
                           style={styles.lyricRow}>
                           {isActive ? (
-                            <GlowingLyricLine
-                              text={line.text}
-                              startSec={line.timeSec}
-                              endSec={syncedLines[i + 1]?.timeSec ?? total}
-                              currentTime={effectiveLyricTime}
-                              isRTL={rtlLine}
-                              fontSize={26}
-                              lineHeight={39}
-                              words={line.words}
-                            />
+                            <Animated.View style={{ transform: [{ scale: activeLyricScale }] }}>
+                              <GlowingLyricLine
+                                text={line.text}
+                                startSec={line.timeSec}
+                                endSec={syncedLines[i + 1]?.timeSec ?? total}
+                                currentTime={effectiveLyricTime}
+                                isRTL={rtlLine}
+                                fontSize={26}
+                                lineHeight={39}
+                                words={line.words}
+                              />
+                            </Animated.View>
                           ) : (
                             <Text
                               style={[
                                 styles.syncedLine,
-                                { textAlign: rtlLine ? 'right' : 'left' },
-                                isPast
-                                  ? styles.syncedLinePast
-                                  : isNear
-                                  ? styles.syncedLineNear
-                                  : styles.syncedLineFar,
+                                {
+                                  textAlign: rtlLine ? 'right' : 'left',
+                                  color: '#FFFFFF',
+                                  opacity: depthOpacity,
+                                },
                               ]}>
                               {line.text}
                             </Text>
@@ -1709,20 +2003,10 @@ export const NowPlayingModal: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Hero Artwork View (Apple Music Default) */}
+          {/* Full-Bleed Artwork Gesture Zone & Title Row (Apple Music Default) */}
           {panel === 'art' && (
             <>
-              <View {...topBarPan.panHandlers} style={[styles.artWrap, { direction: 'ltr' }]}>
-                <Animated.View
-                  style={[
-                    styles.artShadowBox,
-                    {
-                      shadowOpacity: isPlaying ? 0.48 : 0.22,
-                      transform: [{ scale: artScale }],
-                    },
-                  ]}>
-                  <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={artSize} radius={16} accent={accent} iconSize={72} />
-                </Animated.View>
+              <View {...artPanResponder.panHandlers} style={[styles.artWrap, { direction: 'ltr', flex: 1 }]}>
                 {/* Physical LEFT double-tap zone (-10s even in RTL) */}
                 <TouchableOpacity
                   activeOpacity={1}
@@ -1769,8 +2053,12 @@ export const NowPlayingModal: React.FC<Props> = ({
                 </TouchableOpacity>
               </View>
               <View style={[styles.titleRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                  <Text numberOfLines={1} style={styles.mainTitle}>{cleanTrackTitle(track.title)}</Text>
+                <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', overflow: 'hidden' }}>
+                  <MarqueeText
+                    text={cleanTrackTitle(track.title)}
+                    isRTL={isRTL}
+                    style={styles.mainTitle}
+                  />
                   <Text numberOfLines={1} style={styles.mainSub}>
                     {track.artist || ''}
                   </Text>
@@ -1838,13 +2126,18 @@ export const NowPlayingModal: React.FC<Props> = ({
                     <TouchableOpacity
                       onPress={() => onSelectTrack(item)}
                       style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
-                      <Artwork uri={item.artworkURL} videoUri={getTrackVideoThumbUri(item)} size={44} radius={8} accent={accent} iconSize={16} />
+                      <View style={{ position: 'relative' }}>
+                        <Artwork uri={item.artworkURL} videoUri={getTrackVideoThumbUri(item)} size={44} radius={8} accent={accent} iconSize={16} />
+                        {idx === currentIndex && (
+                          <LiveEqOverlay isPlaying={isPlaying} radius={8} barHeight={14} barWidth={2.5} />
+                        )}
+                      </View>
                       <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
                         <Text
                           numberOfLines={1}
                           style={{
                             color: idx === currentIndex ? '#FFFFFF' : '#DDDDDD',
-                            fontWeight: idx === currentIndex ? '800' : '500',
+                            fontWeight: idx === currentIndex ? '700' : '500',
                             fontSize: 15,
                           }}>
                           {cleanTrackTitle(item.title)}
@@ -1899,9 +2192,11 @@ export const NowPlayingModal: React.FC<Props> = ({
               onResponderRelease={handleScrubCommit}
               onResponderTerminate={handleScrubCommit}
               style={styles.barTouch}>
-              <View style={[styles.barTrack, scrubPreview !== null && { height: 8, borderRadius: 4 }]} pointerEvents="none">
-                <View style={[styles.barFill, scrubPreview !== null && { height: 8, borderRadius: 4 }, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
-              </View>
+              <Animated.View
+                style={[styles.barTrack, { transform: [{ scaleY: scrubThickAnim }] }]}
+                pointerEvents="none">
+                <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
+              </Animated.View>
             </View>
             <View style={[styles.timeRow, { direction: 'ltr' }]}>
               <Text style={styles.timeTxt}>{fmtTime(shownTime)}</Text>
@@ -1924,7 +2219,7 @@ export const NowPlayingModal: React.FC<Props> = ({
               activeOpacity={1}
               onPressIn={() => pressSpringIn(prevScale)}
               onPressOut={() => pressSpringOut(prevScale)}
-              onPress={() => { hapticTap('light'); onPrev(); }}
+              onPress={() => { lastSwipeDirRef.current = -1; hapticTap('light'); onPrev(); }}
               hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
               accessibilityLabel="Previous"
               style={styles.transportBtn}>
@@ -1940,15 +2235,49 @@ export const NowPlayingModal: React.FC<Props> = ({
               hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
               accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
               style={styles.transportPlayBtn}>
-              <Animated.View style={{ transform: [{ scale: playScale }] }}>
-                {isPlaying ? <PauseIcon size={38} color="#FFFFFF" /> : <PlayIcon size={38} color="#FFFFFF" />}
+              <Animated.View style={{ width: 42, height: 42, alignItems: 'center', justifyContent: 'center', transform: [{ scale: playScale }] }}>
+                <Animated.View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    opacity: playMorphAnim,
+                    transform: [
+                      {
+                        scale: playMorphAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [0.65, 1],
+                        }),
+                      },
+                    ],
+                  }}>
+                  <PauseIcon size={38} color="#FFFFFF" />
+                </Animated.View>
+                <Animated.View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    opacity: playMorphAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 0],
+                    }),
+                    transform: [
+                      {
+                        scale: playMorphAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [1, 0.65],
+                        }),
+                      },
+                    ],
+                  }}>
+                  <PlayIcon size={38} color="#FFFFFF" />
+                </Animated.View>
               </Animated.View>
             </TouchableOpacity>
             <TouchableOpacity
               activeOpacity={1}
               onPressIn={() => pressSpringIn(nextScale)}
               onPressOut={() => pressSpringOut(nextScale)}
-              onPress={() => { hapticTap('light'); onNext(); }}
+              onPress={() => { lastSwipeDirRef.current = 1; hapticTap('light'); onNext(); }}
               hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
               accessibilityLabel="Next"
               style={styles.transportBtn}>
@@ -1958,12 +2287,20 @@ export const NowPlayingModal: React.FC<Props> = ({
             </TouchableOpacity>
           </View>
 
-          {/* Native iOS Volume Slider (MPVolumeView, Strict LTR) */}
+          {/* Native iOS Volume Slider (MPVolumeView, Strict LTR) with #19 Volume Icon Pop */}
           {IDVolumeSliderView ? (
-            <View style={[styles.volumeRow, { direction: 'ltr' }]}>
-              <VolumeLowSvgIcon size={15} color="rgba(255,255,255,0.68)" />
+            <View
+              onTouchStart={() => triggerVolIconPop(true)}
+              onTouchEnd={() => triggerVolIconPop(false)}
+              onTouchCancel={() => triggerVolIconPop(false)}
+              style={[styles.volumeRow, { direction: 'ltr' }]}>
+              <Animated.View style={{ transform: [{ scale: volIconScale }] }}>
+                <VolumeLowSvgIcon size={15} color="rgba(255,255,255,0.72)" />
+              </Animated.View>
               <IDVolumeSliderView style={styles.volumeSlider} tintColor="#FFFFFF" />
-              <VolumeHighSvgIcon size={16} color="rgba(255,255,255,0.68)" />
+              <Animated.View style={{ transform: [{ scale: volIconScale }] }}>
+                <VolumeHighSvgIcon size={16} color="rgba(255,255,255,0.72)" />
+              </Animated.View>
             </View>
           ) : null}
 

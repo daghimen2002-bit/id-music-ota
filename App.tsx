@@ -29,6 +29,7 @@ import {
 } from 'react-native';
 import { Artwork } from './src/components/Artwork';
 import { LiquidGlassLayer, SpringPressable } from './src/components/LiquidGlass';
+import { MarqueeText } from './src/components/MarqueeText';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
@@ -387,20 +388,11 @@ function AppInner() {
     return () => clearTimeout(t);
   }, [bootSplashReady]);
   const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
-  const [faceIdEnabled, setFaceIdEnabled] = useState<boolean>(() => {
-    try {
-      return FastKV.getString('idmusic_faceid_lock_v1') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [appLocked, setAppLocked] = useState<boolean>(() => {
-    try {
-      return FastKV.getString('idmusic_faceid_lock_v1') === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [faceIdEnabled] = useState<boolean>(false);
+  const [appLocked, setAppLocked] = useState<boolean>(false);
+  useEffect(() => {
+    try { FastKV.set('idmusic_faceid_lock_v1', '0'); } catch {}
+  }, []);
   const [faceIdBusy, setFaceIdBusy] = useState(false);
   const faceIdBgAtRef = useRef<number>(0);
 
@@ -630,12 +622,49 @@ function AppInner() {
     [collapseAnim],
   );
 
+  const headerCollapsedAnim = useRef(new Animated.Value(0)).current;
+  const headerCollapsedRef = useRef(false);
+  const setHeaderCollapsed = useCallback(
+    (collapsed: boolean) => {
+      if (headerCollapsedRef.current === collapsed) return;
+      headerCollapsedRef.current = collapsed;
+      Animated.timing(headerCollapsedAnim, {
+        toValue: collapsed ? 1 : 0,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    },
+    [headerCollapsedAnim],
+  );
+
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchCancelAnim = useRef(new Animated.Value(0)).current;
+  const setSearchBarFocused = useCallback(
+    (focused: boolean) => {
+      setSearchFocused(focused);
+      Animated.spring(searchCancelAnim, {
+        toValue: focused ? 1 : 0,
+        damping: 20,
+        stiffness: 280,
+        mass: 0.7,
+        useNativeDriver: true,
+      }).start();
+    },
+    [searchCancelAnim],
+  );
+
   const handleMainScroll = useCallback(
     (e: any) => {
       const y = Number(e?.nativeEvent?.contentOffset?.y ?? 0);
       if (!Number.isFinite(y)) return;
       const prevY = lastScrollYRef.current;
       lastScrollYRef.current = y;
+      if (y > 42) {
+        setHeaderCollapsed(true);
+      } else if (y <= 20) {
+        setHeaderCollapsed(false);
+      }
       if (y <= 16) {
         setBottomBarCollapsed(false);
       } else if (y > 42 && y - prevY > 8) {
@@ -644,7 +673,7 @@ function AppInner() {
         setBottomBarCollapsed(false);
       }
     },
-    [setBottomBarCollapsed],
+    [setBottomBarCollapsed, setHeaderCollapsed],
   );
 
   const handleTabPress = useCallback(
@@ -652,6 +681,7 @@ function AppInner() {
       const sameTab = tab === targetTab;
       lastScrollYRef.current = 0;
       setBottomBarCollapsed(false);
+      setHeaderCollapsed(false);
       if (!sameTab) {
         dismissAllInputs();
       }
@@ -962,11 +992,29 @@ function AppInner() {
     duration?: number;
     at: number;
   } | null>(null);
+  const toastAnim = useRef(new Animated.Value(0)).current;
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
+    toastAnim.setValue(0);
+    Animated.spring(toastAnim, {
+      toValue: 1,
+      damping: 18,
+      stiffness: 300,
+      mass: 0.65,
+      useNativeDriver: true,
+    }).start();
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToastMsg(null), 2600);
-  }, []);
+    toastTimerRef.current = setTimeout(() => {
+      Animated.timing(toastAnim, {
+        toValue: 0,
+        duration: 180,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) setToastMsg(null);
+      });
+    }, 1600);
+  }, [toastAnim]);
   const [showStats, setShowStats] = useState(false);
   const [pinnedTracks, setPinnedTracks] = useState<Track[]>([]);
   const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>(() => readInitialSpeedDialSync());
@@ -1005,12 +1053,11 @@ function AppInner() {
   const TAB_BAR_BOTTOM_OFFSET = isTablet ? 16 : winH >= 812 ? 22 : 10;
   const MINI_BOTTOM_OFFSET = TAB_BAR_BOTTOM_OFFSET + TAB_BAR_HEIGHT + 8;
   const { isDark, colors, accentColor, setOverrideAccent } = useAppTheme();
-  const [dynamicAccent, setDynamicAccent] = useState<boolean>(() => {
-    try { return FastKV.getString('idmusic_dynamic_accent_v1') === '1'; } catch { return false; }
-  });
+  const dynamicAccent = true;
   const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
   const [geminiKeyVisible, setGeminiKeyVisible] = useState(false);
   const [geminiKeySaved, setGeminiKeySaved] = useState(false);
+  const [geminiEditing, setGeminiEditing] = useState(false);
   const [geminiSavedFlash, setGeminiSavedFlash] = useState(false);
   const geminiSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [lyricsIndexRev, setLyricsIndexRev] = useState(0);
@@ -1024,23 +1071,9 @@ function AppInner() {
       })
       .catch(() => {});
   }, []);
-  const [crossfadeSec, setCrossfadeSec] = useState<0 | 3 | 5>(() => {
-    try {
-      const v = Number(FastKV.getString('idmusic_crossfade_sec_v1'));
-      return v === 3 || v === 5 ? v : 0;
-    } catch {
-      return 0;
-    }
-  });
-  const crossfadeSecRef = useRef<0 | 3 | 5>(crossfadeSec);
+  const crossfadeSecRef = useRef<number>(3);
+  const isAutoTransitionRef = useRef<boolean>(false);
   const lastFadeVolRef = useRef<number>(1);
-  useEffect(() => {
-    crossfadeSecRef.current = crossfadeSec;
-    if (crossfadeSec === 0 && lastFadeVolRef.current !== 1) {
-      lastFadeVolRef.current = 1;
-      try { NativeAudio.setVolume?.(1); } catch {}
-    }
-  }, [crossfadeSec]);
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const theme = useMemo(
     () => ({
@@ -2585,21 +2618,26 @@ function AppInner() {
               lastTimeValRef.current = ev.currentTime;
               emitPlaybackTime(ev.currentTime);
             }
-            // #10 Smart Fade (smooth single-player Fade Out / Fade In via IDAudioPlayer.setVolume)
+            // Smart Fade — smooth fade-out near track end & fade-in ONLY on song-to-song auto-transition
             const fadeSec = crossfadeSecRef.current;
             const totalDur = durationRef.current;
-            if (fadeSec > 0 && totalDur > fadeSec * 2 + 2 && repeatRef.current !== 'one' && isPlayingRef.current) {
-              const fadeInDur = Math.min(2.2, fadeSec * 0.6);
+            if (fadeSec > 0 && totalDur > 15 && repeatRef.current !== 'one' && isPlayingRef.current) {
+              const fadeInDur = 1.6;
               let targetVol = 1;
-              if (ev.currentTime < fadeInDur) {
-                targetVol = 0.15 + 0.85 * (ev.currentTime / fadeInDur);
-              } else if (ev.currentTime > totalDur - fadeSec) {
-                const rem = Math.max(0, totalDur - ev.currentTime);
-                targetVol = 0.12 + 0.88 * (rem / fadeSec);
+              if (isAutoTransitionRef.current && ev.currentTime < fadeInDur) {
+                targetVol = 0.18 + 0.82 * (ev.currentTime / fadeInDur);
+              } else {
+                if (isAutoTransitionRef.current && ev.currentTime >= fadeInDur) {
+                  isAutoTransitionRef.current = false;
+                }
+                if (ev.currentTime > totalDur - fadeSec) {
+                  const rem = Math.max(0, totalDur - ev.currentTime);
+                  targetVol = 0.15 + 0.85 * (rem / fadeSec);
+                }
               }
               if (Math.abs(targetVol - lastFadeVolRef.current) >= 0.04) {
                 lastFadeVolRef.current = targetVol;
-                try { NativeAudio.setVolume?.(Math.max(0.05, Math.min(1, targetVol))); } catch {}
+                try { NativeAudio.setVolume?.(Math.max(0.08, Math.min(1, targetVol))); } catch {}
               }
             } else if (lastFadeVolRef.current !== 1) {
               lastFadeVolRef.current = 1;
@@ -2623,8 +2661,10 @@ function AppInner() {
           lastTrackEndRef.current = now;
           const ct = currentTrackRef.current;
           if (repeatRef.current === 'one' && ct) {
+            isAutoTransitionRef.current = false;
             playTrackRef.current?.(ct, undefined, { silent: true });
           } else {
+            isAutoTransitionRef.current = true;
             playNextRef.current?.();
           }
         }),
@@ -3044,6 +3084,42 @@ function AppInner() {
       wifiSubs.forEach((x) => x?.remove?.());
     };
   }, [persist, showToast]);
+
+  // Silent background refresh of YouTube Music history on foreground (throttled to 10 min)
+  const lastYtmBgSyncRef = useRef<number>(Date.now());
+  useEffect(() => {
+    if (!ytmConnected || ytmAuthExpired) return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') return;
+      const now = Date.now();
+      if (now - lastYtmBgSyncRef.current < 10 * 60 * 1000) return;
+      lastYtmBgSyncRef.current = now;
+      fetchYouTubeMusicPersonalTracks(27)
+        .then(({ history, home, status, reason, historyCount }) => {
+          setYtmDiagReason(reason || '');
+          if (status === 'expired') {
+            setYtmAuthExpired(true);
+            return;
+          }
+          if (status === 'ok') {
+            setYtmAuthExpired(false);
+            const combined: Track[] = [];
+            const seen = new Set<string>();
+            for (const t of [...home, ...history]) {
+              if (!t?.id || seen.has(t.id)) continue;
+              seen.add(t.id);
+              combined.push(t);
+            }
+            if (combined.length > 0) {
+              setYtmPersonalTracks(combined);
+              setYtmSyncCount(historyCount || combined.length);
+            }
+          }
+        })
+        .catch(() => {});
+    });
+    return () => sub.remove();
+  }, [ytmConnected, ytmAuthExpired]);
 
   // v3: Keep downloaded My Files indexed in iOS CoreSpotlight
   useEffect(() => {
@@ -4179,6 +4255,7 @@ function AppInner() {
 
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const handlePullToRefresh = useCallback(async () => {
+    try { NativeHaptics?.impact?.('light'); } catch {}
     setPullRefreshing(true);
     try {
       await Promise.all([loadHome(), refreshSpeedDial(true)]);
@@ -4862,12 +4939,14 @@ function AppInner() {
         key={tr.id}
         track={tr}
         isCurrent={currentTrack?.id === tr.id}
+        isPlaying={isPlaying}
         isFavorite={isFav(tr.id)}
         isDownloaded={isTrackDownloaded(tr)}
         dlProgress={dlProgress[tr.id]}
         accent={theme.accent}
         isRTL={isRTL}
         indexNumber={numbered ? i + 1 : undefined}
+        staggerIndex={i < 10 ? i : undefined}
         selectMode={inSelectMode}
         selected={Boolean(selectedSet?.has(tr.id))}
         cardStyle={cardStyle}
@@ -4877,6 +4956,7 @@ function AppInner() {
             return;
           }
           onBeforePlay?.(tr);
+          isAutoTransitionRef.current = false;
           playTrack(tr, tracks);
         }}
         onOpenMenu={() => openTrackMenu(tr)}
@@ -4902,7 +4982,11 @@ function AppInner() {
         {tracks.map((t) => (
           <SpringPressable
             key={t.id}
-            onPress={() => playTrack(t, tracks)}
+            pressScale={0.96}
+            onPress={() => {
+              isAutoTransitionRef.current = false;
+              playTrack(t, tracks);
+            }}
             style={{ width: 144 }}>
             <View style={{ position: 'relative' }}>
               <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={144} radius={13} accent={theme.accent} iconSize={30} />
@@ -4927,47 +5011,101 @@ function AppInner() {
     </View>
   );
 
-  const mb = (storageBytes / (1024 * 1024)).toFixed(1) + ' MB';
   const unreadCount = otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? 1 : 0;
   const listBottomPad = (currentTrack || activeYTTrack || activeLocalVideo) ? 184 : 118;
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <AcrylicBackdrop themeStyle={state.themeStyle} accent={theme.accent} />
-      <SafeAreaView style={{ backgroundColor: 'transparent' }}>
+      <SafeAreaView style={{ backgroundColor: 'transparent', zIndex: 20 }}>
         <StatusBar barStyle={colors.statusBar} />
+        {tab !== 'search' && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFillObject,
+              {
+                opacity: headerCollapsedAnim,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(60,60,67,0.14)',
+                overflow: 'hidden',
+              },
+            ]}>
+            <LiquidGlassLayer isDark={isDark} radius={0} variant="sheet" />
+          </Animated.View>
+        )}
 
         {/* Top Header (hidden on Search tab so Search pill bar sits cleanly at top) */}
-        {tab !== 'search' && (
-        <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: isTablet ? 24 : 16 }]}>
-          {tab === 'home' ? (
-            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 9 }}>
-              <View
-                style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 15,
-                  backgroundColor: theme.accent,
-                  borderWidth: colors.accentBtnBorder !== 'transparent' ? 1 : 0,
-                  borderColor: colors.accentBtnBorder,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}>
-                <PlayIcon size={12} color={colors.accentContrast} />
-              </View>
-              <Text style={[styles.headerTitle, { fontSize: 28, fontWeight: '700', letterSpacing: -0.5 }]}>
-                Music
-              </Text>
-            </View>
-          ) : (
-            <Text style={styles.headerTitle}>
-              {tab === 'browse'
+        {tab !== 'search' && (() => {
+          const pageTitle =
+            tab === 'home'
+              ? (isRTL ? 'الرئيسية' : 'Home')
+              : tab === 'browse'
                 ? (isRTL ? 'الفيديوهات' : 'Videos')
                 : tab === 'settings'
                   ? s.settings
-                  : s.tabLibrary}
+                  : s.tabLibrary;
+          return (
+        <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: isTablet ? 24 : 16, position: 'relative' }]}>
+          <Animated.Text
+            style={[
+              styles.headerTitle,
+              {
+                opacity: headerCollapsedAnim.interpolate({
+                  inputRange: [0, 0.75, 1],
+                  outputRange: [1, 0, 0],
+                }),
+                transform: [
+                  {
+                    translateY: headerCollapsedAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0, -8],
+                    }),
+                  },
+                  {
+                    scale: headerCollapsedAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 0.94],
+                    }),
+                  },
+                ],
+              },
+            ]}>
+            {pageTitle}
+          </Animated.Text>
+
+          {/* Centered Compact Title when collapsed on scroll */}
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: 64,
+              right: 64,
+              top: 0,
+              bottom: 0,
+              alignItems: 'center',
+              justifyContent: 'center',
+              opacity: headerCollapsedAnim,
+              transform: [
+                {
+                  translateY: headerCollapsedAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [6, 0],
+                  }),
+                },
+              ],
+            }}>
+            <Text
+              numberOfLines={1}
+              style={{
+                color: colors.text,
+                fontSize: 17,
+                fontWeight: '600',
+                letterSpacing: -0.3,
+              }}>
+              {pageTitle}
             </Text>
-          )}
+          </Animated.View>
 
           <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
             {tab === 'home' && (
@@ -5044,7 +5182,8 @@ function AppInner() {
             </TouchableOpacity>
           </View>
         </View>
-        )}
+          );
+        })()}
       </SafeAreaView>
 
       {/* Main Content (extends edge-to-edge to bottom: 0 behind floating bars) */}
@@ -5815,7 +5954,7 @@ function AppInner() {
         <View style={{ flex: 1, display: tab === 'search' ? 'flex' : 'none' }}>
           <SafeAreaView style={{ flex: 1, paddingTop: Platform.OS === 'ios' ? 4 : 12 }}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-              {/* YouTube Music–style Search Pill Bar */}
+              {/* iOS 26 Morphing Liquid Glass Search Pill Bar */}
               <View
                 style={{
                   paddingHorizontal: 16,
@@ -5824,9 +5963,13 @@ function AppInner() {
                   width: '100%',
                   maxWidth: contentMaxW,
                   alignSelf: 'center',
+                  flexDirection: isRTL ? 'row-reverse' : 'row',
+                  alignItems: 'center',
+                  gap: 8,
                 }}>
                 <View
                   style={{
+                    flex: 1,
                     flexDirection: isRTL ? 'row-reverse' : 'row',
                     alignItems: 'center',
                     height: 46,
@@ -5847,6 +5990,10 @@ function AppInner() {
                   <TextInput
                     ref={searchInputRef}
                     value={query}
+                    onFocus={() => setSearchBarFocused(true)}
+                    onBlur={() => {
+                      if (!query.trim()) setSearchBarFocused(false);
+                    }}
                     onChangeText={(t) => {
                       setQuery(t);
                       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -5903,6 +6050,41 @@ function AppInner() {
                     </TouchableOpacity>
                   )}
                 </View>
+
+                {(searchFocused || query.length > 0) && (
+                  <Animated.View
+                    style={{
+                      opacity: searchCancelAnim,
+                      transform: [
+                        {
+                          translateX: searchCancelAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [isRTL ? -18 : 18, 0],
+                          }),
+                        },
+                      ],
+                    }}>
+                    <TouchableOpacity
+                      activeOpacity={0.72}
+                      onPress={() => {
+                        triggerTapHaptic();
+                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                        setQuery('');
+                        setHasSearched(false);
+                        setSearchResults([]);
+                        setYtSearchErr(null);
+                        searchInputRef.current?.blur();
+                        Keyboard.dismiss();
+                        setSearchBarFocused(false);
+                      }}
+                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                      style={{ paddingHorizontal: 4, paddingVertical: 8 }}>
+                      <Text style={{ color: theme.accent, fontSize: 15.5, fontWeight: '500' }}>
+                        {s.cancel}
+                      </Text>
+                    </TouchableOpacity>
+                  </Animated.View>
+                )}
               </View>
 
               <ScrollView
@@ -6251,83 +6433,76 @@ function AppInner() {
               maxWidth: contentMaxW,
               alignSelf: 'center',
             }}>
-            {/* 1. Profile / iD Music Account Hero Card */}
+            {/* 1. Profile / iD Music Account Row (Inline compact Sign Out pill) */}
             <View>
               <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
                 {isRTL ? 'الحساب' : 'Account'}
               </Text>
-              <View style={[styles.setCard, { overflow: 'hidden', padding: 16, gap: 14 }]}>
+              <View style={[styles.setCard, { overflow: 'hidden', padding: 14, gap: 10 }]}>
                 {cloudSession ? (
-                  <>
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 13 }}>
-                      <View
-                        style={{
-                          width: 54,
-                          height: 54,
-                          borderRadius: 27,
-                          overflow: 'hidden',
-                          backgroundColor: theme.accent + (isDark ? '33' : '1F'),
-                          borderWidth: 2,
-                          borderColor: theme.accent + '66',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}>
-                        {cloudSession.photoURL && /^https?:\/\//i.test(cloudSession.photoURL) ? (
-                          <Image
-                            source={{ uri: cloudSession.photoURL }}
-                            style={{ width: 54, height: 54, borderRadius: 27 }}
-                            resizeMode="cover"
-                          />
-                        ) : (
-                          <Text style={{ color: isDark ? '#FFFFFF' : theme.accent, fontSize: 19, fontWeight: '800', letterSpacing: 0.5 }}>
-                            {(cloudSession.displayName || cloudSession.email || 'ID')
-                              .trim()
-                              .split(/\s+/)
-                              .slice(0, 2)
-                              .map((w) => w[0]?.toUpperCase() || '')
-                              .join('') || 'ID'}
-                          </Text>
-                        )}
-                      </View>
-                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <Text numberOfLines={1} style={{ color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2 }}>
-                          {cloudSession.displayName}
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12 }}>
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 23,
+                        overflow: 'hidden',
+                        backgroundColor: theme.accent + (isDark ? '33' : '1F'),
+                        borderWidth: 1.5,
+                        borderColor: theme.accent + '66',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}>
+                      {cloudSession.photoURL && /^https?:\/\//i.test(cloudSession.photoURL) ? (
+                        <Image
+                          source={{ uri: cloudSession.photoURL }}
+                          style={{ width: 46, height: 46, borderRadius: 23 }}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <Text style={{ color: isDark ? '#FFFFFF' : theme.accent, fontSize: 17, fontWeight: '700', letterSpacing: 0.4 }}>
+                          {(cloudSession.displayName || cloudSession.email || 'ID')
+                            .trim()
+                            .split(/\s+/)
+                            .slice(0, 2)
+                            .map((w) => w[0]?.toUpperCase() || '')
+                            .join('') || 'ID'}
                         </Text>
-                        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
-                          {cloudSession.email}
-                        </Text>
-                      </View>
+                      )}
                     </View>
-
-                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)' }} />
-
-                    <TouchableOpacity
-                      activeOpacity={0.78}
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
+                      <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, fontWeight: '600', letterSpacing: -0.25 }}>
+                        {cloudSession.displayName}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13, marginTop: 1 }}>
+                        {cloudSession.email}
+                      </Text>
+                    </View>
+                    <SpringPressable
+                      pressScale={0.94}
                       onPress={async () => {
                         await saveCloudSession(null);
                         setCloudSession(null);
                         setCloudMsg(null);
                       }}
                       style={{
-                        width: '100%',
-                        paddingVertical: 10.5,
-                        borderRadius: 14,
-                        borderCurve: 'continuous',
-                        backgroundColor: isDark ? 'rgba(255,69,58,0.14)' : 'rgba(239,68,68,0.09)',
-                        alignItems: 'center',
-                        justifyContent: 'center',
+                        paddingHorizontal: 12,
+                        paddingVertical: 6.5,
+                        borderRadius: 999,
+                        backgroundColor: isDark ? 'rgba(255,69,58,0.16)' : 'rgba(255,59,48,0.10)',
+                        flexShrink: 0,
                       }}>
-                      <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 14.5 }}>
-                        {isRTL ? 'تسجيل الخروج' : 'Sign Out'}
+                      <Text style={{ color: isDark ? '#FF453A' : '#FF3B30', fontWeight: '600', fontSize: 13 }}>
+                        {isRTL ? 'خروج' : 'Sign Out'}
                       </Text>
-                    </TouchableOpacity>
-                  </>
+                    </SpringPressable>
+                  </View>
                 ) : (
                   <>
-                    <TouchableOpacity
+                    <SpringPressable
+                      pressScale={0.97}
                       disabled={cloudBusy}
-                      activeOpacity={0.85}
                       onPress={() => {
                         setCloudMsg(null);
                         lastTriedCodeRef.current = '';
@@ -6358,7 +6533,7 @@ function AppInner() {
                           ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
                           : isRTL ? 'تسجيل الدخول عبر Google' : 'Log in by Google'}
                       </Text>
-                    </TouchableOpacity>
+                    </SpringPressable>
 
                     {awaitingGoogleAuth && !cloudBusy && (
                       <View style={{ gap: 8 }}>
@@ -6407,199 +6582,60 @@ function AppInner() {
               </View>
             </View>
 
-            {/* 2. Language */}
+            {/* 2. Language — Sleek Segmented Pill (ع | EN) */}
             <View>
               <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
                 {s.language}
               </Text>
-              <View style={[styles.setCard, { overflow: 'hidden', padding: 0, gap: 0 }]}>
-                {(['ar', 'en'] as AppLang[]).map((l, idx) => {
+              <View
+                style={[
+                  styles.setCard,
+                  {
+                    padding: 4,
+                    borderRadius: 16,
+                    borderCurve: 'continuous',
+                    flexDirection: 'row',
+                    direction: 'ltr',
+                    gap: 4,
+                  },
+                ]}>
+                {(['ar', 'en'] as AppLang[]).map((l) => {
                   const selected = state.language === l;
                   return (
-                    <React.Fragment key={l}>
-                      {idx > 0 && (
-                        <View
-                          style={{
-                            height: StyleSheet.hairlineWidth,
-                            backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)',
-                            marginLeft: isRTL ? 14 : 48,
-                            marginRight: isRTL ? 48 : 14,
-                          }}
-                        />
-                      )}
-                      <TouchableOpacity
-                        activeOpacity={0.72}
-                        onPress={() => persist((prev) => ({ ...prev, language: l }))}
+                    <TouchableOpacity
+                      key={l}
+                      activeOpacity={0.78}
+                      onPress={() => {
+                        try { NativeHaptics?.selection?.(); } catch {}
+                        persist((prev) => ({ ...prev, language: l }));
+                      }}
+                      style={{
+                        flex: 1,
+                        height: 38,
+                        borderRadius: 12,
+                        borderCurve: 'continuous',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: selected
+                          ? theme.accent
+                          : 'transparent',
+                      }}>
+                      <Text
                         style={{
-                          flexDirection: isRTL ? 'row-reverse' : 'row',
-                          alignItems: 'center',
-                          gap: 12,
-                          paddingHorizontal: 14,
-                          paddingVertical: 12,
+                          color: selected ? colors.accentContrast : colors.textSecondary,
+                          fontSize: l === 'ar' ? 16 : 14.5,
+                          fontWeight: selected ? '700' : '600',
+                          letterSpacing: l === 'en' ? 0.4 : 0,
                         }}>
-                        <SettingsIconBadge size={24}>
-                          <Text style={{ color: selected ? theme.accent : colors.textSecondary, fontSize: l === 'ar' ? 14.5 : 12, fontWeight: '600' }}>
-                            {l === 'ar' ? 'ع' : 'EN'}
-                          </Text>
-                        </SettingsIconBadge>
-                        <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                          {l === 'ar' ? 'العربية' : 'English'}
-                        </Text>
-                        {selected ? <CheckIcon size={18} color={theme.accent} /> : null}
-                      </TouchableOpacity>
-                    </React.Fragment>
+                        {l === 'ar' ? 'ع' : 'EN'}
+                      </Text>
+                    </TouchableOpacity>
                   );
                 })}
               </View>
             </View>
 
-            {/* 3. Storage & Downloads */}
-            <View>
-              <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
-                {s.storage}
-              </Text>
-              <View style={[styles.setCard, { overflow: 'hidden', padding: 0, gap: 0 }]}>
-                <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                  <SettingsIconBadge size={24}>
-                    <HardDriveIcon size={20} color={colors.textSecondary} />
-                  </SettingsIconBadge>
-                  <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                    {s.usedSpace}
-                  </Text>
-                  <Text style={{ color: colors.textMuted, fontSize: 14, fontWeight: '400' }}>{mb}</Text>
-                </View>
-
-                {NativeFileSystem?.zipPaths ? (
-                  <>
-                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                    <TouchableOpacity
-                      disabled={backingUp}
-                      activeOpacity={0.72}
-                      onPress={async () => {
-                        if (backingUp) return;
-                        setBackingUp(true);
-                        try {
-                          const dlDir = (downloadsDirRef.current || (await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
-                          if (dlDir) {
-                            const outZip = `${dlDir}/../IDMusic-Backup.zip`;
-                            const res = await NativeFileSystem.zipPaths([dlDir], outZip);
-                            const zipPath = res?.outputPath || res?.path || outZip;
-                            if (NativeShare?.shareAudioWithTitle) {
-                              await NativeShare.shareAudioWithTitle(zipPath, 'IDMusic-Backup', '');
-                            } else {
-                              await Share.share({ url: `file://${encodeURI(zipPath)}`, title: 'IDMusic-Backup.zip' });
-                            }
-                          }
-                        } catch {
-                          showToast(isRTL ? 'تعذّر إنشاء النسخة الاحتياطية' : 'Backup failed');
-                        } finally {
-                          setBackingUp(false);
-                        }
-                      }}
-                      style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                      <SettingsIconBadge size={24}>
-                        <ArchiveIcon size={20} color={colors.textSecondary} />
-                      </SettingsIconBadge>
-                      <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                        {backingUp
-                          ? (isRTL ? 'جاري إنشاء نسخة احتياطية...' : 'Creating backup ZIP...')
-                          : (isRTL ? 'نسخ احتياطي للمكتبة (ZIP)' : 'Backup Library (ZIP)')}
-                      </Text>
-                      <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
-                    </TouchableOpacity>
-                  </>
-                ) : null}
-
-                {NativeFileSystem?.clearCache ? (
-                  <>
-                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                    <TouchableOpacity
-                      activeOpacity={0.72}
-                      onPress={async () => {
-                        try {
-                          await NativeFileSystem.clearCache();
-                          const usage = NativeFileSystem.getStorageUsage
-                            ? await NativeFileSystem.getStorageUsage()
-                            : null;
-                          if (typeof usage?.totalBytes === 'number') setStorageBytes(usage.totalBytes);
-                          else setStorageBytes(await NativeStorage.getStorageUsage());
-                          showToast(isRTL ? 'تم تنظيف الذاكرة المؤقتة' : 'Cache cleared');
-                        } catch {}
-                      }}
-                      style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                      <SettingsIconBadge size={24}>
-                        <SparklesSvgIcon size={20} color={colors.textSecondary} />
-                      </SettingsIconBadge>
-                      <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                        {isRTL ? 'تنظيف الذاكرة المؤقتة (Cache)' : 'Clear Temporary Cache'}
-                      </Text>
-                      <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
-                    </TouchableOpacity>
-                  </>
-                ) : null}
-
-                <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                <TouchableOpacity
-                  activeOpacity={0.72}
-                  onPress={() => {
-                    Alert.alert(
-                      isRTL ? 'حذف جميع التنزيلات؟' : 'Delete All Downloads?',
-                      isRTL
-                        ? 'سيتم حذف جميع الأغاني المحمّلة نهائياً من هذا الجهاز.'
-                        : 'All downloaded audio files will be permanently deleted from this device.',
-                      [
-                        { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
-                        {
-                          text: isRTL ? 'حذف الكل' : 'Delete All',
-                          style: 'destructive',
-                          onPress: async () => {
-                            const cur = currentTrackRef.current;
-                            if (cur && (cur.localPath || cur.localFileName || cur.isOffline)) {
-                              try { NativeAudio.pause(); } catch {}
-                              isPlayingRef.current = false;
-                              setIsPlaying(false);
-                              currentTrackRef.current = null;
-                              setCurrentTrack(null);
-                              setShowNowPlaying(false);
-                              emitPlaybackTime(0);
-                              setDuration(0);
-                            }
-                            await NativeStorage.deleteAllDownloads();
-                            const keepOnlineOrStrip = (list: Track[]): Track[] =>
-                              list
-                                .map((x): Track | null => {
-                                  const hasOnline = Boolean(x.youtubeVideoId || (x.streamURL && !x.streamURL.startsWith('file://')));
-                                  if (!hasOnline) return null;
-                                  return { ...x, localPath: undefined, localFileName: undefined, isOffline: false };
-                                })
-                                .filter((x): x is Track => Boolean(x));
-                            persist((prev) => ({
-                              ...prev,
-                              offlineTracks: prev.offlineTracks.filter((x) => Boolean(x.streamURL && !x.streamURL.startsWith('file://'))),
-                              recentlyPlayed: keepOnlineOrStrip(prev.recentlyPlayed),
-                              favorites: keepOnlineOrStrip(prev.favorites),
-                              recentSearchTracks: keepOnlineOrStrip(prev.recentSearchTracks || []),
-                              playlists: prev.playlists.map((pl) => ({ ...pl, tracks: keepOnlineOrStrip(pl.tracks) })),
-                            }));
-                            setSpeedDialTracks((prev) => keepOnlineOrStrip(prev));
-                            setStorageBytes(0);
-                          },
-                        },
-                      ],
-                    );
-                  }}
-                  style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                  <SettingsIconBadge size={24}>
-                    <TrashSvgIcon size={20} color={isDark ? '#FF453A' : '#FF3B30'} />
-                  </SettingsIconBadge>
-                  <Text style={{ flex: 1, color: isDark ? '#FF453A' : '#FF3B30', fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                    {s.clearDownloads}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            {/* 5. Power Tools (v3) */}
+            {/* 3. Power Tools (Ultra-Clean Apple Music Grouped List) */}
             {(NativeWifiTransfer || NativeYouTubeAuth || NativeSystem) ? (
               <View>
                 <Text style={[styles.setHead, { paddingHorizontal: 6, marginBottom: 8, textAlign: isRTL ? 'right' : 'left' }]}>
@@ -6608,7 +6644,7 @@ function AppInner() {
                 <View style={[styles.setCard, { backgroundColor: 'transparent', overflow: 'hidden', padding: 0, gap: 0 }]}>
                   <LiquidGlassLayer isDark={isDark} radius={22} variant="card" />
                   {NativeWifiTransfer ? (
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 52, paddingVertical: 10 }}>
                       <SettingsIconBadge size={24}>
                         <WifiSvgIcon size={20} color={colors.textSecondary} />
                       </SettingsIconBadge>
@@ -6616,16 +6652,15 @@ function AppInner() {
                         <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
                           {isRTL ? 'نقل عبر Wi-Fi' : 'Wi-Fi File Transfer'}
                         </Text>
-                        <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
-                          {wifiRunning && wifiUrl
-                            ? wifiUrl
-                            : isRTL
-                            ? 'ارفع الصوت والفيديو من المتصفح'
-                            : 'Upload audio & video via browser'}
-                        </Text>
+                        {wifiRunning && wifiUrl ? (
+                          <Text numberOfLines={1} style={{ color: theme.accent, fontSize: 12.5, fontWeight: '500', marginTop: 1 }}>
+                            {wifiUrl}
+                          </Text>
+                        ) : null}
                       </View>
                       <Switch
                         value={wifiRunning}
+                        style={{ alignSelf: 'center', flexShrink: 0 }}
                         trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
                         ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
                         onValueChange={async (on) => {
@@ -6683,11 +6718,6 @@ function AppInner() {
                                     setYtmDiagReason(reason || '');
                                     if (status === 'expired') {
                                       setYtmAuthExpired(true);
-                                      showToast(
-                                        isRTL
-                                          ? `انتهت الجلسة (${reason})`
-                                          : `Session expired (${reason})`,
-                                      );
                                       return;
                                     }
                                     const combined: Track[] = [];
@@ -6700,11 +6730,6 @@ function AppInner() {
                                     if (combined.length > 0) {
                                       setYtmPersonalTracks(combined);
                                       setYtmSyncCount(historyCount || combined.length);
-                                      showToast(
-                                        isRTL
-                                          ? `تم جلب ${combined.length} أغنية من سجل YouTube Music`
-                                          : `Synced ${combined.length} tracks from YouTube Music`,
-                                      );
                                     }
                                   })
                                   .catch(() => {});
@@ -6712,7 +6737,7 @@ function AppInner() {
                             }
                           } catch {}
                         }}
-                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                        style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 52, paddingVertical: 11 }}>
                         <SettingsIconBadge size={24}>
                           <YoutubeMusicSvgIcon size={20} color="#FF3B30" />
                         </SettingsIconBadge>
@@ -6720,37 +6745,27 @@ function AppInner() {
                           <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
                             YouTube Music
                           </Text>
-                          <Text
-                            numberOfLines={1}
-                            style={{
-                              color: ytmAuthExpired ? '#F59E0B' : colors.textMuted,
-                              fontSize: 12.5,
-                              marginTop: 1,
-                            }}>
-                            {ytmAuthExpired
-                              ? (isRTL ? 'الجلسة منتهية — اضغط لإعادة الاتصال' : 'Session expired — tap to reconnect')
-                              : ytmConnected
-                                ? (ytmSyncCount > 0
-                                    ? (isRTL ? `تمت مزامنة ${ytmSyncCount} أغنية` : `${ytmSyncCount} tracks synced`)
-                                    : (isRTL ? 'متصل' : 'Connected'))
-                                : (isRTL ? 'ربط السجل والأغاني المفضلة' : 'Sync your watch history & mixes')}
-                          </Text>
+                          {ytmAuthExpired ? (
+                            <Text numberOfLines={1} style={{ color: '#F59E0B', fontSize: 12.5, marginTop: 1 }}>
+                              {isRTL ? 'انتهت الجلسة — اضغط للتجديد' : 'Session expired — tap to reconnect'}
+                            </Text>
+                          ) : null}
                         </View>
                         <View
                           style={{
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
+                            paddingHorizontal: 11,
+                            paddingVertical: 5.5,
                             borderRadius: 999,
                             backgroundColor: ytmAuthExpired
                               ? 'rgba(245,158,11,0.16)'
                               : ytmConnected
-                                ? 'rgba(34,197,94,0.14)'
+                                ? (isDark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.08)')
                                 : theme.accent + '1A',
                           }}>
                           <Text
                             style={{
-                              color: ytmAuthExpired ? '#F59E0B' : ytmConnected ? '#16A34A' : theme.accent,
-                              fontSize: 12,
+                              color: ytmAuthExpired ? '#F59E0B' : ytmConnected ? colors.textSecondary : theme.accent,
+                              fontSize: 12.5,
                               fontWeight: '600',
                             }}>
                             {ytmAuthExpired
@@ -6825,71 +6840,12 @@ function AppInner() {
                               }, 3000);
                               ytmAuthPollTimerRef.current = timer;
                             }}
-                            style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+                            style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 50, paddingVertical: 11 }}>
                             <SettingsIconBadge size={24}>
                               <GlobeSvgIcon size={20} color={colors.textSecondary} />
                             </SettingsIconBadge>
-                            <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                              <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '400' }}>
-                                {isRTL ? 'دخول متوافق (iPad / Google)' : 'Compatible Sign-In (iPad)'}
-                              </Text>
-                              <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
-                                {isRTL ? 'يتجاوز حظر المتصفح على الآيباد' : 'Bypasses browser gate on iPad'}
-                              </Text>
-                            </View>
-                            <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
-                          </TouchableOpacity>
-                        </>
-                      ) : null}
-
-                      {ytmConnected ? (
-                        <>
-                          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                          <TouchableOpacity
-                            disabled={ytmRefreshing}
-                            activeOpacity={0.72}
-                            onPress={async () => {
-                              setYtmRefreshing(true);
-                              try {
-                                const { history, home, status, reason, historyCount } = await fetchYouTubeMusicPersonalTracks(27);
-                                setYtmDiagReason(reason || '');
-                                if (status === 'ok') {
-                                  setYtmAuthExpired(false);
-                                  const combined: Track[] = [];
-                                  const seen = new Set<string>();
-                                  for (const t of [...home, ...history]) {
-                                    if (!t?.id || seen.has(t.id)) continue;
-                                    seen.add(t.id);
-                                    combined.push(t);
-                                  }
-                                  setYtmPersonalTracks(combined);
-                                  setYtmSyncCount(historyCount || combined.length);
-                                  if (cloudSession && combined.length > 0) {
-                                    pushLibraryToCloud(cloudSession, buildCloudSyncPayload(stateRef.current), combined)
-                                      .then((pushed) => {
-                                        if (pushed) setCloudSession(pushed.session);
-                                      })
-                                      .catch(() => {});
-                                  }
-                                  showToast(isRTL ? `تم تحديث سجل YT (${combined.length})` : `Synced ${combined.length} tracks from YT`);
-                                } else {
-                                  setYtmAuthExpired(status === 'expired');
-                                  showToast(isRTL ? `YT Music: ${reason}` : `YT Music: ${reason}`);
-                                }
-                              } finally {
-                                setYtmRefreshing(false);
-                              }
-                            }}
-                            style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-                            <SettingsIconBadge size={24}>
-                              {ytmRefreshing
-                                ? <ActivityIndicator size="small" color={colors.textSecondary} />
-                                : <RefreshIcon size={20} color={colors.textSecondary} />}
-                            </SettingsIconBadge>
-                            <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
-                              {ytmRefreshing
-                                ? (isRTL ? 'جاري تحديث سجل YT...' : 'Refreshing YT History...')
-                                : (isRTL ? 'تحديث سجل YouTube Music' : 'Refresh YT History')}
+                            <Text style={{ flex: 1, color: colors.text, fontSize: 15.5, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
+                              {isRTL ? 'دخول متوافق (iPad / Google)' : 'Compatible Sign-In (iPad)'}
                             </Text>
                             <ChevronIcon size={15} color={colors.textMuted} isRTL={isRTL} />
                           </TouchableOpacity>
@@ -6898,244 +6854,120 @@ function AppInner() {
                     </>
                   ) : null}
 
-                  {NativeDevice?.authenticateBiometrics ? (
-                    <>
-                      <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
-                        <SettingsIconBadge size={24}>
-                          <FaceIdIcon size={20} color={colors.textSecondary} />
-                        </SettingsIconBadge>
-                        <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                          <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
-                            {isRTL ? 'قفل التطبيق بـ Face ID' : 'Face ID Lock'}
-                          </Text>
-                          <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
-                            {isRTL ? 'حماية التطبيق ببصمة الوجه أو رمز الجهاز' : 'Protect app with Face ID or passcode'}
-                          </Text>
-                        </View>
-                        <Switch
-                          value={faceIdEnabled}
-                          trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
-                          ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
-                          onValueChange={async (on) => {
-                            try {
-                              if (on) {
-                                const res = await NativeDevice.authenticateBiometrics(
-                                  isRTL ? 'تفعيل قفل Face ID في ID Music' : 'Enable Face ID Lock for ID Music',
-                                );
-                                if (!res?.success) {
-                                  showToast(
-                                    res?.error ||
-                                      (isRTL ? 'تعذّر التحقق من Face ID' : 'Face ID verification failed'),
-                                  );
-                                  return;
-                                }
-                                try { FastKV.set('idmusic_faceid_lock_v1', '1'); } catch {}
-                                setFaceIdEnabled(true);
-                                showToast(isRTL ? 'تم تفعيل قفل Face ID ✓' : 'Face ID Lock enabled ✓');
-                              } else {
-                                const res = await NativeDevice.authenticateBiometrics(
-                                  isRTL ? 'إيقاف قفل Face ID في ID Music' : 'Disable Face ID Lock for ID Music',
-                                );
-                                if (!res?.success) return;
-                                try { FastKV.set('idmusic_faceid_lock_v1', '0'); } catch {}
-                                setFaceIdEnabled(false);
-                                setAppLocked(false);
-                                showToast(isRTL ? 'تم إيقاف قفل Face ID' : 'Face ID Lock disabled');
-                              }
-                            } catch {}
-                          }}
-                        />
-                      </View>
-                    </>
-                  ) : null}
-
-                  {/* #9 Dynamic Accent */}
+                  {/* AI Lyrics (Gemini) — Clean single row with Edit pill when saved */}
                   <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
-                    <SettingsIconBadge size={24}>
-                      <PaintPaletteSvgIcon size={20} color={colors.textSecondary} />
-                    </SettingsIconBadge>
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
-                        {isRTL ? 'الألوان الديناميكية' : 'Dynamic Accent'}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
-                        {isRTL ? 'تلوين التطبيق تلقائياً بلون غلاف الأغنية' : 'Match app color to current artwork'}
-                      </Text>
-                    </View>
-                    <Switch
-                      value={dynamicAccent}
-                      trackColor={{ true: theme.accent, false: isDark ? '#3A3A3C' : '#CBD5E1' }}
-                      ios_backgroundColor={isDark ? '#3A3A3C' : '#CBD5E1'}
-                      onValueChange={(on) => {
-                        setDynamicAccent(on);
-                        try { FastKV.set('idmusic_dynamic_accent_v1', on ? '1' : '0'); } catch {}
-                        if (!on) setOverrideAccent(null);
-                      }}
-                    />
-                  </View>
-
-                  {/* #10 Smart Fade (Fade Out / Fade In) */}
-                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 }}>
-                    <SettingsIconBadge size={24}>
-                      <WaveformSvgIcon size={20} color={colors.textSecondary} />
-                    </SettingsIconBadge>
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
-                        {isRTL ? 'الانتقال السلس' : 'Smart Fade'}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
-                        {isRTL ? 'خفض ورفع الصوت تدريجياً بين الأغاني' : 'Smooth fade out / in between tracks'}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: 'row', direction: 'ltr', gap: 4 }}>
-                      {([0, 3, 5] as const).map((sec) => {
-                        const active = crossfadeSec === sec;
-                        return (
-                          <TouchableOpacity
-                            key={`xf-${sec}`}
-                            activeOpacity={0.75}
-                            onPress={() => {
-                              try { NativeHaptics?.selection?.(); } catch {}
-                              setCrossfadeSec(sec);
-                              try { FastKV.set('idmusic_crossfade_sec_v1', String(sec)); } catch {}
-                            }}
-                            style={{
-                              paddingHorizontal: 10,
-                              paddingVertical: 5,
-                              borderRadius: 10,
-                              backgroundColor: active
-                                ? theme.accent
-                                : isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
-                            }}>
-                            <Text style={{ color: active ? '#FFFFFF' : colors.textSecondary, fontSize: 12, fontWeight: '700' }}>
-                              {sec === 0 ? (isRTL ? 'إيقاف' : 'Off') : `${sec}s`}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </View>
-                  {/* #11 AI Lyrics (Gemini) */}
-                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)', marginLeft: isRTL ? 14 : 48, marginRight: isRTL ? 48 : 14 }} />
-                  <View style={{ paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}>
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12 }}>
+                  <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 10 }}>
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12, minHeight: 30 }}>
                       <SettingsIconBadge size={24}>
                         <SparklesSvgIcon size={20} color={colors.textSecondary} />
                       </SettingsIconBadge>
-                      <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                        <Text style={{ color: colors.text, fontSize: 16, fontWeight: '400' }}>
-                          {isRTL ? 'كلمات الأغاني بالذكاء الاصطناعي (Gemini)' : 'AI Lyrics (Gemini)'}
-                        </Text>
-                        <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 12.5, marginTop: 1 }}>
-                          {isRTL ? 'مفتاح API لمزامنة الكلمات تلقائياً' : 'API key for automatic lyrics sync'}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
-                      <TextInput
-                        value={geminiKeyDraft}
-                        onChangeText={setGeminiKeyDraft}
-                        secureTextEntry={!geminiKeyVisible}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        placeholder={
-                          geminiKeySaved
-                            ? (isRTL ? 'المفتاح محفوظ' : 'API key saved')
-                            : (isRTL ? 'الصق مفتاح Gemini API هنا...' : 'Paste Gemini API key...')
-                        }
-                        placeholderTextColor={colors.placeholder}
-                        style={{
-                          flex: 1,
-                          height: 40,
-                          borderRadius: 12,
-                          borderCurve: 'continuous',
-                          paddingHorizontal: 12,
-                          fontSize: 14,
-                          color: colors.text,
-                          backgroundColor: colors.inputBg,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: colors.border,
-                          textAlign: 'left',
-                          writingDirection: 'ltr',
-                        }}
-                      />
-                      <TouchableOpacity
-                        activeOpacity={0.75}
-                        onPress={() => setGeminiKeyVisible((v) => !v)}
-                        accessibilityLabel={geminiKeyVisible ? 'Hide key' : 'Show key'}
-                        style={{
-                          width: 40,
-                          height: 40,
-                          borderRadius: 12,
-                          borderCurve: 'continuous',
-                          backgroundColor: colors.chipBg,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: colors.border,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}>
-                        <EyeSvgIcon size={18} color={colors.textSecondary} slashed={geminiKeyVisible} />
-                      </TouchableOpacity>
-                    </View>
-
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
-                      <TouchableOpacity
-                        activeOpacity={0.8}
-                        onPress={async () => {
-                          Keyboard.dismiss();
-                          const clean = geminiKeyDraft.trim();
-                          if (!clean) return;
-                          await saveGeminiApiKey(clean);
-                          setGeminiKeyDraft(clean);
-                          setGeminiKeySaved(true);
-                          setGeminiSavedFlash(true);
-                          if (geminiSaveTimerRef.current) clearTimeout(geminiSaveTimerRef.current);
-                          geminiSaveTimerRef.current = setTimeout(() => {
-                            setGeminiSavedFlash(false);
-                          }, 1500);
-                        }}
-                        style={{
-                          paddingHorizontal: 16,
-                          paddingVertical: 8,
-                          borderRadius: 11,
-                          borderCurve: 'continuous',
-                          backgroundColor: theme.accent,
-                        }}>
-                        <Text style={{ color: colors.accentContrast, fontSize: 13.5, fontWeight: '600' }}>
-                          {geminiSavedFlash ? (isRTL ? 'تم الحفظ ✓' : 'Saved ✓') : (isRTL ? 'حفظ' : 'Save')}
-                        </Text>
-                      </TouchableOpacity>
-
-                      {geminiKeySaved ? (
+                      <Text style={{ flex: 1, color: colors.text, fontSize: 16, fontWeight: '400', textAlign: isRTL ? 'right' : 'left' }}>
+                        {isRTL ? 'كلمات الأغاني (Gemini)' : 'AI Lyrics (Gemini)'}
+                      </Text>
+                      {geminiKeySaved && !geminiEditing ? (
                         <TouchableOpacity
-                          activeOpacity={0.8}
-                          onPress={async () => {
-                            Keyboard.dismiss();
-                            await clearGeminiApiKey();
-                            setGeminiKeyDraft('');
-                            setGeminiKeySaved(false);
+                          activeOpacity={0.75}
+                          onPress={() => {
+                            triggerTapHaptic();
+                            setGeminiEditing(true);
                             setGeminiKeyVisible(false);
-                            setGeminiSavedFlash(false);
                           }}
                           style={{
-                            paddingHorizontal: 14,
-                            paddingVertical: 8,
-                            borderRadius: 11,
-                            borderCurve: 'continuous',
-                            backgroundColor: colors.chipBg,
-                            borderWidth: StyleSheet.hairlineWidth,
-                            borderColor: colors.border,
+                            paddingHorizontal: 12,
+                            paddingVertical: 5.5,
+                            borderRadius: 999,
+                            backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(60,60,67,0.08)',
                           }}>
-                          <Text style={{ color: isDark ? '#FF453A' : '#FF3B30', fontSize: 13.5, fontWeight: '500' }}>
-                            {isRTL ? 'مسح' : 'Clear'}
+                          <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '600' }}>
+                            {geminiSavedFlash ? (isRTL ? 'تم ✓' : 'Saved ✓') : (isRTL ? 'تعديل' : 'Edit')}
                           </Text>
                         </TouchableOpacity>
                       ) : null}
                     </View>
+
+                    {(!geminiKeySaved || geminiEditing) && (
+                      <>
+                        <TextInput
+                          value={geminiKeyDraft}
+                          onChangeText={setGeminiKeyDraft}
+                          secureTextEntry={!geminiKeyVisible}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          placeholder={isRTL ? 'الصق مفتاح Gemini API هنا...' : 'Paste Gemini API key...'}
+                          placeholderTextColor={colors.placeholder}
+                          style={{
+                            width: '100%',
+                            height: 40,
+                            borderRadius: 12,
+                            borderCurve: 'continuous',
+                            paddingHorizontal: 12,
+                            fontSize: 14,
+                            color: colors.text,
+                            backgroundColor: colors.inputBg,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: colors.border,
+                            textAlign: 'left',
+                            writingDirection: 'ltr',
+                          }}
+                        />
+                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                          <TouchableOpacity
+                            activeOpacity={0.8}
+                            onPress={async () => {
+                              Keyboard.dismiss();
+                              const clean = geminiKeyDraft.trim();
+                              if (!clean) {
+                                await clearGeminiApiKey();
+                                setGeminiKeyDraft('');
+                                setGeminiKeySaved(false);
+                                setGeminiEditing(false);
+                                return;
+                              }
+                              await saveGeminiApiKey(clean);
+                              setGeminiKeyDraft(clean);
+                              setGeminiKeySaved(true);
+                              setGeminiEditing(false);
+                              setGeminiSavedFlash(true);
+                              if (geminiSaveTimerRef.current) clearTimeout(geminiSaveTimerRef.current);
+                              geminiSaveTimerRef.current = setTimeout(() => {
+                                setGeminiSavedFlash(false);
+                              }, 1500);
+                            }}
+                            style={{
+                              paddingHorizontal: 16,
+                              paddingVertical: 8,
+                              borderRadius: 11,
+                              borderCurve: 'continuous',
+                              backgroundColor: theme.accent,
+                            }}>
+                            <Text style={{ color: colors.accentContrast, fontSize: 13.5, fontWeight: '600' }}>
+                              {isRTL ? 'حفظ' : 'Save'}
+                            </Text>
+                          </TouchableOpacity>
+                          {geminiEditing && (
+                            <TouchableOpacity
+                              activeOpacity={0.78}
+                              onPress={() => {
+                                Keyboard.dismiss();
+                                setGeminiEditing(false);
+                              }}
+                              style={{
+                                paddingHorizontal: 14,
+                                paddingVertical: 8,
+                                borderRadius: 11,
+                                borderCurve: 'continuous',
+                                backgroundColor: colors.chipBg,
+                                borderWidth: StyleSheet.hairlineWidth,
+                                borderColor: colors.border,
+                              }}>
+                              <Text style={{ color: colors.textSecondary, fontSize: 13.5, fontWeight: '500' }}>
+                                {isRTL ? 'إلغاء' : 'Cancel'}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      </>
+                    )}
                   </View>
                 </View>
               </View>
@@ -7366,10 +7198,12 @@ function AppInner() {
                     <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)' }}>
                       <Artwork uri={currentTrack.artworkURL} videoUri={getTrackVideoThumbUri(currentTrack)} size={42} radius={11} accent={theme.accent} iconSize={18} />
                     </View>
-                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
-                      <Text numberOfLines={1} style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#000000', fontWeight: '600' }]}>
-                        {cleanTrackTitle(currentTrack.title)}
-                      </Text>
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', overflow: 'hidden' }}>
+                      <MarqueeText
+                        text={cleanTrackTitle(currentTrack.title)}
+                        isRTL={isRTL}
+                        style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : '#000000', fontWeight: '600' }]}
+                      />
                       <Text numberOfLines={1} style={[styles.miniSub, { color: isDark ? 'rgba(255,255,255,0.72)' : 'rgba(60,60,67,0.72)', fontWeight: '400' }]}>
                         {currentTrack.artist}
                       </Text>
@@ -7927,27 +7761,42 @@ function AppInner() {
       </Modal>
 
       {toastMsg ? (
-        <View
+        <Animated.View
           pointerEvents="none"
           style={{
             position: 'absolute',
-            top: 58,
+            top: winH >= 812 ? 62 : 44,
             alignSelf: 'center',
             zIndex: 99,
             backgroundColor: 'transparent',
             overflow: 'hidden',
-            paddingHorizontal: 16,
-            paddingVertical: 9,
-            borderRadius: 20,
+            paddingHorizontal: 18,
+            paddingVertical: 10,
+            borderRadius: 999,
             borderCurve: 'continuous',
             shadowColor: '#000',
-            shadowOpacity: isDark ? 0.35 : 0.14,
-            shadowRadius: 12,
-            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: isDark ? 0.38 : 0.14,
+            shadowRadius: 16,
+            shadowOffset: { width: 0, height: 6 },
+            opacity: toastAnim,
+            transform: [
+              {
+                translateY: toastAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [-18, 0],
+                }),
+              },
+              {
+                scale: toastAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.9, 1],
+                }),
+              },
+            ],
           }}>
-          <LiquidGlassLayer isDark={isDark} radius={20} variant="pill" />
-          <Text style={{ color: isDark ? '#FFFFFF' : '#111827', fontSize: 13, fontWeight: '700' }}>{toastMsg}</Text>
-        </View>
+          <LiquidGlassLayer isDark={isDark} radius={999} variant="pill" />
+          <Text style={{ color: isDark ? '#FFFFFF' : '#111827', fontSize: 13.5, fontWeight: '600', letterSpacing: -0.2 }}>{toastMsg}</Text>
+        </Animated.View>
       ) : null}
 
       {/* Add To Playlist Modal */}
