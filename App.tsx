@@ -34,6 +34,7 @@ import { MarqueeText } from './src/components/MarqueeText';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
+import { DraggableLibraryPillBar } from './src/components/DraggableLibraryPillBar';
 import {
   ChevronIcon,
   DownloadArrowIcon,
@@ -727,17 +728,8 @@ function AppInner() {
   const [activePlaylistTracks, setActivePlaylistTracks] = useState<Track[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
   const [libraryCategoryOrder, setLibraryCategoryOrder] = useState<LibraryCatKey[]>(() => loadLibraryCatOrderSync());
-  const [draggingLibKey, setDraggingLibKey] = useState<LibraryCatKey | null>(null);
-  const draggingLibKeyRef = useRef<LibraryCatKey | null>(null);
   const libOrderRef = useRef<LibraryCatKey[]>(libraryCategoryOrder);
   libOrderRef.current = libraryCategoryOrder;
-  const libPillScrollRef = useRef<ScrollView>(null);
-  const libPillLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
-  const libPillDragX = useRef(new Animated.Value(0)).current;
-  const libPillHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const libPillTouchStartRef = useRef<{ x: number; y: number; key: LibraryCatKey | null }>({ x: 0, y: 0, key: null });
-  const libPillDragOffsetRef = useRef(0);
-  const libPillLastSwapAtRef = useRef(0);
   const getDefaultLibraryTab = useCallback((order?: LibraryCatKey[]) => {
     const list = normalizeLibraryCatOrder(order || libOrderRef.current);
     return (list.find((k) => k !== 'stats') as 'downloaded' | 'favorites' | 'songs' | 'fetcher' | undefined) || 'songs';
@@ -764,93 +756,6 @@ function AppInner() {
       .catch(() => {});
     return () => { alive = false; };
   }, [getDefaultLibraryTab]);
-
-  const cancelLibPillHold = useCallback(() => {
-    if (libPillHoldTimerRef.current) {
-      clearTimeout(libPillHoldTimerRef.current);
-      libPillHoldTimerRef.current = null;
-    }
-  }, []);
-
-  const finishLibPillDrag = useCallback(() => {
-    cancelLibPillHold();
-    try { libPillScrollRef.current?.setNativeProps({ scrollEnabled: true }); } catch {}
-    if (!draggingLibKeyRef.current) return;
-    draggingLibKeyRef.current = null;
-    setDraggingLibKey(null);
-    libPillDragOffsetRef.current = 0;
-    Animated.spring(libPillDragX, {
-      toValue: 0,
-      useNativeDriver: true,
-      speed: 24,
-      bounciness: 6,
-    }).start();
-    const normalized = normalizeLibraryCatOrder(libOrderRef.current);
-    libOrderRef.current = normalized;
-    saveLibraryCatOrder(normalized);
-  }, [cancelLibPillHold, libPillDragX]);
-
-  const libPillBarPan = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => false,
-      onStartShouldSetPanResponderCapture: () => draggingLibKeyRef.current !== null,
-      onMoveShouldSetPanResponder: (_, gs) => {
-        if (draggingLibKeyRef.current !== null) return true;
-        if (libPillHoldTimerRef.current && (Math.abs(gs.dx) > 8 || Math.abs(gs.dy) > 8)) {
-          clearTimeout(libPillHoldTimerRef.current);
-          libPillHoldTimerRef.current = null;
-        }
-        return false;
-      },
-      onMoveShouldSetPanResponderCapture: () => draggingLibKeyRef.current !== null,
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderMove: (_, gs) => {
-        const activeKey = draggingLibKeyRef.current;
-        if (!activeKey) return;
-        const dx = gs.dx - libPillDragOffsetRef.current;
-        libPillDragX.setValue(dx);
-
-        const now = Date.now();
-        if (now - libPillLastSwapAtRef.current < 130) return;
-
-        const order = normalizeLibraryCatOrder(libOrderRef.current);
-        const curIdx = order.indexOf(activeKey);
-        if (curIdx < 0) return;
-        const curLayout = libPillLayoutsRef.current[activeKey];
-        if (!curLayout) return;
-        const curCenter = curLayout.x + curLayout.width / 2 + dx;
-
-        for (const neighborIdx of [curIdx - 1, curIdx + 1]) {
-          if (neighborIdx < 0 || neighborIdx >= order.length) continue;
-          const neighborKey = order[neighborIdx];
-          const nLayout = libPillLayoutsRef.current[neighborKey];
-          if (!nLayout) continue;
-          const nCenter = nLayout.x + nLayout.width / 2;
-          const isNeighborLeft = nLayout.x < curLayout.x;
-          const crossed = isNeighborLeft ? curCenter < nCenter : curCenter > nCenter;
-          if (crossed) {
-            const next = [...order];
-            [next[curIdx], next[neighborIdx]] = [next[neighborIdx], next[curIdx]];
-            libOrderRef.current = next;
-            libPillDragOffsetRef.current += nCenter - (curLayout.x + curLayout.width / 2);
-            libPillDragX.setValue(gs.dx - libPillDragOffsetRef.current);
-            libPillLastSwapAtRef.current = now;
-            try { NativeHaptics?.selection?.(); } catch {}
-            try { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); } catch {}
-            setLibraryCategoryOrder([...next]);
-            saveLibraryCatOrder(next);
-            break;
-          }
-        }
-      },
-      onPanResponderRelease: () => {
-        finishLibPillDrag();
-      },
-      onPanResponderTerminate: () => {
-        finishLibPillDrag();
-      },
-    }),
-  ).current;
   const prevTabRef = useRef<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
   const searchInputRef = useRef<TextInput>(null);
   const shouldFocusSearchRef = useRef(false);
@@ -979,7 +884,8 @@ function AppInner() {
       } else if (targetTab === 'browse') {
         browseScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
       } else if (targetTab === 'library') {
-        if (sameTab || !librarySectionUserPickedRef.current) {
+        if (!sameTab || !librarySectionUserPickedRef.current) {
+          librarySectionUserPickedRef.current = false;
           setLibrarySection(getDefaultLibraryTab());
         }
         libraryScrollRef.current?.scrollTo({ y: 0, animated: sameTab });
@@ -5969,206 +5875,50 @@ function AppInner() {
               maxWidth: contentMaxW,
               alignSelf: 'center',
             }}>
-            {/* Modern Liquid Glass Circular/Pill Category Bar (direct long-press drag-to-reorder) */}
-            <View {...libPillBarPan.panHandlers}>
-              <ScrollView
-                ref={libPillScrollRef}
-                horizontal
-                scrollEnabled={!draggingLibKey}
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{
-                  flexDirection: isRTL ? 'row-reverse' : 'row',
-                  alignItems: 'center',
-                  gap: 10,
-                  paddingHorizontal: isTablet ? 24 : 16,
-                  paddingTop: 6,
-                  paddingBottom: 14,
-                }}>
-                {(() => {
-                  const catMap: Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }> = {
-                    downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
-                    favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
-                    songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
-                    fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
-                    stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
-                  };
-                  const orderedKeys = normalizeLibraryCatOrder(libraryCategoryOrder);
-                  const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'songs';
-                  return orderedKeys.map((k) => ({ ...catMap[k], firstNonStats }));
-                })().map((item) => {
-                  const active =
-                    item.key !== 'stats' &&
-                    (librarySection === item.key || (librarySection === 'menu' && item.key === item.firstNonStats));
-                  const isDragging = draggingLibKey === item.key;
-                  return (
-                    <Animated.View
-                      key={item.key}
-                      onLayout={(e) => {
-                        libPillLayoutsRef.current[item.key] = {
-                          x: e.nativeEvent.layout.x,
-                          width: e.nativeEvent.layout.width,
-                        };
-                      }}
-                      onTouchStart={(e) => {
-                        cancelLibPillHold();
-                        const px = e.nativeEvent.pageX;
-                        const py = e.nativeEvent.pageY;
-                        libPillTouchStartRef.current = { x: px, y: py, key: item.key };
-                        libPillHoldTimerRef.current = setTimeout(() => {
-                          libPillHoldTimerRef.current = null;
-                          if (libPillTouchStartRef.current.key !== item.key) return;
-                          try { libPillScrollRef.current?.setNativeProps({ scrollEnabled: false }); } catch {}
-                          libPillDragOffsetRef.current = 0;
-                          libPillDragX.setValue(0);
-                          draggingLibKeyRef.current = item.key;
-                          setDraggingLibKey(item.key);
-                          try { NativeHaptics?.impact?.('medium'); } catch {}
-                        }, 220);
-                      }}
-                      onTouchEnd={() => {
-                        if (draggingLibKeyRef.current === item.key) {
-                          finishLibPillDrag();
-                        } else {
-                          cancelLibPillHold();
-                        }
-                      }}
-                      onTouchCancel={() => {
-                        if (draggingLibKeyRef.current === item.key) {
-                          finishLibPillDrag();
-                        } else {
-                          cancelLibPillHold();
-                        }
-                      }}
-                      style={{
-                        zIndex: isDragging ? 99 : 1,
-                        transform: [
-                          { translateX: isDragging ? libPillDragX : 0 },
-                          { scale: isDragging ? 1.06 : 1 },
-                        ],
-                      }}>
-                      <SpringPressable
-                        pressScale={0.96}
-                        onPress={() => {
-                          if (draggingLibKeyRef.current) return;
-                          triggerTapHaptic();
-                          if (item.key === 'stats') {
-                            setShowStats(true);
-                            return;
-                          }
-                          navigateLibrarySection(item.key);
-                        }}
-                        style={{
-                          borderRadius: 999,
-                          borderCurve: 'continuous',
-                          shadowColor: isDragging ? '#000000' : active ? theme.accent : '#000000',
-                          shadowOpacity: isDragging ? 0.32 : active ? (isDark ? 0.34 : 0.20) : (isDark ? 0.26 : 0.08),
-                          shadowRadius: isDragging ? 16 : active ? 12 : 8,
-                          shadowOffset: { width: 0, height: isDragging ? 6 : 3 },
-                          elevation: isDragging ? 12 : active ? 6 : 3,
-                        }}>
-                    <View
-                      style={{
-                        borderRadius: 999,
-                        borderCurve: 'continuous',
-                        overflow: 'hidden',
-                      }}>
-                      <LiquidGlassLayer
-                        isDark={isDark}
-                        radius={999}
-                        variant="pill"
-                        tintColor={
-                          active
-                            ? (isDark ? theme.accent + 'CC' : theme.accent + '22')
-                            : undefined
-                        }
-                        borderColor={
-                          active
-                            ? (isDark ? 'rgba(255,255,255,0.28)' : theme.accent + '55')
-                            : undefined
-                        }
-                      />
-                      <View
-                        style={{
-                          flexDirection: isRTL ? 'row-reverse' : 'row',
-                          alignItems: 'center',
-                          gap: 7,
-                          paddingVertical: 7,
-                          paddingHorizontal: 12,
-                        }}>
-                        <View
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: 13,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            backgroundColor: active
-                              ? (isDark ? 'rgba(255,255,255,0.24)' : theme.accent)
-                              : (isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)'),
-                          }}>
-                          {item.icon === 'stats' ? (
-                            <SparklesSvgIcon
-                              size={14}
-                              color={active ? '#FFFFFF' : (isDark ? '#FFFFFF' : '#1C1C1E')}
-                            />
-                          ) : (
-                            <Text
-                              style={{
-                                fontSize: 14,
-                                fontWeight: '700',
-                                color: active
-                                  ? '#FFFFFF'
-                                  : (isDark ? '#FFFFFF' : '#1C1C1E'),
-                                marginTop: item.icon === '♥' ? 1 : 0,
-                              }}>
-                              {item.icon}
-                            </Text>
-                          )}
-                        </View>
-                        <Text
-                          numberOfLines={1}
-                          style={{
-                            fontSize: 13.5,
-                            fontWeight: active ? '700' : '600',
-                            color: active
-                              ? (isDark ? '#FFFFFF' : theme.accent)
-                              : colors.text,
-                          }}>
-                          {item.label}
-                        </Text>
-                        {typeof item.count === 'number' ? (
-                          <View
-                            style={{
-                              minWidth: 20,
-                              height: 20,
-                              borderRadius: 10,
-                              paddingHorizontal: 6,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              backgroundColor: active
-                                ? (isDark ? 'rgba(255,255,255,0.22)' : theme.accent + '22')
-                                : (isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.06)'),
-                            }}>
-                            <Text
-                              style={{
-                                fontSize: 11,
-                                fontWeight: '700',
-                                color: active
-                                  ? (isDark ? '#FFFFFF' : theme.accent)
-                                  : colors.textSecondary,
-                              }}>
-                              {item.count}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    </View>
-                      </SpringPressable>
-                    </Animated.View>
-                  );
-                })}
-              </ScrollView>
-            </View>
+            {/* Modern Liquid Glass Circular/Pill Category Bar (unified View Responder drag-to-reorder) */}
+            {(() => {
+              const orderedKeys = normalizeLibraryCatOrder(libraryCategoryOrder);
+              const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'songs';
+              const activePillKey = librarySection === 'menu' ? firstNonStats : librarySection;
+              const pillItems: Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }> = {
+                downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
+                favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
+                songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
+                fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
+                stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
+              };
+              return (
+                <DraggableLibraryPillBar
+                  order={orderedKeys}
+                  items={pillItems}
+                  activeKey={activePillKey}
+                  isDark={isDark}
+                  isRTL={isRTL}
+                  accent={theme.accent}
+                  textColor={colors.text}
+                  textSecondaryColor={colors.textSecondary}
+                  isTablet={isTablet}
+                  onSelectTab={(key) => {
+                    if (key === 'stats') {
+                      setShowStats(true);
+                      return;
+                    }
+                    navigateLibrarySection(key);
+                  }}
+                  onOrderChange={(nextOrder) => {
+                    const normalized = normalizeLibraryCatOrder(nextOrder);
+                    libOrderRef.current = normalized;
+                    setLibraryCategoryOrder(normalized);
+                  }}
+                  onOrderCommit={(finalOrder) => {
+                    const normalized = normalizeLibraryCatOrder(finalOrder);
+                    libOrderRef.current = normalized;
+                    setLibraryCategoryOrder(normalized);
+                    saveLibraryCatOrder(normalized);
+                  }}
+                />
+              );
+            })()}
 
             {/* Circular Liquid Glass Back Header only when inside Playlists sub-view */}
             {librarySection === 'playlists' && (
