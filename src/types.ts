@@ -75,6 +75,9 @@ export interface OTAManifest {
   label?: string;
   notesAr?: string;
   notesEn?: string;
+  releaseNotesAr?: string[];
+  releaseNotesEn?: string[];
+  releaseNotes?: string[];
   bundleURL?: string;
   sha256?: string;
   mandatory?: boolean;

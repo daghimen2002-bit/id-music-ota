@@ -1,6 +1,7 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Animated,
+  LayoutAnimation,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -17,6 +18,7 @@ interface Props {
   tracks: Track[];
   pinnedIds: Set<string>;
   downloadedIds?: Set<string>;
+  currentTrackId?: string;
   isTrackDownloaded?: (track: Track) => boolean;
   accent: string;
   isRTL: boolean;
@@ -36,6 +38,7 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
   tracks,
   pinnedIds,
   downloadedIds,
+  currentTrackId,
   isTrackDownloaded,
   accent,
   isRTL,
@@ -46,6 +49,16 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
   const { width: winW, height: winH } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
   const scrollX = useRef(new Animated.Value(0)).current;
+  const prevLenRef = useRef(tracks.length);
+
+  useEffect(() => {
+    if (prevLenRef.current !== tracks.length) {
+      prevLenRef.current = tracks.length;
+      try {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      } catch {}
+    }
+  }, [tracks.length]);
 
   const isTablet = winW >= 768;
   const isLandscape = winW > winH;
@@ -124,11 +137,31 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
           [{ nativeEvent: { contentOffset: { x: scrollX } } }],
           { useNativeDriver: true },
         )}
-        renderItem={({ item: pageTracks }) => (
-          <View style={[styles.page, { width: winW, paddingHorizontal: hPad }]}>
+        renderItem={({ item: pageTracks, index: pageIdx }) => {
+          const pageScale = scrollX.interpolate({
+            inputRange: [(pageIdx - 1) * safeWinW, pageIdx * safeWinW, (pageIdx + 1) * safeWinW],
+            outputRange: [0.96, 1, 0.96],
+            extrapolate: 'clamp',
+          });
+          const pageShiftX = scrollX.interpolate({
+            inputRange: [(pageIdx - 1) * safeWinW, pageIdx * safeWinW, (pageIdx + 1) * safeWinW],
+            outputRange: [12, 0, -12],
+            extrapolate: 'clamp',
+          });
+          return (
+          <Animated.View
+            style={[
+              styles.page,
+              {
+                width: winW,
+                paddingHorizontal: hPad,
+                transform: [{ scale: pageScale }, { translateX: pageShiftX }],
+              },
+            ]}>
             <View style={[styles.grid, { gap }]}>
               {pageTracks.map((t) => {
                 const isPinned = pinnedIds.has(t.id);
+                const isActivePlaying = Boolean(currentTrackId && t.id === currentTrackId);
                 const isDownloaded = isTrackDownloaded
                   ? isTrackDownloaded(t)
                   : Boolean(
@@ -142,7 +175,18 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                     key={t.id}
                     pressScale={0.96}
                     onPress={() => onPlayTrack(t, tracks)}
-                    style={[styles.tile, { width: tileSize, height: tileSize, backgroundColor: colors.card }]}>
+                    style={[
+                      styles.tile,
+                      { width: tileSize, height: tileSize, backgroundColor: colors.card },
+                      isActivePlaying && {
+                        borderWidth: 2,
+                        borderColor: accent,
+                        shadowColor: accent,
+                        shadowOpacity: 0.42,
+                        shadowRadius: 10,
+                        shadowOffset: { width: 0, height: 2 },
+                      },
+                    ]}>
                     <Artwork
                       uri={t.artworkURL}
                       videoUri={getTrackVideoThumbUri(t)}
@@ -196,8 +240,9 @@ export const SpeedDialGrid: React.FC<Props> = React.memo(({
                 );
               })}
             </View>
-          </View>
-        )}
+          </Animated.View>
+          );
+        }}
       />
 
       {/* Live Scroll-Synced Pagination Dots */}

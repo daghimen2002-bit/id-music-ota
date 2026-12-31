@@ -98,6 +98,11 @@ export const TrackRow: React.FC<Props> = React.memo(({
 
   const closeSelfRef = useRef<() => void>(() => {});
   const didSwipeRef = useRef(false);
+  const swipeThresholdHitRef = useRef<'leading' | 'trailing' | null>(null);
+  const onPlayNextRef = useRef(onPlayNext);
+  const onFavoriteRef = useRef(onFavorite);
+  onPlayNextRef.current = onPlayNext;
+  onFavoriteRef.current = onFavorite;
 
   const snapRow = (open: boolean) => {
     if (open) {
@@ -148,6 +153,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
         Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
       onPanResponderGrant: () => {
         didSwipeRef.current = true;
+        swipeThresholdHitRef.current = null;
         if (activeSwipeClose && activeSwipeClose !== closeSelfRef.current) {
           activeSwipeClose();
         }
@@ -158,16 +164,38 @@ export const TrackRow: React.FC<Props> = React.memo(({
         const limit = maxRevealRef.current;
         const base = swipeOpenRef.current ? (isRTLRef.current ? limit : -limit) : 0;
         const raw = base + g.dx;
+        const leadingLimit = onPlayNextRef.current ? 96 : 18;
         if (isRTLRef.current) {
-          translateX.setValue(Math.max(-18, Math.min(limit + 18, raw)));
+          const clamped = Math.max(-leadingLimit, Math.min(limit + 18, raw));
+          translateX.setValue(clamped);
+          if (!swipeOpenRef.current && onPlayNextRef.current && clamped <= -68 && swipeThresholdHitRef.current !== 'leading') {
+            swipeThresholdHitRef.current = 'leading';
+            try { NativeHaptics?.impact?.('medium'); } catch {}
+          } else if (!swipeOpenRef.current && clamped > -68 && swipeThresholdHitRef.current === 'leading') {
+            swipeThresholdHitRef.current = null;
+          }
         } else {
-          translateX.setValue(Math.min(18, Math.max(-limit - 18, raw)));
+          const clamped = Math.min(leadingLimit, Math.max(-limit - 18, raw));
+          translateX.setValue(clamped);
+          if (!swipeOpenRef.current && onPlayNextRef.current && clamped >= 68 && swipeThresholdHitRef.current !== 'leading') {
+            swipeThresholdHitRef.current = 'leading';
+            try { NativeHaptics?.impact?.('medium'); } catch {}
+          } else if (!swipeOpenRef.current && clamped < 68 && swipeThresholdHitRef.current === 'leading') {
+            swipeThresholdHitRef.current = null;
+          }
         }
       },
       onPanResponderRelease: (_evt, g) => {
+        const leadingTriggered =
+          !swipeOpenRef.current &&
+          Boolean(onPlayNextRef.current) &&
+          (isRTLRef.current ? g.dx <= -68 : g.dx >= 68);
         const opening = isRTLRef.current ? g.dx > 28 || g.vx > 0.28 : g.dx < -28 || g.vx < -0.28;
         const closing = isRTLRef.current ? g.dx < -20 || g.vx < -0.28 : g.dx > 20 || g.vx > 0.28;
-        if (closing) {
+        if (leadingTriggered) {
+          snapRow(false);
+          onPlayNextRef.current?.();
+        } else if (closing) {
           snapRow(false);
         } else if (opening) {
           try { NativeHaptics?.selection?.(); } catch {}
@@ -175,11 +203,13 @@ export const TrackRow: React.FC<Props> = React.memo(({
         } else {
           snapRow(swipeOpenRef.current);
         }
+        swipeThresholdHitRef.current = null;
         setTimeout(() => {
           didSwipeRef.current = false;
         }, 80);
       },
       onPanResponderTerminate: () => {
+        swipeThresholdHitRef.current = null;
         snapRow(swipeOpenRef.current);
         didSwipeRef.current = false;
       },
@@ -508,6 +538,11 @@ export const TrackRow: React.FC<Props> = React.memo(({
     outputRange: isRTL ? [0, 0.35, 1] : [1, 0.35, 0],
     extrapolate: 'clamp',
   });
+  const leadingPlayNextOpacity = translateX.interpolate({
+    inputRange: isRTL ? [-96, -24, 0] : [0, 24, 96],
+    outputRange: isRTL ? [1, 0.45, 0] : [0, 0.45, 1],
+    extrapolate: 'clamp',
+  });
 
   return (
     <View style={[cardOuterStyle, { position: 'relative' }]}>
@@ -523,6 +558,25 @@ export const TrackRow: React.FC<Props> = React.memo(({
               }
             : null),
         }}>
+      {onPlayNext && (
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: cardStyle ? 7 : 5,
+            bottom: cardStyle ? 7 : 5,
+            ...(isRTL ? { right: 10 } : { left: 10 }),
+            width: 56,
+            borderRadius: 12,
+            borderCurve: 'continuous',
+            backgroundColor: isDark ? 'rgba(10,132,255,0.9)' : '#0A84FF',
+            alignItems: 'center',
+            justifyContent: 'center',
+            opacity: leadingPlayNextOpacity,
+          }}>
+          <NextIcon size={18} color="#FFFFFF" />
+        </Animated.View>
+      )}
       <Animated.View
         pointerEvents={swipeOpen ? 'auto' : 'none'}
         style={{

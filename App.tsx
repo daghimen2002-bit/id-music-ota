@@ -10,6 +10,7 @@ import {
   InteractionManager,
   Keyboard,
   KeyboardAvoidingView,
+  LayoutAnimation,
   Linking,
   Modal,
   PanResponder,
@@ -259,6 +260,90 @@ function getCopyableSourceUrl(t: Track): string {
     if (!isBadUrl(u)) return u;
   }
   return '';
+}
+
+const HIDDEN_HOME_KEY_BASE = 'idmusic_hidden_home_v1';
+const OTA_FALLBACK_MANIFEST_URL = 'https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/v3/ota-manifest.json';
+
+const CURRENT_OTA_RELEASE_NOTES_AR: string[] = [
+  'سجل تحديثات مرقّم داخل نافذة الإشعارات يعرض تفاصيل كل تحديث متاح والحالي.',
+  'خيار "إزالة من الرئيسية" في قائمة (⋯) لبطاقات الصفحة الرئيسية مع زر تراجع فوري وحركة طي سلسة.',
+  'تسع تحسينات حركية جديدة: إطار مضيء للأغنية الحالية، سحب سريع في المكتبة، تموج زجاجي ±10ث، ارتفاع صفوف القائمة، وخلفية متدرجة حية.',
+];
+
+const CURRENT_OTA_RELEASE_NOTES_EN: string[] = [
+  'Numbered OTA release notes inside the Notifications modal for both new and installed updates.',
+  'New "Remove from Home" action in Home tile (⋯) menus with smooth collapse animation and an Undo toast.',
+  'Nine iOS 26 motion upgrades: active playing rim, swipe actions in Library, tab icon micro-motion, ±10s glass ripple, queue lift & reflow, and living mesh backdrop.',
+];
+
+async function loadHiddenHomeIds(uid?: string | null): Promise<string[]> {
+  try {
+    const key = `${HIDDEN_HOME_KEY_BASE}_${uid && uid.trim() ? uid.trim() : 'guest'}`;
+    const raw = (await NativeStorage.getItem(key)) || '';
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string' && x.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveHiddenHomeIds(ids: string[], uid?: string | null): Promise<void> {
+  try {
+    const key = `${HIDDEN_HOME_KEY_BASE}_${uid && uid.trim() ? uid.trim() : 'guest'}`;
+    await NativeStorage.setItem(key, JSON.stringify(ids.slice(0, 200)));
+  } catch {}
+}
+
+async function fetchLiveOTAManifestMeta(manifestUrl?: string): Promise<Partial<OTAManifest> | null> {
+  const baseUrl = manifestUrl && /^https?:\/\//i.test(manifestUrl) ? manifestUrl : OTA_FALLBACK_MANIFEST_URL;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  try {
+    const res = await fetch(`${baseUrl}${sep}t=${Date.now()}`, {
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json || typeof json !== 'object') return null;
+    return {
+      otaVersion: typeof json.otaVersion === 'number' ? json.otaVersion : undefined,
+      label: typeof json.label === 'string' ? json.label : undefined,
+      notesAr: typeof json.notesAr === 'string' ? json.notesAr : undefined,
+      notesEn: typeof json.notesEn === 'string' ? json.notesEn : undefined,
+      releaseNotesAr: Array.isArray(json.releaseNotesAr) ? json.releaseNotesAr.map(String) : undefined,
+      releaseNotesEn: Array.isArray(json.releaseNotesEn) ? json.releaseNotesEn.map(String) : undefined,
+      releaseNotes: Array.isArray(json.releaseNotes) ? json.releaseNotes.map(String) : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getNumberedReleaseNotes(
+  manifest: Partial<OTAManifest> | null | undefined,
+  isRTL: boolean,
+  fallbackIfCurrent = false,
+): string[] {
+  if (manifest) {
+    const localized = isRTL ? manifest.releaseNotesAr : manifest.releaseNotesEn;
+    if (Array.isArray(localized) && localized.length > 0) {
+      return localized.map((s) => s.trim()).filter(Boolean);
+    }
+    if (Array.isArray(manifest.releaseNotes) && manifest.releaseNotes.length > 0) {
+      return manifest.releaseNotes.map((s) => s.trim()).filter(Boolean);
+    }
+    const rawStr = (isRTL ? manifest.notesAr : manifest.notesEn) || manifest.notesEn || manifest.notesAr || '';
+    const split = rawStr
+      .split(/\r?\n|(?:\s*[•·]\s*)/)
+      .map((s) => s.replace(/^\d+[.)]\s*/, '').trim())
+      .filter(Boolean);
+    if (split.length > 0) return split;
+  }
+  if (fallbackIfCurrent) {
+    return isRTL ? CURRENT_OTA_RELEASE_NOTES_AR : CURRENT_OTA_RELEASE_NOTES_EN;
+  }
+  return [];
 }
 
 const OFFLINE_ALIAS_MAP: Record<string, string> = {
@@ -1059,9 +1144,11 @@ function AppInner() {
     duration?: number;
     at: number;
   } | null>(null);
+  const [toastAction, setToastAction] = useState<{ label: string; onPress: () => void } | null>(null);
   const toastAnim = useRef(new Animated.Value(0)).current;
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, action?: { label: string; onPress: () => void }) => {
     setToastMsg(msg);
+    setToastAction(action || null);
     toastAnim.setValue(0);
     Animated.spring(toastAnim, {
       toValue: 1,
@@ -1078,12 +1165,17 @@ function AppInner() {
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }).start(({ finished }) => {
-        if (finished) setToastMsg(null);
+        if (finished) {
+          setToastMsg(null);
+          setToastAction(null);
+        }
       });
-    }, 1600);
+    }, action ? 3400 : 1600);
   }, [toastAnim]);
   const [showStats, setShowStats] = useState(false);
   const [pinnedTracks, setPinnedTracks] = useState<Track[]>([]);
+  const [hiddenHomeIds, setHiddenHomeIds] = useState<string[]>([]);
+  const [contextMenuFromHome, setContextMenuFromHome] = useState(false);
   const [speedDialTracks, setSpeedDialTracks] = useState<Track[]>(() => readInitialSpeedDialSync());
   const [speedDialRefreshing, setSpeedDialRefreshing] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -1096,6 +1188,8 @@ function AppInner() {
   // Instant OTA & Notifications state
   const [otaInfo, setOtaInfo] = useState<OTAInfo | null>(null);
   const [otaUpdate, setOtaUpdate] = useState<OTAManifest | null>(null);
+  const [liveManifestMeta, setLiveManifestMeta] = useState<Partial<OTAManifest> | null>(null);
+  const [showCurrentChangelog, setShowCurrentChangelog] = useState(false);
   const [otaChecking, setOtaChecking] = useState(false);
   const [otaInstalling, setOtaInstalling] = useState(false);
   const [otaMsg, setOtaMsg] = useState<string | null>(null);
@@ -1830,11 +1924,13 @@ function AppInner() {
       const raw = fastRaw || storageRaw;
       if (cancelled) return;
       setStatsAccountScope(ses?.uid || null);
-      const [pins, cachedSD] = await Promise.all([
+      const [pins, cachedSD, initHidden] = await Promise.all([
         loadPinnedTracks(ses?.uid),
         loadCachedSpeedDial(ses?.uid),
+        loadHiddenHomeIds(ses?.uid),
       ]);
       if (cancelled) return;
+      setHiddenHomeIds(initHidden);
 
       const cleanDlDir = (dlDir || '').replace(/\/+$/, '');
       downloadsDirRef.current = cleanDlDir;
@@ -1987,6 +2083,11 @@ function AppInner() {
             NativeOTA.checkForUpdate('')
               .then((upd) => {
                 if (!cancelled && upd?.available) setOtaUpdate(upd);
+              })
+              .catch(() => {});
+            fetchLiveOTAManifestMeta(info?.manifestURL)
+              .then((meta) => {
+                if (!cancelled && meta) setLiveManifestMeta(meta);
               })
               .catch(() => {});
 
@@ -3496,8 +3597,12 @@ function AppInner() {
   const handleCheckOTA = async () => {
     setOtaChecking(true);
     setOtaMsg(null);
-    const res = await NativeOTA.checkForUpdate('');
+    const [res, meta] = await Promise.all([
+      NativeOTA.checkForUpdate(''),
+      fetchLiveOTAManifestMeta(otaInfo?.manifestURL),
+    ]);
     setOtaChecking(false);
+    if (meta) setLiveManifestMeta(meta);
     if (res?.available) {
       setOtaUpdate(res);
     } else if (res?.error) {
@@ -3632,9 +3737,46 @@ function AppInner() {
   const openTrackMenu = useCallback((tr: Track) => {
     dismissAllInputs();
     triggerTapHaptic();
+    setContextMenuFromHome(false);
     setContextMenuMode('menu');
     setContextMenuTrack(resolveTrack(tr));
   }, [resolveTrack]);
+
+  const openHomeTrackMenu = useCallback((tr: Track) => {
+    dismissAllInputs();
+    triggerTapHaptic();
+    setContextMenuFromHome(true);
+    setContextMenuMode('menu');
+    setContextMenuTrack(resolveTrack(tr));
+  }, [resolveTrack]);
+
+  const handleRemoveFromHome = useCallback((tr: Track) => {
+    const uid = cloudSessionRef.current?.uid || null;
+    try { NativeHaptics?.impact?.('light'); } catch {}
+    try {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    } catch {}
+    setContextMenuTrack(null);
+    setHiddenHomeIds((prev) => {
+      if (prev.includes(tr.id)) return prev;
+      const next = [...prev, tr.id];
+      saveHiddenHomeIds(next, uid);
+      return next;
+    });
+    showToast(isRTL ? 'تمت الإزالة من الرئيسية' : 'Removed from Home', {
+      label: isRTL ? 'تراجع' : 'Undo',
+      onPress: () => {
+        try {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        } catch {}
+        setHiddenHomeIds((prev) => {
+          const restored = prev.filter((id) => id !== tr.id);
+          saveHiddenHomeIds(restored, uid);
+          return restored;
+        });
+      },
+    });
+  }, [isRTL, showToast]);
 
   const openTrackEdit = useCallback((tr: Track) => {
     const resolved = resolveTrack(tr);
@@ -4203,10 +4345,12 @@ function AppInner() {
     }
 
     (async () => {
-      const [nextPins, nextSD] = await Promise.all([
+      const [nextPins, nextSD, nextHidden] = await Promise.all([
         loadPinnedTracks(nextUid),
         loadCachedSpeedDial(nextUid),
+        loadHiddenHomeIds(nextUid),
       ]);
+      setHiddenHomeIds(nextHidden);
       setPinnedTracks(nextPins);
       pinnedTracksRef.current = nextPins;
       setSpeedDialTracks(nextSD);
@@ -4686,6 +4830,15 @@ function AppInner() {
           setContextMenuTrack(null);
           playTrack(resolved, undefined, { forceOriginal: true });
         },
+      });
+    }
+
+    if (contextMenuFromHome) {
+      listActions.push({
+        key: 'remove_from_home',
+        label: isRTL ? 'إزالة من الرئيسية' : 'Remove from Home',
+        icon: <TrashIcon size={18} color={colors.textSecondary} />,
+        onPress: () => handleRemoveFromHome(resolved),
       });
     }
 
@@ -5219,7 +5372,7 @@ function AppInner() {
       </SafeAreaView>
 
       {/* Main Content (extends edge-to-edge to bottom: 0 behind floating bars) */}
-      <Animated.View style={{ flex: 1, opacity: tabFadeAnim, transform: [{ translateX: tabSlideAnim }] }}>
+      <Animated.View style={{ flex: 1, opacity: tabFadeAnim, transform: [{ translateX: tabSlideAnim }], position: 'relative' }}>
         <View style={{ flex: 1, display: tab === 'home' ? 'flex' : 'none' }}>
           <ScrollView
             ref={homeScrollRef}
@@ -5237,29 +5390,45 @@ function AppInner() {
             }
             contentContainerStyle={{ paddingBottom: listBottomPad }}>
             <SpeedDialGrid
-              tracks={speedDialTracks}
+              tracks={speedDialTracks.filter((t) => !hiddenHomeIds.includes(t.id))}
               pinnedIds={pinnedIdSet}
               downloadedIds={downloadedIdSet}
+              currentTrackId={currentTrack?.id}
               isTrackDownloaded={isTrackDownloaded}
               accent={theme.accent}
               isRTL={isRTL}
               onPlayTrack={onPlaySpeedDialTrack}
               onTogglePin={handleTogglePinTrack}
-              onOpenMenu={openTrackMenu}
+              onOpenMenu={openHomeTrackMenu}
             />
             <View style={styles.section}>
               <Text style={[styles.secTitle, { paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }]}>{s.recentlyPlayed}</Text>
-              {state.recentlyPlayed.length > 0 ? (
+              {(() => {
+                const visibleRecent = state.recentlyPlayed.filter((t) => !hiddenHomeIds.includes(t.id)).slice(0, 12);
+                return visibleRecent.length > 0 ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: isTablet ? 24 : 16, gap: 14 }}>
-                  {state.recentlyPlayed.slice(0, 12).map((t) => (
+                  {visibleRecent.map((t) => {
+                    const isActiveRec = Boolean(currentTrack?.id && t.id === currentTrack.id);
+                    return (
                     <SpringPressable
                       key={`rec-${t.id}`}
-                      onPress={() => playTrack(t, state.recentlyPlayed)}
+                      onPress={() => playTrack(t, visibleRecent)}
                       style={{ width: 142 }}>
-                      <View style={{ position: 'relative' }}>
-                        <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={142} radius={13} accent={theme.accent} iconSize={30} />
+                      <View
+                        style={[
+                          { position: 'relative', borderRadius: 14 },
+                          isActiveRec && {
+                            borderWidth: 2,
+                            borderColor: theme.accent,
+                            shadowColor: theme.accent,
+                            shadowOpacity: 0.4,
+                            shadowRadius: 8,
+                            shadowOffset: { width: 0, height: 2 },
+                          },
+                        ]}>
+                        <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} size={isActiveRec ? 138 : 142} radius={13} accent={theme.accent} iconSize={30} />
                         <TouchableOpacity
-                          onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
+                          onPress={(e) => { e?.stopPropagation?.(); openHomeTrackMenu(t); }}
                           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                           accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
                           style={{ position: 'absolute', top: 6, left: 6, width: 26, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.48)', alignItems: 'center', justifyContent: 'center' }}>
@@ -5274,7 +5443,8 @@ function AppInner() {
                       <Text numberOfLines={1} style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>{cleanTrackTitle(t.title)}</Text>
                       <Text numberOfLines={1} style={[styles.cardSub, { textAlign: isRTL ? 'right' : 'left' }]}>{t.artist}</Text>
                     </SpringPressable>
-                  ))}
+                    );
+                  })}
                 </ScrollView>
               ) : (
                 <Text style={{ color: colors.textMuted, fontSize: 13.5, paddingHorizontal: isTablet ? 24 : 16, textAlign: isRTL ? 'right' : 'left' }}>
@@ -5282,7 +5452,8 @@ function AppInner() {
                     ? 'الأغاني التي تشغّلها ستظهر هنا فوراً للوصول السريع.'
                     : 'Songs you play will appear right here for quick access.'}
                 </Text>
-              )}
+              );
+              })()}
             </View>
             {state.offlineTracks.length > 0 && renderShelf(s.downloadedShelf, state.offlineTracks.slice(0, 12))}
             {trendingTracks.length > 0 && (
@@ -5296,7 +5467,7 @@ function AppInner() {
                       style={styles.heroCard}>
                       <Artwork uri={t.artworkURL} videoUri={getTrackVideoThumbUri(t)} width={220} height={240} radius={16} accent={theme.accent} iconSize={44} />
                       <TouchableOpacity
-                        onPress={(e) => { e?.stopPropagation?.(); openTrackMenu(t); }}
+                        onPress={(e) => { e?.stopPropagation?.(); openHomeTrackMenu(t); }}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                         accessibilityLabel={isRTL ? 'خيارات الأغنية' : 'Track options'}
                         style={{ position: 'absolute', top: 8, left: 8, width: 28, height: 24, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.48)', alignItems: 'center', justifyContent: 'center' }}>
@@ -6840,6 +7011,15 @@ function AppInner() {
           </ScrollView>
 
         </View>
+        {LinearGradient ? (
+          <LinearGradient
+            pointerEvents="none"
+            colors={[colors.bg, colors.bg + '00']}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 18, zIndex: 12 }}
+          />
+        ) : null}
       </Animated.View>
 
       {/* True Floating Bottom Overlay (absolute-locked layers so Modal dismiss never drops Mini-Player or hides Tab Bar) */}
@@ -7562,7 +7742,7 @@ function AppInner() {
 
       {toastMsg ? (
         <Animated.View
-          pointerEvents="none"
+          pointerEvents={toastAction ? 'box-none' : 'none'}
           style={{
             position: 'absolute',
             top: winH >= 812 ? 62 : 44,
@@ -7570,10 +7750,13 @@ function AppInner() {
             zIndex: 99,
             backgroundColor: 'transparent',
             overflow: 'hidden',
-            paddingHorizontal: 18,
-            paddingVertical: 10,
+            paddingHorizontal: 16,
+            paddingVertical: 9,
             borderRadius: 999,
             borderCurve: 'continuous',
+            flexDirection: isRTL ? 'row-reverse' : 'row',
+            alignItems: 'center',
+            gap: 10,
             shadowColor: '#000',
             shadowOpacity: isDark ? 0.38 : 0.14,
             shadowRadius: 16,
@@ -7596,6 +7779,27 @@ function AppInner() {
           }}>
           <LiquidGlassLayer isDark={isDark} radius={999} variant="pill" />
           <Text style={{ color: isDark ? '#FFFFFF' : '#111827', fontSize: 13.5, fontWeight: '600', letterSpacing: -0.2 }}>{toastMsg}</Text>
+          {toastAction && (
+            <TouchableOpacity
+              onPress={() => {
+                const act = toastAction;
+                setToastMsg(null);
+                setToastAction(null);
+                if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+                act.onPress();
+              }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                backgroundColor: theme.accent + '22',
+              }}>
+              <Text style={{ color: theme.accent, fontSize: 12.5, fontWeight: '700' }}>
+                {toastAction.label}
+              </Text>
+            </TouchableOpacity>
+          )}
         </Animated.View>
       ) : null}
 
@@ -7726,7 +7930,13 @@ function AppInner() {
               </TouchableOpacity>
             </View>
 
-            {otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? (
+            {otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? (() => {
+              const mergedManifest =
+                liveManifestMeta && liveManifestMeta.otaVersion === otaUpdate.otaVersion
+                  ? { ...otaUpdate, ...liveManifestMeta }
+                  : otaUpdate;
+              const notesList = getNumberedReleaseNotes(mergedManifest, isRTL, false);
+              return (
               <View
                 style={{
                   borderRadius: 16,
@@ -7735,7 +7945,7 @@ function AppInner() {
                   backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.62)',
                   borderWidth: StyleSheet.hairlineWidth,
                   borderColor: colors.border,
-                  gap: 8,
+                  gap: 10,
                 }}>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                   <Text style={{ color: colors.text, fontSize: 15.5, fontWeight: '600', letterSpacing: -0.2 }}>
@@ -7743,9 +7953,23 @@ function AppInner() {
                   </Text>
                   <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#FF3B30' }} />
                 </View>
-                <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 19, textAlign: isRTL ? 'right' : 'left' }}>
-                  {isRTL ? otaUpdate.notesAr : otaUpdate.notesEn}
+                <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
+                  {isRTL ? 'الجديد في التحديث' : "What's New"}
                 </Text>
+                <View style={{ gap: 6 }}>
+                  {notesList.map((line, i) => (
+                    <View
+                      key={`upd-note-${i}`}
+                      style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'flex-start', gap: 7 }}>
+                      <Text style={{ color: theme.accent, fontSize: 12.5, fontWeight: '700', minWidth: 18, textAlign: isRTL ? 'right' : 'left' }}>
+                        {i + 1}.
+                      </Text>
+                      <Text style={{ flex: 1, color: colors.textSecondary, fontSize: 13, lineHeight: 19, textAlign: isRTL ? 'right' : 'left' }}>
+                        {line}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginTop: 4 }}>
                   <TouchableOpacity
                     disabled={otaInstalling}
@@ -7773,17 +7997,68 @@ function AppInner() {
                   </TouchableOpacity>
                 </View>
               </View>
-            ) : (
-              <View style={{ paddingVertical: 20, alignItems: 'center', gap: 6 }}>
-                <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '700' }}>
-                  {isRTL ? 'لا توجد إشعارات جديدة' : 'No new notifications'}
-                </Text>
-                <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-                  {isRTL ? `أنت على أحدث إصدار (OTA #${otaInfo?.otaVersion || 64})` : `You're up to date (OTA #${otaInfo?.otaVersion || 64})`}
-                </Text>
-                {otaChecking && <ActivityIndicator size="small" color={theme.accent} style={{ marginTop: 6 }} />}
+              );
+            })() : (() => {
+              const curVer = otaInfo?.otaVersion || 189;
+              const curManifest =
+                liveManifestMeta && (!liveManifestMeta.otaVersion || liveManifestMeta.otaVersion === curVer)
+                  ? liveManifestMeta
+                  : null;
+              const curNotes = getNumberedReleaseNotes(curManifest, isRTL, true);
+              return (
+              <View style={{ paddingVertical: 14, gap: 10 }}>
+                <View style={{ alignItems: 'center', gap: 5 }}>
+                  <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '700' }}>
+                    {isRTL ? 'لا توجد إشعارات جديدة' : 'No new notifications'}
+                  </Text>
+                  <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+                    {isRTL ? `أنت على أحدث إصدار (OTA #${curVer})` : `You're up to date (OTA #${curVer})`}
+                  </Text>
+                  {otaChecking && <ActivityIndicator size="small" color={theme.accent} style={{ marginTop: 4 }} />}
+                </View>
+                {curNotes.length > 0 && (
+                  <View
+                    style={{
+                      borderRadius: 14,
+                      borderCurve: 'continuous',
+                      padding: 12,
+                      backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)',
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: colors.border,
+                      gap: 8,
+                    }}>
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() => setShowCurrentChangelog((v) => !v)}
+                      style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
+                        {isRTL ? `الجديد في OTA #${curVer}` : `What's New in OTA #${curVer}`}
+                      </Text>
+                      <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                        {showCurrentChangelog ? (isRTL ? 'إخفاء' : 'Hide') : (isRTL ? 'عرض' : 'Show')}
+                      </Text>
+                    </TouchableOpacity>
+                    {showCurrentChangelog && (
+                      <View style={{ gap: 6, marginTop: 2 }}>
+                        {curNotes.map((line, i) => (
+                          <View
+                            key={`cur-note-${i}`}
+                            style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'flex-start', gap: 7 }}>
+                            <Text style={{ color: theme.accent, fontSize: 12.5, fontWeight: '700', minWidth: 18, textAlign: isRTL ? 'right' : 'left' }}>
+                              {i + 1}.
+                            </Text>
+                            <Text style={{ flex: 1, color: colors.textSecondary, fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
+                              {line}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                )}
               </View>
-            )}
+              );
+            })()}
           </View>
         </View>
       </Modal>

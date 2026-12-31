@@ -55,6 +55,42 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     const dropletScaleY = useRef(new Animated.Value(1)).current;
     const dropletLift = useRef(new Animated.Value(0)).current;
 
+    const iconScales = useRef<Record<TabId, Animated.Value>>({
+      home: new Animated.Value(1),
+      browse: new Animated.Value(1),
+      library: new Animated.Value(1),
+      search: new Animated.Value(1),
+      settings: new Animated.Value(1),
+    }).current;
+    const settingsRot = useRef(new Animated.Value(0)).current;
+    const prevTabAnimRef = useRef<TabId>(activeTab);
+
+    useEffect(() => {
+      if (prevTabAnimRef.current === activeTab) return;
+      prevTabAnimRef.current = activeTab;
+      const sc = iconScales[activeTab];
+      if (activeTab === 'settings') {
+        settingsRot.setValue(0);
+        sc.setValue(0.92);
+        Animated.parallel([
+          Animated.sequence([
+            Animated.timing(settingsRot, { toValue: 1, duration: 180, useNativeDriver: true }),
+            Animated.spring(settingsRot, { toValue: 0, damping: 14, stiffness: 220, mass: 0.7, useNativeDriver: true }),
+          ]),
+          Animated.spring(sc, { toValue: 1, damping: 12, stiffness: 260, mass: 0.6, useNativeDriver: true }),
+        ]).start();
+      } else if (activeTab === 'search') {
+        sc.setValue(0.9);
+        Animated.sequence([
+          Animated.timing(sc, { toValue: 1.18, duration: 110, useNativeDriver: true }),
+          Animated.spring(sc, { toValue: 1, damping: 14, stiffness: 260, mass: 0.6, useNativeDriver: true }),
+        ]).start();
+      } else {
+        sc.setValue(0.86);
+        Animated.spring(sc, { toValue: 1, damping: 12, stiffness: 280, mass: 0.58, useNativeDriver: true }).start();
+      }
+    }, [activeTab, iconScales, settingsRot]);
+
     const getVisualIndex = (id: TabId, rtl: boolean): number => {
       const idx = TABS.indexOf(id);
       const safe = idx >= 0 ? idx : 0;
@@ -361,11 +397,28 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
               activeOpacity={0.78}
               accessibilityLabel={label}
               style={styles.tabItem}>
-              {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
-              {id === 'browse' && <TabVideosIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
-              {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
-              {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
-              {id === 'settings' && <TabSettingsIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
+              <Animated.View
+                style={{
+                  transform: [
+                    { scale: iconScales[id] },
+                    ...(id === 'settings'
+                      ? [
+                          {
+                            rotate: settingsRot.interpolate({
+                              inputRange: [0, 1],
+                              outputRange: ['0deg', '45deg'],
+                            }),
+                          },
+                        ]
+                      : []),
+                  ],
+                }}>
+                {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
+                {id === 'browse' && <TabVideosIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
+                {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
+                {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
+                {id === 'settings' && <TabSettingsIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
+              </Animated.View>
               <Text
                 numberOfLines={1}
                 style={{

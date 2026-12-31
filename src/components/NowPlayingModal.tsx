@@ -8,6 +8,7 @@ import {
   Image,
   InputAccessoryView,
   Keyboard,
+  LayoutAnimation,
   PanResponder,
   Platform,
   SafeAreaView,
@@ -1057,10 +1058,15 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [doubleTapSide, setDoubleTapSide] = useState<'left' | 'right' | null>(null);
   const lastTapRef = useRef<{ side: 'left' | 'right'; at: number }>({ side: 'left', at: 0 });
   const doubleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rippleAnim = useRef(new Animated.Value(0)).current;
+  const [liftedQueueId, setLiftedQueueId] = useState<string | null>(null);
+  const queueLiftAnim = useRef(new Animated.Value(1)).current;
+  const queueLiftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
+      if (queueLiftTimerRef.current) clearTimeout(queueLiftTimerRef.current);
     };
   }, []);
 
@@ -1220,11 +1226,37 @@ export const NowPlayingModal: React.FC<Props> = ({
       lastTapRef.current = { side, at: 0 };
       seekBy(side === 'left' ? -10 : 10);
       setDoubleTapSide(side);
+      rippleAnim.setValue(0);
+      Animated.timing(rippleAnim, {
+        toValue: 1,
+        duration: 620,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
       if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
       doubleTapTimerRef.current = setTimeout(() => setDoubleTapSide(null), 650);
     } else {
       lastTapRef.current = { side, at: now };
     }
+  };
+
+  const handleQueueMove = (fromIdx: number, toIdx: number, itemId: string) => {
+    if (!onMoveQueueItem) return;
+    setLiftedQueueId(itemId);
+    queueLiftAnim.setValue(1.03);
+    try {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.spring);
+    } catch {}
+    onMoveQueueItem(fromIdx, toIdx);
+    Animated.spring(queueLiftAnim, {
+      toValue: 1,
+      damping: 14,
+      stiffness: 220,
+      mass: 0.65,
+      useNativeDriver: true,
+    }).start();
+    if (queueLiftTimerRef.current) clearTimeout(queueLiftTimerRef.current);
+    queueLiftTimerRef.current = setTimeout(() => setLiftedQueueId(null), 320);
   };
 
   if (!mounted || !track) return null;
@@ -1304,6 +1336,7 @@ export const NowPlayingModal: React.FC<Props> = ({
               { translateX: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-22, 34] }) },
               { translateY: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-14, 24] }) },
               { scale: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.12] }) },
+              { rotate: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: ['-14deg', '16deg'] }) },
             ],
             opacity: ambientDrift1.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.55, 0.88, 0.55] }),
           }}
@@ -1322,6 +1355,7 @@ export const NowPlayingModal: React.FC<Props> = ({
               { translateX: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [24, -28] }) },
               { translateY: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [18, -22] }) },
               { scale: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [1.08, 0.90] }) },
+              { rotate: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: ['18deg', '-14deg'] }) },
             ],
             opacity: ambientDrift2.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.5, 0.82, 0.5] }),
           }}
@@ -1993,10 +2027,43 @@ export const NowPlayingModal: React.FC<Props> = ({
                     paddingLeft: 14,
                   }}>
                   {doubleTapSide === 'left' && (
-                    <View style={{ backgroundColor: 'rgba(0,0,0,0.68)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <SeekBack10Icon size={18} color="#FFFFFF" />
-                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>-10s</Text>
-                    </View>
+                    <Animated.View
+                      pointerEvents="none"
+                      style={{
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: rippleAnim.interpolate({ inputRange: [0, 0.15, 0.75, 1], outputRange: [0, 1, 0.95, 0] }),
+                        transform: [{ scale: rippleAnim.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0.76, 1.04, 1.1] }) }],
+                      }}>
+                      <Animated.View
+                        style={{
+                          position: 'absolute',
+                          width: 72,
+                          height: 72,
+                          borderRadius: 36,
+                          backgroundColor: 'rgba(255,255,255,0.20)',
+                          borderWidth: 1,
+                          borderColor: 'rgba(255,255,255,0.38)',
+                          opacity: rippleAnim.interpolate({ inputRange: [0, 0.4, 1], outputRange: [0.75, 0.35, 0] }),
+                          transform: [{ scale: rippleAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1.45] }) }],
+                        }}
+                      />
+                      <View
+                        style={{
+                          backgroundColor: 'rgba(20,22,28,0.62)',
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: 'rgba(255,255,255,0.34)',
+                          paddingHorizontal: 13,
+                          paddingVertical: 8,
+                          borderRadius: 999,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}>
+                        <SeekBack10Icon size={18} color="#FFFFFF" />
+                        <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>-10s</Text>
+                      </View>
+                    </Animated.View>
                   )}
                 </TouchableOpacity>
                 {/* Physical RIGHT double-tap zone (+10s even in RTL) */}
@@ -2015,10 +2082,43 @@ export const NowPlayingModal: React.FC<Props> = ({
                     paddingRight: 14,
                   }}>
                   {doubleTapSide === 'right' && (
-                    <View style={{ backgroundColor: 'rgba(0,0,0,0.68)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <SeekForward10Icon size={18} color="#FFFFFF" />
-                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>+10s</Text>
-                    </View>
+                    <Animated.View
+                      pointerEvents="none"
+                      style={{
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: rippleAnim.interpolate({ inputRange: [0, 0.15, 0.75, 1], outputRange: [0, 1, 0.95, 0] }),
+                        transform: [{ scale: rippleAnim.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0.76, 1.04, 1.1] }) }],
+                      }}>
+                      <Animated.View
+                        style={{
+                          position: 'absolute',
+                          width: 72,
+                          height: 72,
+                          borderRadius: 36,
+                          backgroundColor: 'rgba(255,255,255,0.20)',
+                          borderWidth: 1,
+                          borderColor: 'rgba(255,255,255,0.38)',
+                          opacity: rippleAnim.interpolate({ inputRange: [0, 0.4, 1], outputRange: [0.75, 0.35, 0] }),
+                          transform: [{ scale: rippleAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1.45] }) }],
+                        }}
+                      />
+                      <View
+                        style={{
+                          backgroundColor: 'rgba(20,22,28,0.62)',
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: 'rgba(255,255,255,0.34)',
+                          paddingHorizontal: 13,
+                          paddingVertical: 8,
+                          borderRadius: 999,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}>
+                        <SeekForward10Icon size={18} color="#FFFFFF" />
+                        <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>+10s</Text>
+                      </View>
+                    </Animated.View>
                   )}
                 </TouchableOpacity>
               </View>
@@ -2090,9 +2190,21 @@ export const NowPlayingModal: React.FC<Props> = ({
               </View>
               <ScrollView showsVerticalScrollIndicator={false}>
                 {queue.map((item, idx) => (
-                  <View
+                  <Animated.View
                     key={`${item.id}-${idx}`}
-                    style={[styles.queueRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    style={[
+                      styles.queueRow,
+                      { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                      liftedQueueId === item.id && {
+                        backgroundColor: 'rgba(255,255,255,0.12)',
+                        borderRadius: 14,
+                        shadowColor: '#000',
+                        shadowOpacity: 0.35,
+                        shadowRadius: 10,
+                        shadowOffset: { width: 0, height: 4 },
+                        transform: [{ scale: queueLiftAnim as any }],
+                      },
+                    ]}>
                     <TouchableOpacity
                       onPress={() => onSelectTrack(item)}
                       style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
@@ -2118,7 +2230,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                       {onMoveQueueItem && idx > 0 && (
                         <TouchableOpacity
-                          onPress={() => onMoveQueueItem(idx, idx - 1)}
+                          onPress={() => handleQueueMove(idx, idx - 1, item.id)}
                           hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                           style={styles.syncStepBtn}>
                           <Text style={{ color: '#FFFFFFCC', fontSize: 12, fontWeight: '800' }}>↑</Text>
@@ -2126,7 +2238,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                       )}
                       {onMoveQueueItem && idx < queue.length - 1 && (
                         <TouchableOpacity
-                          onPress={() => onMoveQueueItem(idx, idx + 1)}
+                          onPress={() => handleQueueMove(idx, idx + 1, item.id)}
                           hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                           style={styles.syncStepBtn}>
                           <Text style={{ color: '#FFFFFFCC', fontSize: 12, fontWeight: '800' }}>↓</Text>
@@ -2141,7 +2253,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                         </TouchableOpacity>
                       )}
                     </View>
-                  </View>
+                  </Animated.View>
                 ))}
               </ScrollView>
             </View>
