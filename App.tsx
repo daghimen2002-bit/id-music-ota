@@ -268,15 +268,33 @@ function getCopyableSourceUrl(t: Track): string {
 
 function normMatchStr(s: string): string {
   return (s || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[إأآا]/g, 'ا')
     .replace(/ى/g, 'ي')
     .replace(/ة/g, 'ه')
-    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
     .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|hd|4k|hq|live|offline|online)[^)]*\)/gi, ' ')
     .replace(/[^\u0600-\u06FFa-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isGenericArtistName(normArtist: string): boolean {
+  return (
+    !normArtist ||
+    normArtist.length < 2 ||
+    normArtist === 'unknown' ||
+    normArtist === 'unknown artist' ||
+    normArtist === 'audio' ||
+    normArtist === 'music' ||
+    normArtist === 'song' ||
+    normArtist === 'saved video' ||
+    normArtist === 'youtube' ||
+    normArtist === 'فنان غير معروف' ||
+    normArtist === 'غير معروف'
+  );
 }
 
 function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | undefined {
@@ -305,23 +323,47 @@ function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | und
   });
   if (bySource) return bySource;
 
-  // 3. Fallback heuristic: normalized title + artist, OR normalized artist + duration (within 3s) for cross-script titles
+  // 3. Normalized title + artist (case-insensitive, trimmed, diacritics/punctuation normalized)
+  //    with optional ±3s duration tolerance when both durations exist
   const tt = normMatchStr(cleanTrackTitle(t.title));
-  const ta = normMatchStr(t.artist);
-  if (!ta || ta.length < 2) return undefined;
+  const ta = normMatchStr(t.artist).replace(/\s*\btopic\b$/i, '').trim();
+  const taGeneric = isGenericArtistName(ta);
+  const tCombined = normMatchStr(`${cleanTrackTitle(t.title)} ${taGeneric ? '' : ta}`);
 
   return valid.find((x) => {
-    const xa = normMatchStr(x.artist);
-    if (!xa || xa.length < 2) return false;
-    const artistMatch = xa === ta || (xa.length >= 4 && ta.length >= 4 && (xa.includes(ta) || ta.includes(xa)));
-    if (!artistMatch) return false;
-
     const xt = normMatchStr(cleanTrackTitle(x.title));
-    if (tt && xt && tt === xt) return true;
+    const xa = normMatchStr(x.artist).replace(/\s*\btopic\b$/i, '').trim();
+    const xaGeneric = isGenericArtistName(xa);
 
-    if (t.duration > 20 && x.duration > 20 && Math.abs(t.duration - x.duration) <= 3) {
+    const bothDur = t.duration > 20 && x.duration > 20;
+    const durWithin3s = !bothDur || Math.abs(t.duration - x.duration) <= 3;
+    const durPlausible = !bothDur || Math.abs(t.duration - x.duration) <= 15;
+
+    const artistMatch =
+      !taGeneric &&
+      !xaGeneric &&
+      (xa === ta || (xa.length >= 4 && ta.length >= 4 && (xa.includes(ta) || ta.includes(xa))));
+
+    const titleMatch =
+      Boolean(tt && xt) &&
+      (tt === xt || (tt.length >= 6 && xt.length >= 6 && (xt.includes(tt) || tt.includes(xt))));
+
+    if (artistMatch && titleMatch && durPlausible) return true;
+
+    // Cross-script title fallback when artist + exact ±3s duration match
+    if (artistMatch && bothDur && Math.abs(t.duration - x.duration) <= 3) return true;
+
+    // Combined "title artist" match (handles imported files with "Artist - Title" in title & generic artist)
+    const xCombined = normMatchStr(`${cleanTrackTitle(x.title)} ${xaGeneric ? '' : xa}`);
+    if (tCombined.length >= 6 && xCombined.length >= 6 && tCombined === xCombined && durWithin3s) {
       return true;
     }
+
+    // Exact normalized title match when one side has a generic/missing artist tag
+    if (tt.length >= 4 && xt.length >= 4 && tt === xt && (taGeneric || xaGeneric) && durWithin3s) {
+      return true;
+    }
+
     return false;
   });
 }
@@ -3586,6 +3628,7 @@ function AppInner() {
     return set;
   }, [state.offlineTracks]);
   const isDl = useCallback((id: string) => downloadedIdSet.has(id), [downloadedIdSet]);
+  const [resumeTick, setResumeTick] = useState(0);
   const isTrackDownloaded = useCallback(
     (t: Track | null | undefined): boolean => {
       if (!t) return false;
@@ -3596,7 +3639,7 @@ function AppInner() {
       }
       return Boolean(findMatchingOfflineTrack(t, state.offlineTracks));
     },
-    [downloadedIdSet, state.offlineTracks],
+    [downloadedIdSet, state.offlineTracks, resumeTick],
   );
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -4241,6 +4284,17 @@ function AppInner() {
       if (timer) clearTimeout(timer);
     };
   }, [hydrated, trendingTracks.length, state.recentlyPlayed.length, state.favorites.length, state.offlineTracks.length, refreshSpeedDial]);
+
+  // Recompute Speed Dial offline badges & refresh tiles when returning to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setResumeTick((n) => n + 1);
+        refreshSpeedDial(false);
+      }
+    });
+    return () => sub.remove();
+  }, [refreshSpeedDial]);
 
   // Debounced background boot & startup snapshot persistence (~1200ms)
   useEffect(() => {
