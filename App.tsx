@@ -1435,11 +1435,13 @@ function AppInner() {
     };
   }, []);
   const pendingExternalDownloadRef = useRef<{
+    id?: string;
     youtubeVideoId?: string;
     externalURL?: string;
     title?: string;
     artist?: string;
     artworkURL?: string;
+    remoteArtworkURL?: string;
     duration?: number;
     at: number;
   } | null>(null);
@@ -2089,18 +2091,40 @@ function AppInner() {
       const prev = stateRef.current;
       const uid = activeSes.uid || null;
 
-      // Merge trackCatalog from Drive onto localTracks so driveAudioFileId / driveCoverFileId propagate
+      // Merge trackCatalog from Drive onto localTracks so cover art, youtubeVideoId, externalURL & metadata propagate
       const catalogValues = Object.values((driveSyncState?.trackCatalog || {}) as Record<string, Track>);
       const localTracks = (prev.offlineTracks || []).map((lt) => {
         const catMatch =
           (lt.id && driveSyncState?.trackCatalog?.[lt.id]) ||
           catalogValues.find((ct) => tracksMatchByIdentity(ct, lt));
         if (catMatch) {
+          const hasLocalCover = Boolean(lt.artworkURL && /^file:\/\//i.test(lt.artworkURL));
+          const catCover =
+            catMatch.remoteArtworkURL ||
+            (catMatch.artworkURL && !/^file:\/\//i.test(catMatch.artworkURL) ? catMatch.artworkURL : undefined) ||
+            catMatch.artworkURL;
+          const nextArt =
+            !lt.artworkURL || (!hasLocalCover && Boolean(catCover))
+              ? catCover || lt.artworkURL
+              : lt.artworkURL;
+          const nextTitle =
+            (!lt.title || hasMessyDownloadedTitle(lt.title)) && catMatch.title && !hasMessyDownloadedTitle(catMatch.title)
+              ? catMatch.title
+              : lt.title;
+          const nextArtist =
+            isPlaceholderArtist(lt.artist) && catMatch.artist && !isPlaceholderArtist(catMatch.artist)
+              ? catMatch.artist
+              : lt.artist;
           return {
             ...lt,
+            title: nextTitle,
+            artist: nextArtist,
             driveAudioFileId: lt.driveAudioFileId || catMatch.driveAudioFileId,
             driveCoverFileId: lt.driveCoverFileId || catMatch.driveCoverFileId,
-            remoteArtworkURL: lt.remoteArtworkURL || catMatch.remoteArtworkURL,
+            remoteArtworkURL: catMatch.remoteArtworkURL || lt.remoteArtworkURL,
+            ...(nextArt ? { artworkURL: nextArt } : {}),
+            youtubeVideoId: lt.youtubeVideoId || catMatch.youtubeVideoId || extractYTIdFromTrack(catMatch) || undefined,
+            externalURL: lt.externalURL || catMatch.externalURL || catMatch.downloadURL,
           };
         }
         return lt;
@@ -2117,10 +2141,19 @@ function AppInner() {
           (t?.id && driveSyncState?.trackCatalog?.[t.id]) ||
           catalogValues.find((ct) => tracksMatchByIdentity(ct, t));
         const isSyncedOffline = Boolean(t?.syncedFromOtherDevice || catMatch?.syncedFromOtherDevice);
+        const catRemoteArt = catMatch
+          ? catMatch.remoteArtworkURL ||
+            (catMatch.artworkURL && !/^file:\/\//i.test(catMatch.artworkURL) ? catMatch.artworkURL : undefined) ||
+            catMatch.artworkURL
+          : undefined;
+        const tHasLocalArt = Boolean(t?.artworkURL && /^file:\/\//i.test(t.artworkURL));
         const enriched: Track = catMatch
           ? {
               ...t,
-              remoteArtworkURL: t.remoteArtworkURL || catMatch.remoteArtworkURL,
+              youtubeVideoId: t.youtubeVideoId || catMatch.youtubeVideoId || extractYTIdFromTrack(catMatch) || undefined,
+              externalURL: t.externalURL || catMatch.externalURL || catMatch.downloadURL,
+              remoteArtworkURL: catMatch.remoteArtworkURL || t.remoteArtworkURL,
+              ...(!t.artworkURL || tHasLocalArt ? (catRemoteArt ? { artworkURL: catRemoteArt } : {}) : {}),
               ...(isSyncedOffline ? { syncedFromOtherDevice: true } : {}),
             }
           : isSyncedOffline
@@ -2131,11 +2164,15 @@ function AppInner() {
           findMatchingOfflineTrack(enriched, localTracks);
         if (localCopy) {
           const { filePath: _fp, syncedFromOtherDevice: _sfod, ...rest } = enriched as Track & { filePath?: string };
+          const bestArt = localCopy.artworkURL || enriched.artworkURL || enriched.remoteArtworkURL;
           return {
             ...rest,
             localPath: localCopy.localPath,
             localFileName: localCopy.localFileName,
-            ...(localCopy.artworkURL ? { artworkURL: localCopy.artworkURL } : {}),
+            youtubeVideoId: localCopy.youtubeVideoId || rest.youtubeVideoId,
+            externalURL: localCopy.externalURL || rest.externalURL,
+            remoteArtworkURL: localCopy.remoteArtworkURL || rest.remoteArtworkURL,
+            ...(bestArt ? { artworkURL: bestArt } : {}),
             isOffline: true,
           };
         }
@@ -2620,11 +2657,15 @@ function AppInner() {
       } catch {}
       const ytId = extractYTIdFromTrack(resolved);
       pendingExternalDownloadRef.current = {
+        id: resolved.id,
         youtubeVideoId: ytId || undefined,
         externalURL: sourceUrl,
         title: resolved.title,
         artist: resolved.artist,
         artworkURL: resolved.artworkURL,
+        remoteArtworkURL:
+          resolved.remoteArtworkURL ||
+          (resolved.artworkURL && !/^file:\/\//i.test(resolved.artworkURL) ? resolved.artworkURL : undefined),
         duration: resolved.duration || 0,
         at: Date.now(),
       };
@@ -4240,7 +4281,8 @@ function AppInner() {
           if (ev?.localFileName && ev?.localPath) {
             const ext = String(ev?.ext || 'm4a').toLowerCase();
             const isVid = ['mp4', 'mov', 'webm', 'mkv', 'm4v'].includes(ext);
-            const ar = stateRef.current.language === 'ar';
+            const stNow = stateRef.current;
+            const ar = stNow.language === 'ar';
             const cleaned = sanitizeDownloadedFilename(
               String(ev?.title || 'Downloaded Media'),
               String(ev?.artist || ''),
@@ -4257,17 +4299,93 @@ function AppInner() {
             const resolvedExtURL =
               (typeof ev?.url === 'string' && ev.url && !/(?:ytsave|workercdn)/i.test(ev.url) ? ev.url : undefined) ||
               pendingExt?.externalURL;
-            const newTrack: Track = {
+
+            const probeCleaned: Track = {
               id,
               title: cleaned.title,
               artist: cleaned.artist,
-              album: ar ? 'ملفاتي' : 'My Files',
+              album: '',
               duration: Number(ev?.duration || 0) || pendingExt?.duration || 0,
               genre: isVid ? 'Video' : 'Audio',
-              artworkURL:
-                (typeof ev?.thumbnail === 'string' && ev.thumbnail ? ev.thumbnail : undefined) || pendingExt?.artworkURL,
               youtubeVideoId: ytVid,
               externalURL: resolvedExtURL,
+              isDownloadable: true,
+              source: ytVid ? 'youtube' : 'local',
+            };
+            const probePending: Track | null = pendingExt
+              ? {
+                  ...probeCleaned,
+                  id: pendingExt.id || id,
+                  title: pendingExt.title?.trim() || cleaned.title,
+                  artist: pendingExt.artist?.trim() || cleaned.artist,
+                  artworkURL: pendingExt.artworkURL,
+                  remoteArtworkURL: pendingExt.remoteArtworkURL,
+                }
+              : null;
+
+            const findPoolMatch = (pool: Track[] | undefined): Track | undefined => {
+              if (!Array.isArray(pool) || pool.length === 0) return undefined;
+              if (pendingExt?.id) {
+                const byId = pool.find((x) => x?.id === pendingExt.id);
+                if (byId) return byId;
+              }
+              if (ytVid) {
+                const byYt = pool.find((x) => extractYTIdFromTrack(x) === ytVid);
+                if (byYt) return byYt;
+              }
+              if (resolvedExtURL) {
+                const cleanUrl = resolvedExtURL.trim().toLowerCase();
+                const byUrl = pool.find(
+                  (x) =>
+                    (x.externalURL && x.externalURL.trim().toLowerCase() === cleanUrl) ||
+                    (x.downloadURL && x.downloadURL.trim().toLowerCase() === cleanUrl),
+                );
+                if (byUrl) return byUrl;
+              }
+              return pool.find(
+                (x) =>
+                  (probePending ? tracksMatchByIdentity(x, probePending) : false) ||
+                  tracksMatchByIdentity(x, probeCleaned),
+              );
+            };
+
+            const match =
+              findPoolMatch(stNow.syncedLibraryTracks) ||
+              findPoolMatch(stNow.favorites) ||
+              findPoolMatch(stNow.recentlyPlayed);
+
+            const matchedYtId = (match ? extractYTIdFromTrack(match) : null) || ytVid;
+            const matchedExtURL =
+              resolvedExtURL ||
+              match?.externalURL ||
+              match?.downloadURL ||
+              (matchedYtId ? `https://www.youtube.com/watch?v=${matchedYtId}` : undefined);
+            const evThumb = typeof ev?.thumbnail === 'string' && ev.thumbnail ? ev.thumbnail : undefined;
+            const matchedRemoteArt =
+              match?.remoteArtworkURL ||
+              (match?.artworkURL && !/^file:\/\//i.test(match.artworkURL) ? match.artworkURL : undefined) ||
+              pendingExt?.remoteArtworkURL ||
+              (pendingExt?.artworkURL && !/^file:\/\//i.test(pendingExt.artworkURL) ? pendingExt.artworkURL : undefined) ||
+              evThumb;
+            const resolvedArtwork =
+              (match ? match.remoteArtworkURL || match.artworkURL : undefined) ||
+              evThumb ||
+              pendingExt?.artworkURL ||
+              pendingExt?.remoteArtworkURL;
+
+            const newTrack: Track = {
+              id,
+              title: (match?.title && match.title.trim()) || (pendingExt?.title && pendingExt.title.trim()) || cleaned.title,
+              artist: (match?.artist && match.artist.trim()) || (pendingExt?.artist && pendingExt.artist.trim()) || cleaned.artist,
+              album: match?.album && match.album.trim() ? match.album : ar ? 'ملفاتي' : 'My Files',
+              duration: Number(ev?.duration || 0) || match?.duration || pendingExt?.duration || 0,
+              genre: isVid ? 'Video' : 'Audio',
+              artworkURL: resolvedArtwork,
+              ...(matchedRemoteArt ? { remoteArtworkURL: matchedRemoteArt } : {}),
+              youtubeVideoId: matchedYtId,
+              externalURL: matchedExtURL,
+              ...(match?.driveAudioFileId ? { driveAudioFileId: match.driveAudioFileId } : {}),
+              ...(match?.driveCoverFileId ? { driveCoverFileId: match.driveCoverFileId } : {}),
               isDownloadable: true,
               source: 'local',
               localFileName: String(ev.localFileName),
@@ -4275,20 +4393,86 @@ function AppInner() {
               isOffline: true,
               addedAt: Date.now(),
             };
-            persistRef.current?.((prev) => ({
-              ...prev,
-              offlineTracks: [newTrack, ...prev.offlineTracks.filter((x) => x.id !== newTrack.id)],
-            }));
+
+            const existingMeta = customLyricsMetaRef.current || {};
+            const copiedLyrics =
+              (match ? findCustomLyricsForTrack(match, stNow.customLyrics, existingMeta) : '') ||
+              (probePending ? findCustomLyricsForTrack(probePending, stNow.customLyrics, existingMeta) : '') ||
+              findCustomLyricsForTrack(newTrack, stNow.customLyrics, existingMeta) ||
+              findCustomLyricsForTrack(probeCleaned, stNow.customLyrics, existingMeta);
+
+            const aliasKeys = Array.from(
+              new Set([
+                newTrack.id,
+                ...getCanonicalLyricsKeys(newTrack),
+                ...(match ? [match.id, ...getCanonicalLyricsKeys(match)] : []),
+              ]),
+            ).filter(Boolean);
+
+            if (copiedLyrics && copiedLyrics.trim().length > 0) {
+              const donorMeta = aliasKeys
+                .map((k) => existingMeta[k])
+                .find((m) => m && !m.deleted && m.text);
+              const now = Date.now();
+              const titleNorm = newTrack.title ? normalizeTrackKey(newTrack.title) : undefined;
+              const artistNorm = newTrack.artist ? normalizeTrackKey(newTrack.artist) : undefined;
+              const nextMeta: Record<string, CustomLyricsMetaEntry> = { ...existingMeta };
+              for (const k of aliasKeys) {
+                nextMeta[k] = {
+                  text: copiedLyrics,
+                  updatedAt: donorMeta?.updatedAt || now,
+                  ...(newTrack.title ? { title: newTrack.title } : {}),
+                  ...(newTrack.artist ? { artist: newTrack.artist } : {}),
+                  ...(matchedYtId ? { youtubeVideoId: matchedYtId } : {}),
+                  ...(newTrack.driveAudioFileId ? { driveAudioFileId: newTrack.driveAudioFileId } : {}),
+                  ...(titleNorm ? { titleNorm } : {}),
+                  ...(artistNorm ? { artistNorm } : {}),
+                };
+              }
+              saveCustomLyricsMeta(nextMeta);
+              setLyricsIndexRev((n) => n + 1);
+              saveSyncedOrCustomLyricsToCache(newTrack, copiedLyrics, 'custom').catch(() => {});
+            }
+
+            if (match && resolvedArtwork) {
+              markTrackManuallyEdited(newTrack.id).catch(() => {});
+            }
+
+            persistRef.current?.((prev) => {
+              const nextSyncedLib = (prev.syncedLibraryTracks || []).filter(
+                (x) =>
+                  x.id !== newTrack.id &&
+                  !(match && (x.id === match.id || tracksMatchByIdentity(x, match))) &&
+                  !tracksMatchByIdentity(x, newTrack),
+              );
+              const nextLyrics =
+                copiedLyrics && copiedLyrics.trim().length > 0
+                  ? {
+                      ...prev.customLyrics,
+                      ...Object.fromEntries(aliasKeys.map((k) => [k, copiedLyrics])),
+                    }
+                  : prev.customLyrics;
+              return {
+                ...prev,
+                offlineTracks: [newTrack, ...prev.offlineTracks.filter((x) => x.id !== newTrack.id)],
+                syncedLibraryTracks: nextSyncedLib,
+                customLyrics: nextLyrics,
+              };
+            });
             try {
               NativeHaptics?.notification?.('success');
               setTimeout(() => {
                 try { NativeHaptics?.impact?.('medium'); } catch {}
               }, 160);
             } catch {}
-            // Immediately enrich with high-res cover artwork and canonical artist/title in the background
-            enrichLocalBatchRef.current?.([newTrack]);
-            // Pre-fetch/link synced lyrics from YouTube/LRCLIB cache for immediate offline availability
-            require('./src/services/lyrics').fetchSyncedLyrics(newTrack).catch(() => {});
+            // Enrich only if cover/artist/title is still missing; otherwise preserve matched canonical metadata
+            if (!newTrack.artworkURL || isPlaceholderArtist(newTrack.artist) || hasMessyDownloadedTitle(newTrack.title)) {
+              enrichLocalBatchRef.current?.([newTrack]);
+            }
+            // Fetch synced lyrics only when not already inherited from synced customLyrics
+            if (!copiedLyrics || !copiedLyrics.trim()) {
+              require('./src/services/lyrics').fetchSyncedLyrics(newTrack).catch(() => {});
+            }
           }
           setStorageBytes(await NativeStorage.getStorageUsage());
         }),
@@ -5992,11 +6176,15 @@ function AppInner() {
       } catch {}
       const ytId = extractYTIdFromTrack(resolved);
       pendingExternalDownloadRef.current = {
+        id: resolved.id,
         youtubeVideoId: ytId || undefined,
         externalURL: sourceUrl,
         title: resolved.title,
         artist: resolved.artist,
         artworkURL: resolved.artworkURL,
+        remoteArtworkURL:
+          resolved.remoteArtworkURL ||
+          (resolved.artworkURL && !/^file:\/\//i.test(resolved.artworkURL) ? resolved.artworkURL : undefined),
         duration: resolved.duration || 0,
         at: Date.now(),
       };
@@ -6328,11 +6516,15 @@ function AppInner() {
             } catch {}
             const ytId = extractYTIdFromTrack(resolved);
             pendingExternalDownloadRef.current = {
+              id: resolved.id,
               youtubeVideoId: ytId || undefined,
               externalURL: sourceUrl,
               title: resolved.title,
               artist: resolved.artist,
               artworkURL: resolved.artworkURL,
+              remoteArtworkURL:
+                resolved.remoteArtworkURL ||
+                (resolved.artworkURL && !/^file:\/\//i.test(resolved.artworkURL) ? resolved.artworkURL : undefined),
               duration: resolved.duration || 0,
               at: Date.now(),
             };
