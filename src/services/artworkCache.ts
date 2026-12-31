@@ -14,10 +14,80 @@ export interface ArtCacheEntry {
 }
 
 let downloadsDir = '';
+let currentDocumentsDir = '';
+let currentCachesDir = '';
+const sandboxListeners = new Set<() => void>();
 let memMap: Record<string, ArtCacheEntry> = {};
 let initialized = false;
 let cacheEnabled = false;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function updateSandboxDirsFromDownloads(dlDir: string) {
+  const clean = (dlDir || '').replace(/\/+$/, '');
+  if (!clean) return;
+  const docsMarker = '/Documents';
+  const idx = clean.indexOf(docsMarker);
+  if (idx !== -1) {
+    const nextDocs = clean.slice(0, idx + docsMarker.length);
+    const containerRoot = clean.slice(0, idx);
+    const nextCaches = containerRoot ? `${containerRoot}/Library/Caches` : '';
+    const changed = nextDocs !== currentDocumentsDir || (nextCaches && nextCaches !== currentCachesDir);
+    currentDocumentsDir = nextDocs;
+    if (nextCaches) currentCachesDir = nextCaches;
+    if (changed) {
+      sandboxListeners.forEach((fn) => fn());
+    }
+  }
+}
+
+export function subscribeSandboxDirs(cb: () => void): () => void {
+  sandboxListeners.add(cb);
+  return () => {
+    sandboxListeners.delete(cb);
+  };
+}
+
+export function resolveLocalSandboxUri(uri?: string): string | undefined {
+  if (!uri || typeof uri !== 'string') return uri;
+  if (
+    uri.startsWith('http://') ||
+    uri.startsWith('https://') ||
+    uri.startsWith('data:') ||
+    uri.startsWith('ph://') ||
+    uri.startsWith('assets-library://')
+  ) {
+    return uri;
+  }
+  const hadFileScheme = uri.startsWith('file://');
+  const rawPath = hadFileScheme ? uri.slice('file://'.length) : uri;
+  if (!rawPath.startsWith('/')) return uri;
+
+  if (currentDocumentsDir) {
+    const docsIdx = rawPath.indexOf('/Documents/');
+    if (docsIdx !== -1) {
+      const rel = rawPath.slice(docsIdx + '/Documents/'.length);
+      const healed = `${currentDocumentsDir}/${rel}`;
+      return hadFileScheme ? `file://${healed}` : healed;
+    }
+    if (rawPath.endsWith('/Documents')) {
+      return hadFileScheme ? `file://${currentDocumentsDir}` : currentDocumentsDir;
+    }
+  }
+
+  if (currentCachesDir) {
+    const cachesIdx = rawPath.indexOf('/Library/Caches/');
+    if (cachesIdx !== -1) {
+      const rel = rawPath.slice(cachesIdx + '/Library/Caches/'.length);
+      const healed = `${currentCachesDir}/${rel}`;
+      return hadFileScheme ? `file://${healed}` : healed;
+    }
+    if (rawPath.endsWith('/Library/Caches')) {
+      return hadFileScheme ? `file://${currentCachesDir}` : currentCachesDir;
+    }
+  }
+
+  return uri;
+}
 
 const inFlightByUrl = new Map<string, string>(); // remoteUrl -> artId
 const urlByArtId = new Map<string, string>(); // artId -> remoteUrl
@@ -61,6 +131,7 @@ function pruneOldestIfNeeded() {
 
 export function initArtworkCacheSync(dlDir: string, snapshotMap?: Record<string, ArtCacheEntry>) {
   downloadsDir = (dlDir || '').replace(/\/+$/, '');
+  updateSandboxDirsFromDownloads(downloadsDir);
   try {
     const kvRaw = FastKV.getString(ART_CACHE_KEY);
     if (kvRaw) {
@@ -76,6 +147,7 @@ export function initArtworkCacheSync(dlDir: string, snapshotMap?: Record<string,
 
 export async function hydrateArtworkCacheFromStorage(dlDir: string) {
   downloadsDir = (dlDir || '').replace(/\/+$/, '');
+  updateSandboxDirsFromDownloads(downloadsDir);
   if (!initialized) {
     try {
       const raw = FastKV.getString(ART_CACHE_KEY) || (await NativeStorage.getItem(ART_CACHE_KEY));
@@ -104,10 +176,12 @@ export function exportArtworkCacheSnapshot(): Record<string, ArtCacheEntry> {
 }
 
 export function getCachedArtworkUri(remoteUri?: string): string | undefined {
-  if (!remoteUri || !isCleanArtworkURL(remoteUri)) return remoteUri;
-  if (!remoteUri.startsWith('http://') && !remoteUri.startsWith('https://')) return remoteUri;
+  if (!remoteUri || !isCleanArtworkURL(remoteUri)) return resolveLocalSandboxUri(remoteUri);
+  if (!remoteUri.startsWith('http://') && !remoteUri.startsWith('https://')) {
+    return resolveLocalSandboxUri(remoteUri);
+  }
   const hit = memMap[remoteUri];
-  if (hit?.directUri) return hit.directUri;
+  if (hit?.directUri) return resolveLocalSandboxUri(hit.directUri);
   if (hit?.fileName && downloadsDir) {
     return `file://${downloadsDir}/${hit.fileName}`;
   }

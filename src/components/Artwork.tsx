@@ -9,7 +9,9 @@ import {
   getCachedArtworkUri,
   invalidateCachedArtwork,
   queueArtworkCache,
+  resolveLocalSandboxUri,
   subscribeArtworkCached,
+  subscribeSandboxDirs,
 } from '../services/artworkCache';
 import { IDVideoCoverNativeView } from '../services/nativeV3';
 
@@ -36,35 +38,46 @@ export const Artwork: React.FC<Props> = React.memo(({
 }) => {
   const { colors, isDark } = useAppTheme();
   const [failed, setFailed] = useState(false);
+  const [sandboxTick, setSandboxTick] = useState(0);
   const [localUri, setLocalUri] = useState<string | undefined>(() => getCachedArtworkUri(uri));
 
   useEffect(() => {
+    return subscribeSandboxDirs(() => {
+      setFailed(false);
+      setSandboxTick((t) => t + 1);
+    });
+  }, []);
+
+  useEffect(() => {
     setFailed(false);
-    const resolved = getCachedArtworkUri(uri);
+    const healedInput = resolveLocalSandboxUri(uri);
+    const resolved = getCachedArtworkUri(healedInput);
     setLocalUri(resolved);
-    if (!uri || !isCleanArtworkURL(uri)) return;
+    if (!healedInput || !isCleanArtworkURL(healedInput)) return;
     if (!resolved?.startsWith('file://')) {
-      cacheArtworkNatively(uri).then((cached) => {
+      cacheArtworkNatively(healedInput).then((cached) => {
         if (cached?.startsWith('file://')) {
           setFailed(false);
-          setLocalUri(cached);
+          setLocalUri(resolveLocalSandboxUri(cached));
         } else {
-          queueArtworkCache(uri);
+          queueArtworkCache(healedInput);
         }
       });
-      return subscribeArtworkCached(uri, (cachedPath) => {
+      return subscribeArtworkCached(healedInput, (cachedPath) => {
         setFailed(false);
-        setLocalUri(cachedPath);
+        setLocalUri(resolveLocalSandboxUri(cachedPath));
       });
     }
-  }, [uri]);
+  }, [uri, sandboxTick]);
 
   const w = width ?? size;
   const h = height ?? size;
-  const activeUri = localUri || uri;
+  const healedUri = resolveLocalSandboxUri(uri);
+  const activeUri = resolveLocalSandboxUri(localUri) || healedUri;
+  const resolvedVideoUri = resolveLocalSandboxUri(videoUri);
   const isLocalFile = Boolean(activeUri?.startsWith('file://'));
   const valid = !failed && isCleanArtworkURL(activeUri);
-  const showVideoFrame = Boolean(videoUri && IDVideoCoverNativeView && !isLocalFile);
+  const showVideoFrame = Boolean(resolvedVideoUri && IDVideoCoverNativeView && !isLocalFile);
   const VideoThumb: any = IDVideoCoverNativeView;
 
   return (
@@ -73,9 +86,9 @@ export const Artwork: React.FC<Props> = React.memo(({
         styles.box,
         { width: w, height: h, borderRadius: radius, backgroundColor: colors.card },
       ]}>
-      {showVideoFrame && videoUri ? (
+      {showVideoFrame && resolvedVideoUri ? (
         <VideoThumb
-          source={{ uri: videoUri }}
+          source={{ uri: resolvedVideoUri }}
           paused={true}
           muted={true}
           loop={false}

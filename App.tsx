@@ -111,6 +111,7 @@ import {
   hydrateArtworkCacheFromStorage,
   initArtworkCacheSync,
   isArtworkCacheDownloadId,
+  resolveLocalSandboxUri,
 } from './src/services/artworkCache';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
@@ -2038,16 +2039,36 @@ function AppInner() {
             }
             return t;
           };
+          const healSandboxPaths = (t: Track): Track => {
+            if (!t) return t;
+            const healedArt = resolveLocalSandboxUri(t.artworkURL);
+            const healedLocal =
+              t.localFileName && cleanDlDir
+                ? `${cleanDlDir}/${t.localFileName}`
+                : resolveLocalSandboxUri(t.localPath);
+            const healedVideo = resolveLocalSandboxUri(t.sourceVideoPath);
+            if (healedArt === t.artworkURL && healedLocal === t.localPath && healedVideo === t.sourceVideoPath) {
+              return t;
+            }
+            return {
+              ...t,
+              ...(healedArt !== undefined ? { artworkURL: healedArt } : {}),
+              ...(healedLocal !== undefined ? { localPath: healedLocal } : {}),
+              ...(healedVideo !== undefined ? { sourceVideoPath: healedVideo } : {}),
+            };
+          };
           if (cleanDlDir) {
             const rehydrateOffline = (t: Track): Track =>
-              stripVideoRemoteArt(
-                t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}`, isOffline: true } : t,
+              healSandboxPaths(
+                stripVideoRemoteArt(
+                  t?.localFileName ? { ...t, localPath: `${cleanDlDir}/${t.localFileName}`, isOffline: true } : t,
+                ),
               );
             if (Array.isArray(mergedInit.offlineTracks)) {
               mergedInit.offlineTracks = mergedInit.offlineTracks.map(rehydrateOffline);
             }
           } else if (Array.isArray(mergedInit.offlineTracks)) {
-            mergedInit.offlineTracks = mergedInit.offlineTracks.map(stripVideoRemoteArt);
+            mergedInit.offlineTracks = mergedInit.offlineTracks.map((t) => healSandboxPaths(stripVideoRemoteArt(t)));
           }
           const localMap = new Map<string, Track>();
           for (const lt of mergedInit.offlineTracks || []) {
@@ -2057,16 +2078,18 @@ function AppInner() {
             const localCopy = t?.id ? localMap.get(t.id) : undefined;
             if (localCopy) {
               const { filePath: _fp, ...rest } = t as Track & { filePath?: string };
-              return stripVideoRemoteArt({
-                ...rest,
-                localPath: localCopy.localPath,
-                localFileName: localCopy.localFileName,
-                sourceVideoPath: rest.sourceVideoPath || localCopy.sourceVideoPath,
-                isOffline: true,
-              });
+              return healSandboxPaths(
+                stripVideoRemoteArt({
+                  ...rest,
+                  localPath: localCopy.localPath,
+                  localFileName: localCopy.localFileName,
+                  sourceVideoPath: rest.sourceVideoPath || localCopy.sourceVideoPath,
+                  isOffline: true,
+                }),
+              );
             }
             const { localPath: _lp, localFileName: _lf, filePath: _fp, ...rest } = t as Track & { filePath?: string };
-            return stripVideoRemoteArt({ ...rest, isOffline: false });
+            return healSandboxPaths(stripVideoRemoteArt({ ...rest, isOffline: false }));
           };
           const keepHydrated = (t: Track): boolean =>
             !isLocalOnlyTrack(t) || Boolean(t?.id && localMap.has(t.id));
@@ -2090,11 +2113,31 @@ function AppInner() {
       }
       if (!hydratedFromStore && startupSnap && typeof startupSnap === 'object') {
         try {
+          const healSnapTrack = (t: Track): Track => {
+            const healedArt = resolveLocalSandboxUri(t?.artworkURL);
+            const healedLocal =
+              t?.localFileName && cleanDlDir
+                ? `${cleanDlDir}/${t.localFileName}`
+                : resolveLocalSandboxUri(t?.localPath);
+            const healedVideo = resolveLocalSandboxUri(t?.sourceVideoPath);
+            return {
+              ...t,
+              ...(healedArt !== undefined ? { artworkURL: healedArt } : {}),
+              ...(healedLocal !== undefined ? { localPath: healedLocal } : {}),
+              ...(healedVideo !== undefined ? { sourceVideoPath: healedVideo } : {}),
+            };
+          };
           const snapState: PersistedState = {
             ...DEFAULT_STATE,
-            offlineTracks: Array.isArray(startupSnap.offlineTracks) ? startupSnap.offlineTracks : [],
-            recentlyPlayed: Array.isArray(startupSnap.recentlyPlayed) ? startupSnap.recentlyPlayed : [],
-            favorites: Array.isArray(startupSnap.favorites) ? startupSnap.favorites : [],
+            offlineTracks: Array.isArray(startupSnap.offlineTracks)
+              ? startupSnap.offlineTracks.map(healSnapTrack)
+              : [],
+            recentlyPlayed: Array.isArray(startupSnap.recentlyPlayed)
+              ? startupSnap.recentlyPlayed.map(healSnapTrack)
+              : [],
+            favorites: Array.isArray(startupSnap.favorites)
+              ? startupSnap.favorites.map(healSnapTrack)
+              : [],
           };
           stateRef.current = snapState;
           setState(snapState);
