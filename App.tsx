@@ -143,13 +143,10 @@ import {
   type CustomLyricsMetaEntry,
 } from './src/services/cloudSync';
 import {
-  buildDriveOAuthUrl,
   buildLyricsDbV3,
   buildSyncStateV3,
   downloadDriveAudioWithProgress,
   downloadDriveCoverToLocal,
-  ensureDriveFolderStructure,
-  exchangeDriveOAuthCode,
   pullDriveSyncFiles,
   pushDriveSyncFiles,
   uploadTrackToDrive,
@@ -1470,11 +1467,6 @@ function AppInner() {
   }>({ active: false, done: 0, total: 0, currentTitle: '' });
   const driveUploadBusyRef = useRef(false);
   const driveSyncFileIdsRef = useRef<{ syncStateFileId?: string; lyricsDbFileId?: string }>({});
-  const [showDriveAuthModal, setShowDriveAuthModal] = useState(false);
-  const [driveClientIdDraft, setDriveClientIdDraft] = useState(() => FastKV.getString('idmusic_drive_client_id_v1') || '');
-  const [driveTokenDraft, setDriveTokenDraft] = useState('');
-  const [driveAuthBusy, setDriveAuthBusy] = useState(false);
-  const [driveAuthError, setDriveAuthError] = useState<string | null>(null);
   const [syncedPromptTrack, setSyncedPromptTrack] = useState<Track | null>(null);
   const [syncedPromptDownloading, setSyncedPromptDownloading] = useState(false);
   const [syncedPromptProgress, setSyncedPromptProgress] = useState(0);
@@ -3030,6 +3022,9 @@ function AppInner() {
         setPairingCode('');
         setAwaitingGoogleAuth(false);
         const synced = await reconcileAndSyncCloud(ses, true);
+        if (ses.driveAccessToken || ses.driveRefreshToken) {
+          runDriveBackgroundUpload();
+        }
         setCloudMsg(
           synced && synced.queuedCount > 0
             ? isRTL
@@ -3046,12 +3041,12 @@ function AppInner() {
         setCloudBusy(false);
       }
     },
-    [isRTL, reconcileAndSyncCloud],
+    [isRTL, reconcileAndSyncCloud, runDriveBackgroundUpload],
   );
 
-  // Auto-detect 6-digit verification code from clipboard when returning from Google Sign-In
+  // Auto-detect 6-digit verification code from clipboard when returning from Google Sign-In or Drive re-auth
   useEffect(() => {
-    if (!awaitingGoogleAuth || cloudSession) return;
+    if (!awaitingGoogleAuth) return;
     let cancelled = false;
     const tryClipboard = async () => {
       if (cancelled || cloudAuthBusyRef.current) return;
@@ -3495,11 +3490,10 @@ function AppInner() {
         }
         return;
       }
-      // Handle idmusic://drive-auth?access_token=... or ?code=...
+      // Handle idmusic://drive-auth?access_token=...
       if (/^idmusic:\/\/drive-auth/i.test(rawUrl)) {
         const tokMatch = rawUrl.match(/[#?&]access_token=([^&]+)/i);
         const expMatch = rawUrl.match(/[#?&]expires_in=(\d+)/i);
-        const codeM = rawUrl.match(/[?&]code=([^&]+)/i);
         const ses = cloudSessionRef.current;
         if (ses && tokMatch?.[1]) {
           const accessToken = decodeURIComponent(tokMatch[1]);
@@ -3513,50 +3507,21 @@ function AppInner() {
           await saveCloudSession(updated);
           setCloudSession(updated);
           setDriveStatus({ state: 'ok', message: null });
-          setShowDriveAuthModal(false);
           reconcileAndSyncCloud(updated, true).then(() => runDriveBackgroundUpload());
           showToast(stateRef.current.language === 'ar' ? 'تم تفعيل Google Drive ✓' : 'Google Drive connected ✓');
-        } else if (ses && codeM?.[1]) {
-          const codeVal = decodeURIComponent(codeM[1]);
-          const clientId = driveClientIdDraft.trim() || ses.driveClientId || '';
-          if (clientId) {
-            try {
-              const ex = await exchangeDriveOAuthCode({
-                code: codeVal,
-                clientId,
-                redirectUri: 'idmusic://drive-auth',
-              });
-              const updated: CloudSession = {
-                ...ses,
-                driveAccessToken: ex.accessToken,
-                driveRefreshToken: ex.refreshToken || ses.driveRefreshToken,
-                driveTokenExpiresAt: Date.now() + ex.expiresIn * 1000,
-                driveScopeGranted: true,
-                driveClientId: clientId,
-              };
-              await saveCloudSession(updated);
-              setCloudSession(updated);
-              setDriveStatus({ state: 'ok', message: null });
-              setShowDriveAuthModal(false);
-              reconcileAndSyncCloud(updated, true).then(() => runDriveBackgroundUpload());
-              showToast(stateRef.current.language === 'ar' ? 'تم تفعيل Google Drive ✓' : 'Google Drive connected ✓');
-            } catch (e: any) {
-              setDriveAuthError(String(e?.message || 'OAuth exchange failed'));
-            }
-          }
         }
         return;
       }
       // Handle idmusic://pair?code=XXXXXX, idmusic://auth?code=XXXXXX, idmusic://login?code=XXXXXX, /pair/XXXXXX
       const codeMatch = rawUrl.match(/[?&](?:code|pair_code)=(\d{6})\b|\/(?:pair|auth|login)\/(\d{6})\b/i);
       const code = codeMatch?.[1] || codeMatch?.[2] || '';
-      if (code && code.length === 6 && !cloudSessionRef.current && lastTriedCodeRef.current !== code) {
+      if (code && code.length === 6 && lastTriedCodeRef.current !== code) {
         lastTriedCodeRef.current = code;
         setPairingCode(code);
         await completeGoogleCodeLogin(code);
       }
     },
-    [completeGoogleCodeLogin, consumeIncomingItems, driveClientIdDraft, reconcileAndSyncCloud, runDriveBackgroundUpload, showToast],
+    [completeGoogleCodeLogin, consumeIncomingItems, reconcileAndSyncCloud, runDriveBackgroundUpload, showToast],
   );
 
   useEffect(() => {
@@ -7832,8 +7797,13 @@ function AppInner() {
                           <SpringPressable
                             pressScale={0.95}
                             onPress={() => {
-                              setDriveAuthError(null);
-                              setShowDriveAuthModal(true);
+                              setCloudMsg(null);
+                              lastTriedCodeRef.current = '';
+                              setAwaitingGoogleAuth(true);
+                              const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic&scope=${encodeURIComponent('https://www.googleapis.com/auth/drive.file')}&drive=1`;
+                              Linking.openURL(authUrl).catch(() => {
+                                NativeStorage.openExternalURL(authUrl);
+                              });
                             }}
                             style={{
                               paddingHorizontal: 12,
@@ -7852,8 +7822,13 @@ function AppInner() {
                           disabled={driveUploadState.active}
                           onPress={() => {
                             if (!cloudSession.driveAccessToken && !cloudSession.driveRefreshToken) {
-                              setDriveAuthError(null);
-                              setShowDriveAuthModal(true);
+                              setCloudMsg(null);
+                              lastTriedCodeRef.current = '';
+                              setAwaitingGoogleAuth(true);
+                              const authUrl = `${SYNC_BASE_URL}/auth?redirect=${encodeURIComponent('idmusic://pair')}&scheme=idmusic&scope=${encodeURIComponent('https://www.googleapis.com/auth/drive.file')}&drive=1`;
+                              Linking.openURL(authUrl).catch(() => {
+                                NativeStorage.openExternalURL(authUrl);
+                              });
                               return;
                             }
                             runDriveBackgroundUpload();
@@ -7956,45 +7931,44 @@ function AppInner() {
                           : isRTL ? 'تسجيل الدخول عبر Google' : 'Log in by Google'}
                       </Text>
                     </SpringPressable>
-
-                    {awaitingGoogleAuth && !cloudBusy && (
-                      <View style={{ gap: 8 }}>
-                        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                          <ActivityIndicator size="small" color={theme.accent} />
-                          <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
-                            {isRTL ? 'انسخ الرمز للاتصال تلقائياً أو أدخله هنا' : 'Copy the code to connect automatically or enter it below'}
-                          </Text>
-                        </View>
-                        <TextInput
-                          value={pairingCode}
-                          onChangeText={(txt) => {
-                            const digits = txt.replace(/\D/g, '').slice(0, 6);
-                            setPairingCode(digits);
-                            if (digits.length === 6) {
-                              lastTriedCodeRef.current = digits;
-                              completeGoogleCodeLogin(digits);
-                            }
-                          }}
-                          placeholder="• • • • • •"
-                          placeholderTextColor={colors.placeholder}
-                          keyboardType="number-pad"
-                          textContentType="oneTimeCode"
-                          maxLength={6}
-                          style={[
-                            styles.input,
-                            {
-                              backgroundColor: colors.inputBg,
-                              color: colors.text,
-                              textAlign: 'center',
-                              letterSpacing: 6,
-                              fontSize: 17,
-                              fontWeight: '800',
-                            },
-                          ]}
-                        />
-                      </View>
-                    )}
                   </>
+                )}
+                {awaitingGoogleAuth && !cloudBusy && (
+                  <View style={{ gap: 8 }}>
+                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                      <ActivityIndicator size="small" color={theme.accent} />
+                      <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                        {isRTL ? 'انسخ الرمز للاتصال تلقائياً أو أدخله هنا' : 'Copy the code to connect automatically or enter it below'}
+                      </Text>
+                    </View>
+                    <TextInput
+                      value={pairingCode}
+                      onChangeText={(txt) => {
+                        const digits = txt.replace(/\D/g, '').slice(0, 6);
+                        setPairingCode(digits);
+                        if (digits.length === 6) {
+                          lastTriedCodeRef.current = digits;
+                          completeGoogleCodeLogin(digits);
+                        }
+                      }}
+                      placeholder="• • • • • •"
+                      placeholderTextColor={colors.placeholder}
+                      keyboardType="number-pad"
+                      textContentType="oneTimeCode"
+                      maxLength={6}
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: colors.inputBg,
+                          color: colors.text,
+                          textAlign: 'center',
+                          letterSpacing: 6,
+                          fontSize: 17,
+                          fontWeight: '800',
+                        },
+                      ]}
+                    />
+                  </View>
                 )}
                 {cloudMsg && (
                   <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 12.5, fontWeight: '600', textAlign: isRTL ? 'right' : 'left' }}>
@@ -9082,156 +9056,6 @@ function AppInner() {
           if (!syncedPromptDownloading) setSyncedPromptTrack(null);
         }}
       />
-
-      {/* Grant Google Drive (drive.file) Access Modal */}
-      <Modal
-        visible={showDriveAuthModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowDriveAuthModal(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.52)', justifyContent: 'center', padding: 20 }}>
-          <View
-            style={{
-              borderRadius: 24,
-              padding: 18,
-              backgroundColor: isDark ? '#1C1C1E' : '#FFFFFF',
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)',
-              gap: 12,
-            }}>
-            <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700', textAlign: isRTL ? 'right' : 'left' }}>
-              {isRTL ? 'تفعيل صلاحية Google Drive (ID Music Cloud)' : 'Grant Google Drive Access (ID Music Cloud)'}
-            </Text>
-            <Text style={{ color: colors.textSecondary, fontSize: 12.5, lineHeight: 18, textAlign: isRTL ? 'right' : 'left' }}>
-              {isRTL
-                ? 'لإنشاء مجلد ID Music Cloud ومزامنة الأغاني والكلمات، أدخل OAuth Client ID (أو الصق Access Token بصلاحية drive.file):'
-                : 'To provision ID Music Cloud and sync tracks & lyrics, enter your Google OAuth Client ID or paste a drive.file Access Token:'}
-            </Text>
-            <TextInput
-              value={driveClientIdDraft}
-              onChangeText={(v) => {
-                setDriveClientIdDraft(v);
-                try { FastKV.set('idmusic_drive_client_id_v1', v.trim()); } catch {}
-              }}
-              placeholder="Google OAuth Client ID (xxxx.apps.googleusercontent.com)"
-              placeholderTextColor={colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={{
-                borderRadius: 12,
-                paddingHorizontal: 12,
-                paddingVertical: 10,
-                backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F2F2F7',
-                color: colors.text,
-                fontSize: 13,
-              }}
-            />
-            {driveClientIdDraft.trim().length > 10 && (
-              <TouchableOpacity
-                activeOpacity={0.85}
-                onPress={() => {
-                  const ses = cloudSessionRef.current;
-                  const url = buildDriveOAuthUrl({
-                    clientId: driveClientIdDraft.trim(),
-                    redirectUri: 'idmusic://drive-auth',
-                    loginHint: ses?.email,
-                    useTokenFlow: true,
-                  });
-                  Linking.openURL(url).catch(() => NativeStorage.openExternalURL(url));
-                }}
-                style={{
-                  borderRadius: 12,
-                  paddingVertical: 11,
-                  backgroundColor: theme.accent,
-                  alignItems: 'center',
-                }}>
-                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 14 }}>
-                  {isRTL ? 'فتح موافقة Google Drive' : 'Open Google Drive Consent'}
-                </Text>
-              </TouchableOpacity>
-            )}
-            <TextInput
-              value={driveTokenDraft}
-              onChangeText={setDriveTokenDraft}
-              placeholder={isRTL ? 'أو الصق OAuth Access Token هنا (ya29....)' : 'Or paste OAuth Access Token here (ya29....)'}
-              placeholderTextColor={colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={{
-                borderRadius: 12,
-                paddingHorizontal: 12,
-                paddingVertical: 10,
-                backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F2F2F7',
-                color: colors.text,
-                fontSize: 13,
-              }}
-            />
-            {driveAuthError ? (
-              <Text style={{ color: isDark ? '#FF6961' : '#D70015', fontSize: 12, textAlign: isRTL ? 'right' : 'left' }}>
-                {driveAuthError}
-              </Text>
-            ) : null}
-            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10, justifyContent: 'flex-end' }}>
-              <TouchableOpacity
-                onPress={() => setShowDriveAuthModal(false)}
-                style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
-                <Text style={{ color: colors.textSecondary, fontWeight: '600' }}>
-                  {isRTL ? 'إغلاق' : 'Close'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                disabled={driveAuthBusy || !driveTokenDraft.trim()}
-                onPress={async () => {
-                  const ses = cloudSessionRef.current;
-                  const tok = driveTokenDraft.trim();
-                  if (!ses || !tok) return;
-                  setDriveAuthBusy(true);
-                  setDriveAuthError(null);
-                  try {
-                    const candidate: CloudSession = {
-                      ...ses,
-                      driveAccessToken: tok,
-                      driveTokenExpiresAt: Date.now() + 3500 * 1000,
-                      driveScopeGranted: true,
-                      ...(driveClientIdDraft.trim() ? { driveClientId: driveClientIdDraft.trim() } : {}),
-                    };
-                    const ensured = await ensureDriveFolderStructure(candidate);
-                    if (ensured.error) {
-                      const msg = isRTL ? ensured.error.messageAr : ensured.error.messageEn;
-                      setDriveAuthError(`[${ensured.error.status}] ${msg}`);
-                      setDriveStatus({ state: ensured.error.status, message: msg });
-                    } else {
-                      setCloudSession(ensured.session);
-                      setDriveStatus({ state: 'ok', message: null });
-                      setDriveTokenDraft('');
-                      setShowDriveAuthModal(false);
-                      reconcileAndSyncCloud(ensured.session, true).then(() => runDriveBackgroundUpload());
-                      showToast(isRTL ? 'تم إنشاء وربط مجلد ID Music Cloud ✓' : 'ID Music Cloud connected ✓');
-                    }
-                  } catch (e: any) {
-                    setDriveAuthError(String(e?.message || 'Failed'));
-                  } finally {
-                    setDriveAuthBusy(false);
-                  }
-                }}
-                style={{
-                  borderRadius: 12,
-                  paddingHorizontal: 16,
-                  paddingVertical: 10,
-                  backgroundColor: driveTokenDraft.trim() ? theme.accent : (isDark ? 'rgba(255,255,255,0.12)' : '#E5E5EA'),
-                }}>
-                {driveAuthBusy ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={{ color: driveTokenDraft.trim() ? '#FFFFFF' : colors.textMuted, fontWeight: '700' }}>
-                    {isRTL ? 'ربط وتفعيل' : 'Connect Drive'}
-                  </Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
 
       {/* Local Listening Stats (Mini Wrapped) */}
       <StatsModal
