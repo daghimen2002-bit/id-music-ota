@@ -205,7 +205,7 @@ export const NowPlayingModal: React.FC<Props> = ({
   const [showSyncBar, setShowSyncBar] = useState(false);
   const toolsAnim = useRef(new Animated.Value(0)).current;
   const toolsSheetDragY = useRef(new Animated.Value(0)).current;
-  const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.84)).current;
+  const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.86)).current;
   const favPop = useRef(new Animated.Value(1)).current;
   const prevScale = useRef(new Animated.Value(1)).current;
   const playScale = useRef(new Animated.Value(1)).current;
@@ -213,7 +213,7 @@ export const NowPlayingModal: React.FC<Props> = ({
 
   useEffect(() => {
     Animated.spring(artScale, {
-      toValue: isPlaying ? 1 : 0.84,
+      toValue: isPlaying ? 1 : 0.86,
       damping: 18,
       stiffness: 220,
       mass: 0.78,
@@ -1254,15 +1254,8 @@ export const NowPlayingModal: React.FC<Props> = ({
   });
 
   const winW = Dimensions.get('window').width;
-  const fullBleedH = Math.min(Math.round(winH * 0.56), Math.round(winW * 1.18), 490);
-  const meltBg = domColors?.background || '#0A0A0F';
-  const combinedArtScale = Animated.multiply(
-    artScale.interpolate({
-      inputRange: [0.84, 1],
-      outputRange: [0.95, 1.03],
-    }),
-    artRubberScale,
-  );
+  const artSize = Math.min(winW - 56, 336);
+  const combinedArtScale = Animated.multiply(artScale, artRubberScale);
 
   return (
     <Animated.View
@@ -1288,8 +1281,8 @@ export const NowPlayingModal: React.FC<Props> = ({
         <LinearGradient
           colors={
             domColors
-              ? [domColors.primary + 'AA', domColors.secondary + 'DD', domColors.background + 'FA']
-              : ['rgba(18,18,26,0.58)', 'rgba(8,8,14,0.82)', 'rgba(6,6,12,0.96)']
+              ? [domColors.primary + 'AA', domColors.secondary + 'DD', domColors.background + 'F5']
+              : ['rgba(18,18,26,0.52)', 'rgba(8,8,14,0.72)', 'rgba(6,6,12,0.88)']
           }
           locations={[0, 0.45, 1]}
           style={StyleSheet.absoluteFillObject}
@@ -1333,60 +1326,6 @@ export const NowPlayingModal: React.FC<Props> = ({
             opacity: ambientDrift2.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.5, 0.82, 0.5] }),
           }}
         />
-
-        {/* #3 Full-Bleed Melted Artwork on Every Song (Cover View) */}
-        {panel === 'art' && (
-          <View
-            pointerEvents="none"
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              height: fullBleedH,
-              overflow: 'hidden',
-            }}>
-            <Animated.View
-              style={{
-                flex: 1,
-                opacity: artSlideOpacity,
-                transform: [{ translateX: artSwipeX }, { scale: combinedArtScale }],
-              }}>
-              {isCleanArtworkURL(track.artworkURL) ? (
-                <Image
-                  source={{ uri: track.artworkURL }}
-                  style={{ width: '100%', height: '100%' }}
-                  resizeMode="cover"
-                />
-              ) : (
-                <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-                  <Artwork
-                    uri={track.artworkURL}
-                    videoUri={getTrackVideoThumbUri(track)}
-                    size={Math.max(winW, fullBleedH)}
-                    radius={0}
-                    accent={accent}
-                    iconSize={84}
-                  />
-                </View>
-              )}
-            </Animated.View>
-            {/* Top status bar & grabber subtle vignette */}
-            <LinearGradient
-              colors={['rgba(0,0,0,0.44)', 'transparent']}
-              locations={[0, 1]}
-              style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 92 }}
-              pointerEvents="none"
-            />
-            {/* Seamless multi-stop bottom dissolve into dominant color backdrop */}
-            <LinearGradient
-              colors={['transparent', 'transparent', `${meltBg}99`, `${meltBg}E8`, meltBg]}
-              locations={[0, 0.40, 0.70, 0.89, 1]}
-              style={StyleSheet.absoluteFillObject}
-              pointerEvents="none"
-            />
-          </View>
-        )}
 
         <View style={styles.scrim} pointerEvents="none" />
 
@@ -1434,20 +1373,33 @@ export const NowPlayingModal: React.FC<Props> = ({
             <View style={styles.midPanel}>
               <View style={{ marginBottom: 8 }}>
                 <View style={[styles.panelHeader, { marginBottom: 0, flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: 2 }]}>
-                  <Text numberOfLines={1} style={[styles.syncBadge, { flexShrink: 1, marginRight: isRTL ? 0 : 8, marginLeft: isRTL ? 8 : 0 }]}>
-                    {syncedLines.length > 0
-                      ? isRTL ? '● متزامنة' : '● Synced'
-                      : lyricsSource === 'custom'
-                      ? isRTL ? '● محفوظة' : '● Saved'
-                      : plainLyrics.trim().length > 0
-                      ? isRTL ? '● نصية' : '● Plain'
-                      : listeningAudio
-                      ? isRTL ? 'جاري التعرّف...' : 'Recognizing...'
-                      : loadingLyrics
-                      ? isRTL ? 'جاري الجلب...' : 'Fetching...'
-                      : s.lyrics}
-                  </Text>
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                  {syncedLines.length > 0 && !editingLyrics && winW < 430 ? (
+                    <View
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 4,
+                        backgroundColor: '#30D158',
+                        marginRight: isRTL ? 0 : 6,
+                        marginLeft: isRTL ? 6 : 0,
+                      }}
+                    />
+                  ) : (
+                    <Text numberOfLines={1} style={[styles.syncBadge, { flexShrink: 1, marginRight: isRTL ? 0 : 6, marginLeft: isRTL ? 6 : 0 }]}>
+                      {syncedLines.length > 0
+                        ? isRTL ? '● متزامنة' : '● Synced'
+                        : lyricsSource === 'custom'
+                        ? isRTL ? '● محفوظة' : '● Saved'
+                        : plainLyrics.trim().length > 0
+                        ? isRTL ? '● نصية' : '● Plain'
+                        : listeningAudio
+                        ? isRTL ? 'جاري التعرّف...' : 'Recognizing...'
+                        : loadingLyrics
+                        ? isRTL ? 'جاري الجلب...' : 'Fetching...'
+                        : s.lyrics}
+                    </Text>
+                  )}
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
                     {syncedLines.length > 0 && !editingLyrics && (
                       <TouchableOpacity
                         onPress={() => {
@@ -1457,6 +1409,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                         style={[
                           styles.pillBtn,
                           {
+                            paddingHorizontal: 9,
                             flexDirection: 'row',
                             alignItems: 'center',
                             gap: 4,
@@ -1472,11 +1425,9 @@ export const NowPlayingModal: React.FC<Props> = ({
                           },
                         ]}>
                         <Text style={[styles.pillTxt, { fontSize: 11.5, fontVariant: ['tabular-nums'] }]}>
-                          {`⏱ ${
-                            Math.round(lyricOffsetSec * 1000) > 0
-                              ? `+${Math.round(lyricOffsetSec * 1000)}ms`
-                              : `${Math.round(lyricOffsetSec * 1000)}ms`
-                          }`}
+                          {Math.round(lyricOffsetSec * 1000) > 0
+                            ? `+${Math.round(lyricOffsetSec * 1000)}ms`
+                            : `${Math.round(lyricOffsetSec * 1000)}ms`}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -1493,9 +1444,10 @@ export const NowPlayingModal: React.FC<Props> = ({
                           style={[
                             styles.pillBtn,
                             {
+                              paddingHorizontal: 9,
                               flexDirection: 'row',
                               alignItems: 'center',
-                              gap: 5,
+                              gap: 4,
                               borderWidth: 0.8,
                               borderColor: isSyncingThisTrack ? accent : 'rgba(255,255,255,0.22)',
                               backgroundColor: isSyncingThisTrack ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.12)',
@@ -1505,13 +1457,13 @@ export const NowPlayingModal: React.FC<Props> = ({
                           <WaveformSvgIcon size={13} color={isSyncingThisTrack ? accent : '#FFFFFF'} />
                           <Text style={styles.pillTxt}>
                             {isSyncingThisTrack
-                              ? (isRTL ? 'جاري المزامنة...' : 'Syncing...')
+                              ? (isRTL ? 'مزامنة...' : 'Syncing...')
                               : (isRTL ? 'مزامنة تلقائية' : 'Auto-Sync')}
                           </Text>
                         </TouchableOpacity>
                         <TouchableOpacity
                           onPress={() => setShowShareLyrics(true)}
-                          style={[styles.pillBtn, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                          style={[styles.pillBtn, { paddingHorizontal: 9, borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
                           <Text style={styles.pillTxt}>{isRTL ? 'مشاركة' : 'Share'}</Text>
                         </TouchableOpacity>
                       </>
@@ -1525,7 +1477,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                             backgroundColor: accent,
                             borderWidth: 0.8,
                             borderColor: accent,
-                            paddingHorizontal: 14,
+                            paddingHorizontal: 12,
                           },
                         ]}>
                         <Text style={[styles.pillTxt, { color: getContrastTextColor(accent), fontWeight: '800' }]}>
@@ -1543,7 +1495,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                           openLyricsEditor(lyrics || plainLyrics || '');
                         }
                       }}
-                      style={[styles.pillBtn, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                      style={[styles.pillBtn, { paddingHorizontal: 9, borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
                       <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : isRTL ? 'تعديل' : 'Edit'}</Text>
                     </TouchableOpacity>
                   </View>
@@ -1896,8 +1848,7 @@ export const NowPlayingModal: React.FC<Props> = ({
                     contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
                     {syncedLines.map((line, i) => {
                       const isActive = i === activeIdx;
-                      const dist = activeIdx >= 0 ? Math.abs(i - activeIdx) : 2;
-                      const depthOpacity = dist === 1 ? 0.48 : dist === 2 ? 0.28 : 0.16;
+                      const isNear = activeIdx >= 0 && Math.abs(i - activeIdx) === 1;
                       const rtlLine = isArabicLine(line.text);
                       return (
                         <TouchableOpacity
@@ -1939,8 +1890,9 @@ export const NowPlayingModal: React.FC<Props> = ({
                                 styles.syncedLine,
                                 {
                                   textAlign: rtlLine ? 'right' : 'left',
-                                  color: '#FFFFFF',
-                                  opacity: depthOpacity,
+                                  fontSize: isNear ? 21 : 20,
+                                  fontWeight: '800',
+                                  color: isNear ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.36)',
                                 },
                               ]}>
                               {line.text}
@@ -2003,10 +1955,28 @@ export const NowPlayingModal: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Full-Bleed Artwork Gesture Zone & Title Row (Apple Music Default) */}
+          {/* Clean Centered Bright Square Artwork (Apple Music Default) */}
           {panel === 'art' && (
             <>
-              <View {...artPanResponder.panHandlers} style={[styles.artWrap, { direction: 'ltr', flex: 1 }]}>
+              <View {...artPanResponder.panHandlers} style={[styles.artWrap, { direction: 'ltr' }]}>
+                <Animated.View
+                  style={[
+                    styles.artShadowBox,
+                    {
+                      opacity: artSlideOpacity,
+                      shadowOpacity: isPlaying ? 0.48 : 0.24,
+                      transform: [{ translateX: artSwipeX }, { scale: combinedArtScale }],
+                    },
+                  ]}>
+                  <Artwork
+                    uri={track.artworkURL}
+                    videoUri={getTrackVideoThumbUri(track)}
+                    size={artSize}
+                    radius={20}
+                    accent={accent}
+                    iconSize={72}
+                  />
+                </Animated.View>
                 {/* Physical LEFT double-tap zone (-10s even in RTL) */}
                 <TouchableOpacity
                   activeOpacity={1}
