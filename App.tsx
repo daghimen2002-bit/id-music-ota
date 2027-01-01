@@ -138,6 +138,7 @@ import {
   startBackgroundLyricsIndexer,
   subscribeLyricsChanged,
 } from './src/services/lyrics';
+import { resolveYouTubeBackgroundPlayable, type BackgroundPlayableResult } from './src/services/directDownloader';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -972,6 +973,13 @@ function AppInner() {
     timeSec: 0,
     isPlaying: false,
   });
+  const ytBgReadyRef = useRef<{
+    videoId: string;
+    track: Track;
+    list?: Track[];
+    options?: any;
+    playable: BackgroundPlayableResult;
+  } | null>(null);
   const [ytUpNextQueue, setYtUpNextQueue] = useState<Track[]>([]);
   const [ytExpanded, setYtExpanded] = useState(false);
   const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
@@ -3137,6 +3145,7 @@ function AppInner() {
 
     if (!fresh.localPath && fresh.youtubeVideoId && !options?.resolvedStreamUrl && (fresh.source === 'youtube' || (!fresh.streamURL && !fresh.downloadURL))) {
       const vid = fresh.youtubeVideoId;
+      ytBgReadyRef.current = null;
       ytPlaybackPosRef.current = { videoId: vid, timeSec: 0, isPlaying: true };
 
       if (list && list.length > 0) {
@@ -3171,6 +3180,46 @@ function AppInner() {
 
       setActiveYTTrack(fresh);
       if (!silent) setYtExpanded(true);
+
+      // Silently build temp M4A cache / HLS audio stream while user listens inside YouTubePlayerModal
+      if (!options?.forceOriginal) {
+        resolveYouTubeBackgroundPlayable(fresh, () => ytResolveSeqRef.current !== seq)
+          .then((resolvedPlayable) => {
+            if (ytResolveSeqRef.current !== seq || !resolvedPlayable) return;
+            ytBgReadyRef.current = {
+              videoId: vid,
+              track: fresh,
+              list,
+              options,
+              playable: resolvedPlayable,
+            };
+            // If user already exited the app while pre-cache was finishing, hand off immediately
+            if (
+              AppState.currentState !== 'active' &&
+              activeYTTrackRef.current?.youtubeVideoId === vid &&
+              ytPlaybackPosRef.current.isPlaying
+            ) {
+              const resumeSec = ytPlaybackPosRef.current.videoId === vid ? ytPlaybackPosRef.current.timeSec : 0;
+              ytBgReadyRef.current = null;
+              setActiveYTTrack(null);
+              setYtExpanded(false);
+              if (resolvedPlayable.isStream) {
+                playTrackRef.current?.(
+                  { ...fresh, streamURL: resolvedPlayable.uri, isOffline: false },
+                  list,
+                  { ...options, silent: true, resolvedStreamUrl: resolvedPlayable.uri, resolvedHeaders: resolvedPlayable.headers, seekSec: resumeSec },
+                );
+              } else {
+                playTrackRef.current?.(
+                  { ...fresh, localPath: resolvedPlayable.uri, isOffline: false },
+                  list,
+                  { ...options, silent: true, resolvedTempLocalPath: resolvedPlayable.uri, seekSec: resumeSec },
+                );
+              }
+            }
+          })
+          .catch(() => {});
+      }
 
       InteractionManager.runAfterInteractions(() => {
         if (list && list.length > 0 && ytResolveSeqRef.current === seq) {
@@ -3815,6 +3864,46 @@ function AppInner() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') {
+        const activeYt = activeYTTrackRef.current;
+        const ready = ytBgReadyRef.current;
+        if (
+          activeYt?.youtubeVideoId &&
+          ready &&
+          ready.videoId === activeYt.youtubeVideoId &&
+          ytPlaybackPosRef.current.isPlaying
+        ) {
+          const resumeSec =
+            ytPlaybackPosRef.current.videoId === activeYt.youtubeVideoId
+              ? ytPlaybackPosRef.current.timeSec
+              : 0;
+          ytBgReadyRef.current = null;
+          setActiveYTTrack(null);
+          setYtExpanded(false);
+          if (ready.playable.isStream) {
+            playTrackRef.current?.(
+              { ...ready.track, streamURL: ready.playable.uri, isOffline: false },
+              ready.list,
+              {
+                ...ready.options,
+                silent: true,
+                resolvedStreamUrl: ready.playable.uri,
+                resolvedHeaders: ready.playable.headers,
+                seekSec: resumeSec,
+              },
+            );
+          } else {
+            playTrackRef.current?.(
+              { ...ready.track, localPath: ready.playable.uri, isOffline: false },
+              ready.list,
+              {
+                ...ready.options,
+                silent: true,
+                resolvedTempLocalPath: ready.playable.uri,
+                seekSec: resumeSec,
+              },
+            );
+          }
+        }
         savePlaybackResumeSnapshot();
         return;
       }
@@ -9780,7 +9869,8 @@ function AppInner() {
           onExpand={() => setYtExpanded(true)}
           onCollapse={() => setYtExpanded(false)}
           onClose={() => {
-                  ytPlaybackPosRef.current = { videoId: '', timeSec: 0, isPlaying: false };
+            ytBgReadyRef.current = null;
+            ytPlaybackPosRef.current = { videoId: '', timeSec: 0, isPlaying: false };
             setActiveYTTrack(null);
             setYtExpanded(false);
           }}
