@@ -12,7 +12,6 @@ import {
   TabHomeIcon,
   TabLibraryIcon,
   TabSearchIcon,
-  TabSettingsIcon,
   TabVideosIcon,
 } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
@@ -21,8 +20,9 @@ import { triggerTapHaptic } from '../utils/tapHaptics';
 import { IOS_PILL_SPRING, IOS_PRESS_SPRING, iosSpring } from '../utils/iosPhysics';
 
 export type TabId = 'home' | 'browse' | 'library' | 'search' | 'settings';
-const TABS: TabId[] = ['home', 'browse', 'library', 'search', 'settings'];
-const ROW_PAD_H = 5;
+type BarTabId = 'home' | 'browse' | 'library' | 'search';
+const TABS: BarTabId[] = ['home', 'browse', 'library', 'search'];
+const ROW_PAD_H = 6;
 
 interface Props {
   activeTab: TabId;
@@ -36,14 +36,14 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
   ({ activeTab, isDark, isRTL, labels, onSelectTab }) => {
     const { colors } = useAppTheme();
     const [rowW, setRowW] = useState(0);
-    const [dragTab, setDragTab] = useState<TabId | null>(null);
+    const [dragTab, setDragTab] = useState<BarTabId | null>(null);
     const rowRef = useRef<View | null>(null);
     const rowWRef = useRef(0);
     const rowPageXRef = useRef<number | null>(null);
     const grantLocalXRef = useRef(0);
     const isRTLRef = useRef(isRTL);
     const activeTabRef = useRef<TabId>(activeTab);
-    const lastDragTabRef = useRef<TabId | null>(null);
+    const lastDragTabRef = useRef<BarTabId | null>(null);
     const onSelectRef = useRef(onSelectTab);
     const draggingRef = useRef(false);
 
@@ -56,32 +56,22 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     const dropletScaleY = useRef(new Animated.Value(1)).current;
     const dropletLift = useRef(new Animated.Value(0)).current;
 
-    const iconScales = useRef<Record<TabId, Animated.Value>>({
+    const iconScales = useRef<Record<BarTabId, Animated.Value>>({
       home: new Animated.Value(1),
       browse: new Animated.Value(1),
       library: new Animated.Value(1),
       search: new Animated.Value(1),
-      settings: new Animated.Value(1),
     }).current;
-    const settingsRot = useRef(new Animated.Value(0)).current;
     const prevTabAnimRef = useRef<TabId>(activeTab);
     const effectiveTab = activeTab;
 
     useEffect(() => {
       if (prevTabAnimRef.current === effectiveTab) return;
       prevTabAnimRef.current = effectiveTab;
+      if (effectiveTab === 'settings') return;
       const sc = iconScales[effectiveTab];
-      if (effectiveTab === 'settings') {
-        settingsRot.setValue(0);
-        sc.setValue(0.92);
-        Animated.parallel([
-          Animated.sequence([
-            Animated.timing(settingsRot, { toValue: 1, duration: 180, useNativeDriver: true }),
-            iosSpring(settingsRot, 0, IOS_PILL_SPRING),
-          ]),
-          iosSpring(sc, 1, IOS_PRESS_SPRING),
-        ]).start();
-      } else if (effectiveTab === 'search') {
+      if (!sc) return;
+      if (effectiveTab === 'search') {
         sc.setValue(0.92);
         Animated.sequence([
           Animated.timing(sc, { toValue: 1.12, duration: 95, useNativeDriver: true }),
@@ -91,15 +81,17 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
         sc.setValue(0.92);
         iosSpring(sc, 1, IOS_PRESS_SPRING).start();
       }
-    }, [effectiveTab, iconScales, settingsRot]);
+    }, [effectiveTab, iconScales]);
+
+    const isBarTab = (id: TabId): id is BarTabId => id !== 'settings';
 
     const getVisualIndex = (id: TabId, rtl: boolean): number => {
-      const idx = TABS.indexOf(id);
+      const idx = isBarTab(id) ? TABS.indexOf(id) : 0;
       const safe = idx >= 0 ? idx : 0;
       return rtl ? TABS.length - 1 - safe : safe;
     };
 
-    const getTabFromVisualIndex = (vIdx: number, rtl: boolean): TabId => {
+    const getTabFromVisualIndex = (vIdx: number, rtl: boolean): BarTabId => {
       const clamped = Math.max(0, Math.min(TABS.length - 1, vIdx));
       return rtl ? TABS[TABS.length - 1 - clamped] : TABS[clamped];
     };
@@ -295,7 +287,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           { flexDirection: isRTL ? 'row-reverse' : 'row' },
         ]}>
         {/* Liquid Glass Water Droplet Lens */}
-        {itemW > 0 && (
+        {itemW > 0 && (dragTab !== null || activeTab !== 'settings') && (
           <Animated.View
             pointerEvents="none"
             style={[
@@ -360,7 +352,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           const active = highlightedTab === id;
           const iconColor = active
             ? colors.tabIconActive
-            : (isDark ? 'rgba(255,255,255,0.84)' : 'rgba(15,15,20,0.82)');
+            : (isDark ? 'rgba(255,255,255,0.86)' : 'rgba(15,15,20,0.84)');
           const label = labels[id];
           const cutBg = isDark ? '#24252B' : '#F4F6F9';
           return (
@@ -385,33 +377,20 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
               style={styles.tabItem}>
               <Animated.View
                 style={{
-                  transform: [
-                    { scale: iconScales[id] },
-                    ...(id === 'settings'
-                      ? [
-                          {
-                            rotate: settingsRot.interpolate({
-                              inputRange: [0, 1],
-                              outputRange: ['0deg', '45deg'],
-                            }),
-                          },
-                        ]
-                      : []),
-                  ],
+                  transform: [{ scale: iconScales[id] }],
                 }}>
-                {id === 'home' && <TabHomeIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
-                {id === 'browse' && <TabVideosIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
-                {id === 'library' && <TabLibraryIcon size={22} color={iconColor} active={active} bgColor={cutBg} />}
-                {id === 'search' && <TabSearchIcon size={22} color={iconColor} active={active} />}
-                {id === 'settings' && <TabSettingsIcon size={21} color={iconColor} active={active} bgColor={cutBg} />}
+                {id === 'home' && <TabHomeIcon size={25} color={iconColor} active={active} bgColor={cutBg} />}
+                {id === 'browse' && <TabVideosIcon size={24} color={iconColor} active={active} bgColor={cutBg} />}
+                {id === 'library' && <TabLibraryIcon size={25} color={iconColor} active={active} bgColor={cutBg} />}
+                {id === 'search' && <TabSearchIcon size={25} color={iconColor} active={active} />}
               </Animated.View>
               <Text
                 numberOfLines={1}
                 style={{
-                  fontSize: 9.5,
+                  fontSize: 10.5,
                   fontWeight: active ? '700' : '600',
                   color: iconColor,
-                  letterSpacing: -0.1,
+                  letterSpacing: -0.15,
                 }}>
                 {label}
               </Text>
@@ -453,12 +432,12 @@ const styles = StyleSheet.create({
   },
   tabItem: {
     flex: 1,
-    height: 48,
-    borderRadius: 24,
+    height: 52,
+    borderRadius: 26,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'column',
-    gap: 2,
+    gap: 3,
     zIndex: 2,
   },
 });

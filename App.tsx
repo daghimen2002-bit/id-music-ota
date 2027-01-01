@@ -1152,7 +1152,7 @@ function AppInner() {
       const curTab = tabRef.current;
       const sameTab = curTab === targetTab;
       if (!sameTab) {
-        if (targetTab === 'search') {
+        if (targetTab === 'search' || targetTab === 'settings') {
           prevTabRef.current = curTab;
         }
         const order = ['home', 'browse', 'library', 'search', 'settings'] as const;
@@ -1647,7 +1647,7 @@ function AppInner() {
   const { width: winW, height: winH } = useWindowDimensions();
   const isTablet = winW >= 768;
   const contentMaxW = isTablet ? 820 : undefined;
-  const TAB_BAR_HEIGHT = 60;
+  const TAB_BAR_HEIGHT = 62;
   const TAB_BAR_BOTTOM_OFFSET = isTablet ? 16 : winH >= 812 ? 22 : 10;
   const MINI_BOTTOM_OFFSET = TAB_BAR_BOTTOM_OFFSET + TAB_BAR_HEIGHT + 8;
   const { isDark, colors, accentColor, setOverrideAccent } = useAppTheme();
@@ -7600,15 +7600,14 @@ function AppInner() {
           </Animated.View>
 
           <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
-            {tab === 'home' && (
+            {tab !== 'settings' ? (
               <TouchableOpacity
                 onPress={() => {
-                  prevTabRef.current = tab;
-                  shouldFocusSearchRef.current = true;
-                  handleTabPress('search');
+                  triggerTapHaptic();
+                  handleTabPress('settings');
                 }}
                 activeOpacity={0.75}
-                accessibilityLabel={s.tabSearch}
+                accessibilityLabel={s.settings}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 style={{
                   width: 36,
@@ -7623,7 +7622,37 @@ function AppInner() {
                   shadowOffset: { width: 0, height: 2 },
                 }}>
                 <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
-                <TabSearchIcon size={18} color={colors.text} active={false} />
+                <TabSettingsIcon
+                  size={19}
+                  color={colors.text}
+                  active={false}
+                  bgColor={isDark ? '#24252B' : '#F4F6F9'}
+                />
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerTapHaptic();
+                  const backTo = prevTabRef.current && prevTabRef.current !== 'settings' ? prevTabRef.current : 'home';
+                  handleTabPress(backTo);
+                }}
+                activeOpacity={0.75}
+                accessibilityLabel={isRTL ? 'رجوع' : 'Back'}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  overflow: 'hidden',
+                  shadowColor: '#000000',
+                  shadowOpacity: isDark ? 0.25 : 0.08,
+                  shadowRadius: 8,
+                  shadowOffset: { width: 0, height: 2 },
+                }}>
+                <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+                <BackChevronIcon size={17} color={colors.text} isRTL={isRTL} />
               </TouchableOpacity>
             )}
             <TouchableOpacity
@@ -9655,7 +9684,7 @@ function AppInner() {
               },
             ]}>
             <View style={styles.tabBarClip}>
-              <LiquidGlassLayer isDark={isDark} radius={30} variant="pill" />
+              <LiquidGlassLayer isDark={isDark} radius={31} variant="pill" />
               <LiquidTabBar
                 activeTab={tab}
                 isDark={isDark}
@@ -10497,8 +10526,8 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   tabBarOuter: {
     marginHorizontal: 16,
     marginBottom: 2,
-    height: 60,
-    borderRadius: 30,
+    height: 62,
+    borderRadius: 31,
     borderCurve: 'continuous',
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
@@ -10508,7 +10537,7 @@ const createStyles = (colors: ThemeColors, isDark: boolean) => StyleSheet.create
   },
   tabBarClip: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 30,
+    borderRadius: 31,
     borderCurve: 'continuous',
     overflow: 'hidden',
     justifyContent: 'center',
