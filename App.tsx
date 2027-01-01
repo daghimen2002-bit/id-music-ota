@@ -3197,7 +3197,7 @@ function AppInner() {
             };
             // If user already exited the app while pre-cache was finishing, hand off immediately
             if (
-              AppState.currentState === 'background' &&
+              AppState.currentState !== 'active' &&
               activeYTTrackRef.current?.youtubeVideoId === vid &&
               ytPlaybackPosRef.current.isPlaying
             ) {
@@ -3867,7 +3867,7 @@ function AppInner() {
   // Auto-pull & merge across devices when app comes to foreground (throttled to once per 30s)
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background') {
+      if (nextState !== 'active') {
         const activeYt = activeYTTrackRef.current;
         const ready = ytBgReadyRef.current;
         if (
