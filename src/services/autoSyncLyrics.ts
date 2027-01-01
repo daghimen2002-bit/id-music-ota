@@ -338,7 +338,9 @@ function buildChunkAlignmentPrompt(lines: string[], clipDurationSec: number, seg
     '',
     'Instructions:',
     '- Return ONLY JSON matching { "matches": [{ "lineIndex": number, "startSec": number }] }.',
-    `- startSec MUST be the exact time in decimal seconds (e.g. 12.4, up to ${clipDurationSec.toFixed(1)}) relative to 0.0 at the START of THIS clip when the vocalist/speaker begins that line.`,
+    `- startSec MUST be the exact acoustic onset of the FIRST word of the line, in decimal seconds with at least 0.01s (10ms) precision (e.g. 12.43, up to ${clipDurationSec.toFixed(1)}), relative to 0.0 at the START of THIS clip. Never return absolute video time.`,
+    '- Use each line text verbatim as given (keep every word and Arabic diacritic/tashkeel); never merge, drop, rewrite or invent lines.',
+    '- Timestamps must be chronological: each startSec must be later than the previous sung line unless it is a genuine repeat.',
     '- Cover the ENTIRE clip from start to end without stopping early.',
     '- Handle repeats explicitly: if a line, verse, or chorus is sung in THIS clip — even if that lineIndex was already sung earlier — include it again with its new startSec.',
     '- Omit any lineIndex that is NOT heard in this clip.',
@@ -1119,10 +1121,12 @@ export async function autoSyncLyricsWithGemini(opts: {
   const initialModel = (opts.model || PRIMARY_SYNC_MODEL).trim().replace(/^models\//i, '');
 
   // 1. Direct YouTube-URL Gemini Lyrics Sync (<5KB JSON request, ZERO local slicing/Base64/upload)
-  //    Never silently fall back to the slow local 45-chunk slicer on YouTube tracks: surface any Gemini error directly.
+  //    If Gemini rejects the video (403 Topic videos, 404, 400, unavailable) silently fall back to on-device local sync.
+  //    An error is only surfaced if no local fallback is possible or the local path also fails.
   if (youtubeId) {
+    let ytResult: AutoSyncLyricsResponse | null = null;
     try {
-      return await autoSyncYouTubeWithGemini({
+      ytResult = await autoSyncYouTubeWithGemini({
         youtubeId,
         totalDur: Number.isFinite(totalDur) && totalDur > 0 ? totalDur : 0,
         lines,
@@ -1134,16 +1138,23 @@ export async function autoSyncLyricsWithGemini(opts: {
         isCancelled: opts.isCancelled,
       });
     } catch (ytErr: any) {
-      if (opts.isCancelled?.()) {
-        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
-      }
-      return {
+      ytResult = {
         ok: false,
         modelUsed: initialModel,
         errorCode: 'api_error',
         error: String(ytErr?.message || ytErr || 'YouTube URL sync failed'),
       };
     }
+    if (opts.isCancelled?.()) {
+      return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+    }
+    if (ytResult.ok) return ytResult;
+    const blockFallback =
+      ytResult.errorCode === 'quota' || ytResult.errorCode === 'no_key' || ytResult.errorCode === 'cancelled';
+    if (!canRunLocalSync || blockFallback) {
+      return ytResult;
+    }
+    // else: fall through silently to local on-device sync
   }
 
   // 2. Local-only tracks (no YouTube ID) use on-device chunked audio sync
