@@ -138,6 +138,7 @@ import {
   startBackgroundLyricsIndexer,
   subscribeLyricsChanged,
 } from './src/services/lyrics';
+import { cacheYouTubeAudioTemp } from './src/services/directDownloader';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -3105,6 +3106,80 @@ function AppInner() {
     }
 
     if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
+      if (!options?.forceOriginal) {
+        NativeAudio.pause();
+        setActiveYTTrack(null);
+        setYtExpanded(false);
+        currentTrackRef.current = fresh;
+        durationRef.current = fresh.duration || 0;
+        isPlayingRef.current = false;
+        setCurrentTrack(fresh);
+        emitPlaybackTime(0);
+        setDuration(fresh.duration || 0);
+        setIsBuffering(true);
+        setIsPlaying(false);
+        if (!silent) {
+          dismissAllInputs();
+          setShowNowPlaying(true);
+        }
+        cacheYouTubeAudioTemp(fresh, () => ytResolveSeqRef.current !== seq)
+          .then((localUri) => {
+            if (ytResolveSeqRef.current !== seq) return;
+            if (localUri) {
+              playTrackRef.current?.({ ...fresh, localPath: localUri, isOffline: false }, list, options);
+              return;
+            }
+            if (list && list.length > 0) {
+              const i = list.findIndex((x) => x.id === fresh.id || x.id === track.id);
+              const resolvedIdx = i >= 0 ? i : 0;
+              const immediateQueue = i >= 0 ? [...list.slice(0, i), fresh, ...list.slice(i + 1)] : [fresh, ...list];
+              queueRef.current = immediateQueue;
+              idxRef.current = resolvedIdx;
+              setQueue(immediateQueue);
+              setCurrentIndex(resolvedIdx);
+            } else if (!queueRef.current.some((x) => x.id === fresh.id)) {
+              queueRef.current = [fresh];
+              idxRef.current = 0;
+              setQueue([fresh]);
+              setCurrentIndex(0);
+            }
+            NativeAudio.pause();
+            toggleGuardUntilRef.current = Date.now() + 550;
+            durationRef.current = 0;
+            currentTrackRef.current = null;
+            isPlayingRef.current = false;
+            setAudioDebug('');
+            setShowNowPlaying(false);
+            setCurrentTrack(null);
+            emitPlaybackTime(0);
+            setDuration(0);
+            setIsBuffering(false);
+            setIsPlaying(false);
+            setHapticsState('idle');
+            hapticsStateRef.current = 'idle';
+            setActiveYTTrack(fresh);
+            if (!silent) setYtExpanded(true);
+            InteractionManager.runAfterInteractions(() => {
+              if (list && list.length > 0 && ytResolveSeqRef.current === seq) {
+                const mapped = list.map(resolveTrack);
+                const mi = mapped.findIndex((x) => x.id === fresh.id);
+                const mIdx = mi >= 0 ? mi : 0;
+                queueRef.current = mapped;
+                idxRef.current = mIdx;
+                setQueue(mapped);
+                setCurrentIndex(mIdx);
+              }
+              schedulePlayCount(fresh);
+              persist((prev) => ({
+                ...prev,
+                recentlyPlayed: prependRecentlyPlayedFast(prev.recentlyPlayed, fresh),
+              }));
+            });
+          })
+          .catch(() => {});
+        return;
+      }
+
       if (list && list.length > 0) {
         const i = list.findIndex((x) => x.id === fresh.id || x.id === track.id);
         const resolvedIdx = i >= 0 ? i : 0;

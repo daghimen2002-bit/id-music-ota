@@ -414,6 +414,143 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
   };
 }
 
+const MAX_TEMP_YT_CACHE = 12;
+const tempYtAudioCache = new Map<string, string>();
+const tempYtLruOrder: string[] = [];
+
+/**
+ * Fast temp M4A cache for YouTube / YouTube Music background playback via NativeAudio.
+ * Uses the proven 1.5MB chunked fetcher (~1s per 3MB track) with proper User-Agent headers,
+ * skips long videos (>15 min or >24MB), and keeps at most 12 temp files via LRU cleanup.
+ */
+export async function cacheYouTubeAudioTemp(
+  track: Track,
+  isCancelled?: () => boolean,
+): Promise<string | null> {
+  if (!NativeFileSystem?.writeFileBase64) return null;
+  const vid = extractTrackYouTubeId(track);
+  if (!vid) return null;
+  if (Number(track.duration || 0) > 900) return null;
+
+  const existing = tempYtAudioCache.get(vid);
+  if (existing) {
+    try {
+      const ok = NativeFileSystem.fileExists
+        ? await NativeFileSystem.fileExists(existing.replace(/^file:\/\//i, ''))
+        : true;
+      if (ok) return existing;
+    } catch {}
+    tempYtAudioCache.delete(vid);
+  }
+
+  try {
+    const resolved = await Promise.race<ResolveFormatsResult | null>([
+      fetchDownloadFormats(track),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+    ]);
+    if (isCancelled?.()) return null;
+    if (!resolved || !resolved.ok) return null;
+    if (resolved.durationSec && resolved.durationSec > 900) return null;
+
+    const audioFmt =
+      resolved.formats.find((f) => f.kind === 'audio' && f.ext === 'm4a' && /^https?:\/\//i.test(f.url)) ||
+      resolved.formats.find((f) => f.kind === 'audio' && /^https?:\/\//i.test(f.url));
+    if (!audioFmt) return null;
+    if (audioFmt.filesize && audioFmt.filesize > 24 * 1024 * 1024) return null;
+
+    const dlDir = ((await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
+    if (!dlDir) return null;
+    const destPath = `${dlDir}/yt_tmp_${vid}.${audioFmt.ext}`;
+
+    const CHUNK_SIZE = 1536 * 1024;
+    const expectedTotal = Number(audioFmt.filesize || 0);
+    let written = 0;
+    let start = 0;
+    let chunkIdx = 0;
+    const isGoogleVideo = /googlevideo\.com/i.test(audioFmt.url);
+
+    while (!isCancelled?.()) {
+      const end =
+        expectedTotal > 0
+          ? Math.min(expectedTotal - 1, start + CHUNK_SIZE - 1)
+          : start + CHUNK_SIZE - 1;
+      const sep = audioFmt.url.includes('?') ? '&' : '?';
+      const chunkUrl = isGoogleVideo ? `${audioFmt.url}${sep}range=${start}-${end}` : audioFmt.url;
+
+      const ctrl = new AbortController();
+      const watchdogMs = chunkIdx === 0 ? 4500 : 10000;
+      const timer = setTimeout(() => {
+        try { ctrl.abort(); } catch {}
+      }, watchdogMs);
+
+      const reqHeaders: Record<string, string> = { ...(resolved.headers || {}) };
+      if (!isGoogleVideo && expectedTotal > 0) {
+        reqHeaders.Range = `bytes=${start}-${end}`;
+      }
+
+      const res = await fetch(chunkUrl, {
+        method: 'GET',
+        credentials: 'omit',
+        headers: reqHeaders,
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+
+      if (isCancelled?.()) {
+        try { await NativeFileSystem.deleteFile?.(destPath); } catch {}
+        return null;
+      }
+      if (res.status !== 200 && res.status !== 206) {
+        try { await NativeFileSystem.deleteFile?.(destPath); } catch {}
+        return null;
+      }
+
+      const ab = await res.arrayBuffer();
+      const bytes = new Uint8Array(ab);
+      if (bytes.length === 0) break;
+      if (chunkIdx === 0 && (audioFmt.ext === 'm4a' || audioFmt.ext === 'mp4') && bytes.length >= 12) {
+        if (!hasFtypHeader(bytes) && res.headers?.get('content-type')?.includes('text/html')) {
+          return null;
+        }
+      }
+
+      const b64 = uint8ToBase64(bytes);
+      await NativeFileSystem.writeFileBase64(destPath, b64, chunkIdx > 0);
+      written += bytes.length;
+      chunkIdx += 1;
+      start += bytes.length;
+
+      if (!isGoogleVideo && res.status === 200) break;
+      if (expectedTotal > 0 && written >= expectedTotal) break;
+      if (bytes.length < CHUNK_SIZE) break;
+    }
+
+    if (isCancelled?.() || written < 32 * 1024) {
+      try { await NativeFileSystem.deleteFile?.(destPath); } catch {}
+      return null;
+    }
+
+    const fileUri = `file://${destPath}`;
+    tempYtAudioCache.set(vid, fileUri);
+    const prevIdx = tempYtLruOrder.indexOf(vid);
+    if (prevIdx >= 0) tempYtLruOrder.splice(prevIdx, 1);
+    tempYtLruOrder.push(vid);
+    while (tempYtLruOrder.length > MAX_TEMP_YT_CACHE) {
+      const oldestVid = tempYtLruOrder.shift();
+      if (oldestVid) {
+        const oldUri = tempYtAudioCache.get(oldestVid);
+        tempYtAudioCache.delete(oldestVid);
+        if (oldUri) {
+          try { await NativeFileSystem.deleteFile?.(oldUri.replace(/^file:\/\//i, '')); } catch {}
+        }
+      }
+    }
+    return fileUri;
+  } catch {
+    return null;
+  }
+}
+
 export interface DirectDownloadCallbacks {
   onProgress: (pct: number, writtenBytes?: number, totalBytes?: number, speedMBs?: number) => void;
   onComplete: (savedTrack: Track) => void;
