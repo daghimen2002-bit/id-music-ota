@@ -4344,11 +4344,19 @@ function AppInner() {
         setCloudMsg(null);
         try {
           const accessToken = decodeURIComponent(tokenMatch[1]);
-          const sesRes = await fetch(`${SYNC_BASE_URL}/api/auth/session`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ accessToken }),
-          });
+          const sesCtrl = new AbortController();
+          const sesTimer = setTimeout(() => { try { sesCtrl.abort(); } catch {} }, 20000);
+          let sesRes: Response;
+          try {
+            sesRes = await fetch(`${SYNC_BASE_URL}/api/auth/session`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ accessToken }),
+              signal: sesCtrl.signal,
+            });
+          } finally {
+            clearTimeout(sesTimer);
+          }
           if (!sesRes.ok) {
             throw new Error(`HTTP ${sesRes.status}`);
           }
@@ -4366,17 +4374,22 @@ function AppInner() {
           };
           saveCloudSession(ses);
           setCloudSession(ses);
-          const synced = await reconcileAndSyncCloud(ses, true);
-          const msg =
-            synced && synced.queuedCount > 0
-              ? isRTL
-                ? `تم ربط حساب Google — جاري تنزيل ${synced.queuedCount} أغنية محلياً ✓`
-                : `Signed in — downloading ${synced.queuedCount} track(s) locally ✓`
-              : isRTL
-              ? 'تم تسجيل الدخول بحساب Google ✓'
-              : 'Signed in with Google ✓';
-          setCloudMsg(msg);
+          // Sign-in is complete here; sync runs in the background so the UI never hangs on "Signing in...".
+          setCloudMsg(isRTL ? 'تم تسجيل الدخول بحساب Google ✓' : 'Signed in with Google ✓');
           showToast(isRTL ? 'تم تسجيل الدخول بحساب Google ✓' : 'Signed in with Google ✓');
+          reconcileAndSyncCloud(ses, true)
+            .then((synced) => {
+              if (synced && synced.queuedCount > 0) {
+                setCloudMsg(
+                  isRTL
+                    ? `تم ربط حساب Google — جاري تنزيل ${synced.queuedCount} أغنية محلياً ✓`
+                    : `Signed in — downloading ${synced.queuedCount} track(s) locally ✓`,
+                );
+              } else if (synced?.error) {
+                setCloudMsg(isRTL ? `تم تسجيل الدخول، تعذّرت المزامنة: ${synced.error}` : `Signed in, sync issue: ${synced.error}`);
+              }
+            })
+            .catch(() => {});
         } catch (e: any) {
           setCloudMsg(e?.message || (isRTL ? 'تعذر إكمال تسجيل الدخول عبر Google' : 'Could not complete Google sign-in'));
           showToast(isRTL ? 'فشل تسجيل الدخول عبر Google' : 'Google sign-in failed');
