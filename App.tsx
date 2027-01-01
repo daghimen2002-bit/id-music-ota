@@ -6233,6 +6233,123 @@ function AppInner() {
     playTrack(t, list);
   }, [playTrack]);
 
+  const handleCloseNowPlaying = useCallback(() => setShowNowPlaying(false), []);
+  const handleChangeHapticsIntensity = useCallback((lv: HapticsIntensity) => {
+    persist((prev) => ({ ...prev, hapticsEnabled: true, hapticsIntensity: lv }));
+    NativeAudio.setHaptics(true, INTENSITY_VAL[lv]);
+  }, [persist]);
+  const handleNowPlayingSeek = useCallback((sec: number, autoPlay?: boolean) => {
+    const target = Math.max(0, sec);
+    const now = Date.now();
+    if (seekResumeTimerRef.current) {
+      clearTimeout(seekResumeTimerRef.current);
+      seekResumeTimerRef.current = null;
+    }
+    const wasPaused = !isPlayingRef.current;
+    if (autoPlay && wasPaused) {
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+      setAudioDebug('');
+      toggleGuardUntilRef.current = now + 550;
+      NativeAudio.resume();
+    } else if (isPlayingRef.current) {
+      setAudioDebug('');
+      toggleGuardUntilRef.current = now + 550;
+    }
+    lastSeekAtRef.current = now;
+    lastSeekTargetRef.current = target;
+    seekGuardUntilRef.current = now + 700;
+    lastTimeValRef.current = target;
+    lastTimeEmitRef.current = now;
+    emitPlaybackTime(target);
+    NativeAudio.seek(target);
+  }, []);
+  const handleToggleShuffle = useCallback(() => setIsShuffle((v) => !v), []);
+  const handleCycleRepeat = useCallback(
+    () => updateRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off')),
+    [updateRepeatMode],
+  );
+  const handleToggleNowPlayingFavorite = useCallback(() => {
+    const ct = currentTrackRef.current;
+    if (ct) toggleFavorite(ct);
+  }, [toggleFavorite]);
+  const handleToggleHaptics = useCallback(
+    () => persist((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled })),
+    [persist],
+  );
+  const handleChangeSpeed = useCallback((r: number) => {
+    setPlaybackSpeed(r);
+    NativeAudio.setRate(r);
+  }, []);
+  const handleDownloadCurrent = useCallback(() => {
+    const ct = currentTrackRef.current;
+    if (!ct) return;
+    setShowNowPlaying(false);
+    setDownloadSheetTrack(ct);
+  }, []);
+  const handleSelectQueueTrack = useCallback(
+    (t: Track) => playTrack(t, queueRef.current),
+    [playTrack],
+  );
+  const handleClearQueue = useCallback(() => {
+    const ct = currentTrackRef.current;
+    if (ct) setQueue([ct]);
+  }, []);
+  const handleSaveCurrentLyrics = useCallback((txt: string, targetTrackId?: string) => {
+    const ct = currentTrackRef.current;
+    const tid = targetTrackId || ct?.id;
+    if (!tid) return;
+    clearTrackNotFound(tid);
+    markTrackManuallyEdited(tid).catch(() => {});
+    const targetObj =
+      (ct && ct.id === tid ? ct : undefined) ||
+      stateRef.current.offlineTracks.find((x) => x.id === tid) ||
+      stateRef.current.recentlyPlayed.find((x) => x.id === tid) ||
+      stateRef.current.favorites.find((x) => x.id === tid);
+    const keys = targetObj ? Array.from(new Set([tid, ...getCanonicalLyricsKeys(targetObj)])) : [tid];
+    const now = Date.now();
+    const titleNorm = targetObj?.title ? normalizeTrackKey(targetObj.title) : undefined;
+    const artistNorm = targetObj?.artist ? normalizeTrackKey(targetObj.artist) : undefined;
+    const nextMeta: Record<string, CustomLyricsMetaEntry> = { ...(customLyricsMetaRef.current || {}) };
+    for (const k of keys) {
+      nextMeta[k] = {
+        text: txt,
+        updatedAt: now,
+        ...(txt.trim() ? {} : { deleted: true }),
+        ...(targetObj?.title ? { title: targetObj.title } : {}),
+        ...(targetObj?.artist ? { artist: targetObj.artist } : {}),
+        ...(targetObj?.youtubeVideoId ? { youtubeVideoId: targetObj.youtubeVideoId } : {}),
+        ...(titleNorm ? { titleNorm } : {}),
+        ...(artistNorm ? { artistNorm } : {}),
+      };
+    }
+    saveCustomLyricsMeta(nextMeta);
+    if (txt.trim() && targetObj) {
+      saveSyncedOrCustomLyricsToCache(targetObj, txt, 'custom').catch(() => {});
+    }
+    persist((prev) => {
+      const nextLyrics = { ...prev.customLyrics };
+      for (const k of keys) {
+        if (txt.trim()) nextLyrics[k] = txt;
+        else delete nextLyrics[k];
+      }
+      return { ...prev, customLyrics: nextLyrics };
+    });
+  }, [persist]);
+  const handleOpenGeminiSettings = useCallback(() => {
+    setShowNowPlaying(false);
+    handleTabPress('settings');
+    setTimeout(() => {
+      settingsScrollRef.current?.scrollToEnd({ animated: true });
+    }, 260);
+  }, [handleTabPress]);
+  const currentTrackLyrics = useMemo(
+    () => findCustomLyricsForTrack(currentTrack, state.customLyrics, customLyricsMetaRef.current),
+    [currentTrack, state.customLyrics],
+  );
+  const currentIsFavorite = currentTrack ? isFav(currentTrack.id) : false;
+  const currentIsDownloaded = currentTrack ? isTrackDownloaded(currentTrack) : false;
+
   // Silent background refresh coalesced after interactions & startup sync settle
   useEffect(() => {
     if (!hydrated) return;
@@ -9541,120 +9658,42 @@ function AppInner() {
         isShuffle={isShuffle}
         repeatMode={repeatMode}
         playbackSpeed={playbackSpeed}
-        isFavorite={currentTrack ? isFav(currentTrack.id) : false}
-        isDownloaded={currentTrack ? isTrackDownloaded(currentTrack) : false}
+        isFavorite={currentIsFavorite}
+        isDownloaded={currentIsDownloaded}
         hapticsEnabled={state.hapticsEnabled}
         hapticsIntensity={state.hapticsIntensity}
-        onChangeHapticsIntensity={(lv) => {
-          persist((prev) => ({ ...prev, hapticsEnabled: true, hapticsIntensity: lv }));
-          NativeAudio.setHaptics(true, INTENSITY_VAL[lv]);
-        }}
+        onChangeHapticsIntensity={handleChangeHapticsIntensity}
         supportsHaptics={supportsHaptics}
         hapticsState={hapticsState}
         outputLatency={outputLatency}
         audioDebug={audioDebug}
-        lyrics={findCustomLyricsForTrack(currentTrack, state.customLyrics, customLyricsMetaRef.current)}
+        lyrics={currentTrackLyrics}
         accent={theme.accent}
         isRTL={isRTL}
         s={s}
         onOpenVideo={openLocalVideoTrack}
-        onClose={() => setShowNowPlaying(false)}
+        onClose={handleCloseNowPlaying}
         onTogglePlay={togglePlay}
         onNext={playNext}
         onPrev={playPrev}
-        onSeek={(sec, autoPlay) => {
-          const target = Math.max(0, sec);
-          const now = Date.now();
-          if (seekResumeTimerRef.current) {
-            clearTimeout(seekResumeTimerRef.current);
-            seekResumeTimerRef.current = null;
-          }
-          const wasPaused = !isPlayingRef.current;
-          if (autoPlay && wasPaused) {
-            isPlayingRef.current = true;
-            setIsPlaying(true);
-            setAudioDebug('');
-            toggleGuardUntilRef.current = now + 550;
-            NativeAudio.resume();
-          } else if (isPlayingRef.current) {
-            setAudioDebug('');
-            toggleGuardUntilRef.current = now + 550;
-          }
-          lastSeekAtRef.current = now;
-          lastSeekTargetRef.current = target;
-          seekGuardUntilRef.current = now + 700;
-          lastTimeValRef.current = target;
-          lastTimeEmitRef.current = now;
-          emitPlaybackTime(target);
-          NativeAudio.seek(target);
-        }}
-        onToggleShuffle={() => setIsShuffle((v) => !v)}
-        onCycleRepeat={() => updateRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
-        onSetRepeatMode={(mode) => updateRepeatMode(mode)}
-        onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
-        onToggleHaptics={() => persist((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }))}
-        onChangeSpeed={(r) => { setPlaybackSpeed(r); NativeAudio.setRate(r); }}
-        onDownload={() => {
-          if (!currentTrack) return;
-          const t = currentTrack;
-          setShowNowPlaying(false);
-          setDownloadSheetTrack(t);
-        }}
-        onSelectTrack={(t) => playTrack(t, queue)}
-        onClearQueue={() => currentTrack && setQueue([currentTrack])}
+        onSeek={handleNowPlayingSeek}
+        onToggleShuffle={handleToggleShuffle}
+        onCycleRepeat={handleCycleRepeat}
+        onSetRepeatMode={updateRepeatMode}
+        onToggleFavorite={handleToggleNowPlayingFavorite}
+        onToggleHaptics={handleToggleHaptics}
+        onChangeSpeed={handleChangeSpeed}
+        onDownload={handleDownloadCurrent}
+        onSelectTrack={handleSelectQueueTrack}
+        onClearQueue={handleClearQueue}
         onMoveQueueItem={handleMoveQueueItem}
         onRemoveQueueItem={handleRemoveQueueItem}
         lyricsIndexRev={lyricsIndexRev}
-        onSaveLyrics={(txt, targetTrackId) => {
-          const tid = targetTrackId || currentTrack?.id;
-          if (!tid) return;
-          clearTrackNotFound(tid);
-          markTrackManuallyEdited(tid).catch(() => {});
-          const targetObj =
-            (currentTrack && currentTrack.id === tid ? currentTrack : undefined) ||
-            stateRef.current.offlineTracks.find((x) => x.id === tid) ||
-            stateRef.current.recentlyPlayed.find((x) => x.id === tid) ||
-            stateRef.current.favorites.find((x) => x.id === tid);
-          const keys = targetObj ? Array.from(new Set([tid, ...getCanonicalLyricsKeys(targetObj)])) : [tid];
-          const now = Date.now();
-          const titleNorm = targetObj?.title ? normalizeTrackKey(targetObj.title) : undefined;
-          const artistNorm = targetObj?.artist ? normalizeTrackKey(targetObj.artist) : undefined;
-          const nextMeta: Record<string, CustomLyricsMetaEntry> = { ...(customLyricsMetaRef.current || {}) };
-          for (const k of keys) {
-            nextMeta[k] = {
-              text: txt,
-              updatedAt: now,
-              ...(txt.trim() ? {} : { deleted: true }),
-              ...(targetObj?.title ? { title: targetObj.title } : {}),
-              ...(targetObj?.artist ? { artist: targetObj.artist } : {}),
-              ...(targetObj?.youtubeVideoId ? { youtubeVideoId: targetObj.youtubeVideoId } : {}),
-              ...(titleNorm ? { titleNorm } : {}),
-              ...(artistNorm ? { artistNorm } : {}),
-            };
-          }
-          saveCustomLyricsMeta(nextMeta);
-          if (txt.trim() && targetObj) {
-            saveSyncedOrCustomLyricsToCache(targetObj, txt, 'custom').catch(() => {});
-          }
-          persist((prev) => {
-            const nextLyrics = { ...prev.customLyrics };
-            for (const k of keys) {
-              if (txt.trim()) nextLyrics[k] = txt;
-              else delete nextLyrics[k];
-            }
-            return { ...prev, customLyrics: nextLyrics };
-          });
-        }}
+        onSaveLyrics={handleSaveCurrentLyrics}
         onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
         onSetSleep={handleSetSleep}
         sleepMinLeft={sleepMinLeft}
-        onOpenGeminiSettings={() => {
-          setShowNowPlaying(false);
-          handleTabPress('settings');
-          setTimeout(() => {
-            settingsScrollRef.current?.scrollToEnd({ animated: true });
-          }, 260);
-        }}
+        onOpenGeminiSettings={handleOpenGeminiSettings}
       />
 
       {/* Unified Direct Download Format Picker Sheet (M4A / real MP3 / muxed MP4) */}

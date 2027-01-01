@@ -5,11 +5,11 @@ import {
   Animated,
   Dimensions,
   Easing,
+  FlatList,
   Image,
   InputAccessoryView,
   InteractionManager,
   Keyboard,
-  LayoutAnimation,
   PanResponder,
   Platform,
   SafeAreaView,
@@ -57,7 +57,7 @@ import {
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
 import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
-import { autoFetchLyricsCascade, cleanLyricsText, clearTrackNotFound, findActiveLyricIndex, findCachedLyricsForTrack, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, saveSyncedOrCustomLyricsToCache, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { autoFetchLyricsCascade, cleanLyricsText, clearTrackNotFound, findActiveLyricIndex, findCachedLyricsForTrack, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, saveSyncedOrCustomLyricsToCache, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricWord, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getCachedDominantColors, peekCachedDominantColors } from '../utils/dominantColorCache';
 import { getContrastTextColor } from '../theme/ThemeContext';
@@ -125,10 +125,301 @@ interface Props {
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
 
+interface AmbientBackgroundProps {
+  artworkURL?: string;
+  domColors: { primary: string; secondary: string; background: string } | null;
+  accent: string;
+  ambientFade: Animated.Value;
+  ambientDrift1: Animated.Value;
+  ambientDrift2: Animated.Value;
+  winH: number;
+  winW: number;
+}
+
+const AmbientBackground: React.FC<AmbientBackgroundProps> = React.memo(({
+  artworkURL,
+  domColors,
+  accent,
+  ambientFade,
+  ambientDrift1,
+  ambientDrift2,
+  winH,
+  winW,
+}) => {
+  return (
+    <>
+      {isCleanArtworkURL(artworkURL) && (
+        <Animated.View style={[StyleSheet.absoluteFillObject, { opacity: ambientFade }]} pointerEvents="none">
+          <View
+            style={StyleSheet.absoluteFillObject}
+            shouldRasterizeIOS
+            renderToHardwareTextureAndroid>
+            <Image
+              source={{ uri: artworkURL }}
+              style={[StyleSheet.absoluteFillObject, { transform: [{ scale: 1.18 }] }]}
+              blurRadius={60}
+              resizeMode="cover"
+            />
+          </View>
+        </Animated.View>
+      )}
+      <LinearGradient
+        colors={
+          domColors
+            ? [domColors.primary + 'AA', domColors.secondary + 'DD', domColors.background + 'F5']
+            : ['rgba(18,18,26,0.52)', 'rgba(8,8,14,0.72)', 'rgba(6,6,12,0.88)']
+        }
+        locations={[0, 0.45, 1]}
+        style={StyleSheet.absoluteFillObject}
+        pointerEvents="none"
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          top: winH * 0.38,
+          left: -winW * 0.15,
+          width: winW * 0.9,
+          height: winW * 0.9,
+          borderRadius: winW * 0.45,
+          backgroundColor: (domColors?.primary || accent) + '30',
+          transform: [
+            { translateX: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-22, 34] }) },
+            { translateY: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-14, 24] }) },
+            { scale: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.12] }) },
+            { rotate: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: ['-14deg', '16deg'] }) },
+          ],
+          opacity: ambientDrift1.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.55, 0.88, 0.55] }),
+        }}
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          bottom: -winW * 0.18,
+          right: -winW * 0.18,
+          width: winW * 0.85,
+          height: winW * 0.85,
+          borderRadius: winW * 0.425,
+          backgroundColor: (domColors?.secondary || accent) + '2A',
+          transform: [
+            { translateX: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [24, -28] }) },
+            { translateY: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [18, -22] }) },
+            { scale: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [1.08, 0.90] }) },
+            { rotate: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: ['18deg', '-14deg'] }) },
+          ],
+          opacity: ambientDrift2.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.5, 0.82, 0.5] }),
+        }}
+      />
+      <View style={styles.scrim} pointerEvents="none" />
+    </>
+  );
+});
+
+interface PlayerScrubberProps {
+  visible: boolean;
+  propCurrentTime?: number;
+  total: number;
+  isBuffering: boolean;
+  playbackSpeed: number;
+  sleepMinLeft: number;
+  isRTL: boolean;
+  onSeek: (sec: number, autoPlay?: boolean) => void;
+  onHapticTap: (kind?: 'light' | 'medium' | 'selection') => void;
+}
+
+const PlayerScrubber: React.FC<PlayerScrubberProps> = React.memo(({
+  visible,
+  propCurrentTime,
+  total,
+  isBuffering,
+  playbackSpeed,
+  sleepMinLeft,
+  isRTL,
+  onSeek,
+  onHapticTap,
+}) => {
+  const [liveTime, setLiveTime] = useState(() => propCurrentTime ?? getPlaybackTime());
+  const [barWidth, setBarWidth] = useState(300);
+  const [scrubPreview, setScrubPreview] = useState<number | null>(null);
+  const scrubTargetRef = useRef<number | null>(null);
+  const barOriginXRef = useRef<number>(0);
+  const scrubThickAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (!visible) return;
+    setLiveTime(getPlaybackTime());
+    return subscribePlaybackTime(setLiveTime);
+  }, [visible]);
+
+  const currentTime = propCurrentTime !== undefined ? propCurrentTime : liveTime;
+  const shownTime = scrubPreview !== null ? scrubPreview : currentTime;
+  const pct = Math.min(Math.max(shownTime / total, 0), 1);
+
+  const computeScrubSecFromX = (x: number): number => {
+    const ratio = Math.min(Math.max(x / Math.max(barWidth, 1), 0), 1);
+    return ratio * total;
+  };
+
+  const handleScrubGrant = (e: any) => {
+    onHapticTap('light');
+    Animated.spring(scrubThickAnim, {
+      toValue: 1.85,
+      damping: 18,
+      stiffness: 320,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
+    const locX = Number(e?.nativeEvent?.locationX ?? 0);
+    const pageX = Number(e?.nativeEvent?.pageX ?? locX);
+    barOriginXRef.current = pageX - locX;
+    const targetSec = computeScrubSecFromX(locX);
+    scrubTargetRef.current = targetSec;
+    setScrubPreview(targetSec);
+  };
+
+  const handleScrubMove = (e: any) => {
+    const pageX = Number(e?.nativeEvent?.pageX);
+    const x = Number.isFinite(pageX)
+      ? pageX - barOriginXRef.current
+      : Number(e?.nativeEvent?.locationX ?? 0);
+    const targetSec = computeScrubSecFromX(x);
+    scrubTargetRef.current = targetSec;
+    setScrubPreview(targetSec);
+  };
+
+  const handleScrubCommit = (e: any) => {
+    Animated.spring(scrubThickAnim, {
+      toValue: 1,
+      damping: 18,
+      stiffness: 280,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
+    const pageX = Number(e?.nativeEvent?.pageX);
+    const fallbackX = Number.isFinite(pageX)
+      ? pageX - barOriginXRef.current
+      : Number(e?.nativeEvent?.locationX ?? 0);
+    const targetSec = scrubTargetRef.current !== null ? scrubTargetRef.current : computeScrubSecFromX(fallbackX);
+    scrubTargetRef.current = null;
+    setScrubPreview(null);
+    onSeek(targetSec, false);
+  };
+
+  return (
+    <View style={styles.scrubWrap}>
+      <View
+        hitSlop={{ top: 8, bottom: 8, left: 0, right: 0 }}
+        onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
+        onStartShouldSetResponder={() => true}
+        onMoveShouldSetResponder={() => true}
+        onResponderTerminationRequest={() => false}
+        onResponderGrant={handleScrubGrant}
+        onResponderMove={handleScrubMove}
+        onResponderRelease={handleScrubCommit}
+        onResponderTerminate={handleScrubCommit}
+        style={styles.barTouch}>
+        <Animated.View
+          style={[styles.barTrack, { transform: [{ scaleY: scrubThickAnim }] }]}
+          pointerEvents="none">
+          <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
+        </Animated.View>
+      </View>
+      <View style={[styles.timeRow, { direction: 'ltr' }]}>
+        <Text style={styles.timeTxt}>{fmtTime(shownTime)}</Text>
+        <Text style={styles.timeTxt}>
+          {isBuffering
+            ? (isRTL ? 'جاري التحميل...' : 'Buffering')
+            : playbackSpeed !== 1
+            ? `${playbackSpeed}×`
+            : sleepMinLeft > 0
+            ? (isRTL ? `${sleepMinLeft}د` : `${sleepMinLeft}m`)
+            : ''}
+        </Text>
+        <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - shownTime))}</Text>
+      </View>
+    </View>
+  );
+});
+
+interface ActiveLyricRowProps {
+  text: string;
+  startSec: number;
+  endSec: number;
+  propCurrentTime?: number;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  playbackSpeed: number;
+  outputLatency: number;
+  lyricOffsetSec: number;
+  isRTL: boolean;
+  words?: LyricWord[];
+  scaleAnim: Animated.Value;
+}
+
+const ActiveLyricRow: React.FC<ActiveLyricRowProps> = React.memo(({
+  text,
+  startSec,
+  endSec,
+  propCurrentTime,
+  isPlaying,
+  isBuffering,
+  playbackSpeed,
+  outputLatency,
+  lyricOffsetSec,
+  isRTL,
+  words,
+  scaleAnim,
+}) => {
+  const [smoothTime, setSmoothTime] = useState(() => propCurrentTime ?? getPlaybackTime());
+  const anchorRef = useRef({ base: propCurrentTime ?? getPlaybackTime(), at: Date.now() });
+
+  useEffect(() => {
+    if (propCurrentTime !== undefined) {
+      anchorRef.current = { base: propCurrentTime, at: Date.now() };
+      setSmoothTime(propCurrentTime);
+      return;
+    }
+    const init = getPlaybackTime();
+    anchorRef.current = { base: init, at: Date.now() };
+    setSmoothTime(init);
+    return subscribePlaybackTime((t) => {
+      anchorRef.current = { base: t, at: Date.now() };
+      setSmoothTime(t);
+    });
+  }, [propCurrentTime]);
+
+  useEffect(() => {
+    if (!isPlaying || isBuffering || propCurrentTime !== undefined) return;
+    const iv = setInterval(() => {
+      const dt = (Date.now() - anchorRef.current.at) / 1000;
+      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.35)) * playbackSpeed);
+    }, 65);
+    return () => clearInterval(iv);
+  }, [isPlaying, isBuffering, playbackSpeed, propCurrentTime]);
+
+  const effectiveLyricTime = Math.max(0, smoothTime - outputLatency + lyricOffsetSec);
+
+  return (
+    <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+      <GlowingLyricLine
+        text={text}
+        startSec={startSec}
+        endSec={endSec}
+        currentTime={effectiveLyricTime}
+        isRTL={isRTL}
+        fontSize={26}
+        lineHeight={39}
+        words={words}
+      />
+    </Animated.View>
+  );
+});
+
 interface SyncedLyricsListProps {
   syncedLines: LyricLine[];
   trackId?: string;
-  currentTime: number;
+  currentTime?: number;
   total: number;
   isPlaying: boolean;
   isBuffering: boolean;
@@ -145,7 +436,7 @@ interface SyncedLyricsListProps {
 const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   syncedLines,
   trackId,
-  currentTime,
+  currentTime: propCurrentTime,
   total,
   isPlaying,
   isBuffering,
@@ -158,63 +449,93 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   onSeek,
   onHapticTap,
 }) => {
-  const [smoothTime, setSmoothTime] = useState(currentTime);
-  const anchorRef = useRef({ base: currentTime, at: Date.now() });
-  const scrollRef = useRef<ScrollView>(null);
-  const lineLayouts = useRef<Record<number, { y: number; h: number }>>({});
-  const scrollViewH = useRef<number>(360);
+  const flatListRef = useRef<FlatList<LyricLine>>(null);
+  const anchorRef = useRef({ base: propCurrentTime ?? getPlaybackTime(), at: Date.now() });
   const lastScrolledIdx = useRef<number>(-1);
   const userScrolling = useRef<boolean>(false);
   const resumeScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeLyricScale = useRef(new Animated.Value(1)).current;
 
+  const computeIdx = useCallback(
+    (t: number) => findActiveLyricIndex(syncedLines, Math.max(0, t - outputLatency + lyricOffsetSec)),
+    [syncedLines, outputLatency, lyricOffsetSec],
+  );
+
+  const [activeIdx, setActiveIdx] = useState<number>(() =>
+    computeIdx(propCurrentTime ?? getPlaybackTime()),
+  );
+
   useEffect(() => {
-    lineLayouts.current = {};
     lastScrolledIdx.current = -1;
-  }, [trackId, syncedLines]);
+    const t = propCurrentTime ?? getPlaybackTime();
+    anchorRef.current = { base: t, at: Date.now() };
+    setActiveIdx(computeIdx(t));
+  }, [trackId, syncedLines, computeIdx, propCurrentTime]);
 
   useEffect(() => {
-    anchorRef.current = { base: currentTime, at: Date.now() };
-    setSmoothTime(currentTime);
-  }, [currentTime, trackId]);
+    if (propCurrentTime !== undefined) {
+      anchorRef.current = { base: propCurrentTime, at: Date.now() };
+      const next = computeIdx(propCurrentTime);
+      setActiveIdx((prev) => (prev === next ? prev : next));
+      return;
+    }
+    const init = getPlaybackTime();
+    anchorRef.current = { base: init, at: Date.now() };
+    setActiveIdx(computeIdx(init));
+    return subscribePlaybackTime((t) => {
+      anchorRef.current = { base: t, at: Date.now() };
+      const next = computeIdx(t);
+      setActiveIdx((prev) => (prev === next ? prev : next));
+    });
+  }, [propCurrentTime, computeIdx]);
 
   useEffect(() => {
-    if (!isPlaying || isBuffering || syncedLines.length === 0) return;
+    if (!isPlaying || isBuffering || editingLyrics || syncedLines.length === 0 || propCurrentTime !== undefined) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
-      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.45)) * playbackSpeed);
-    }, 50);
+      const estimated = anchorRef.current.base + Math.max(0, Math.min(dt, 0.35)) * playbackSpeed;
+      const next = computeIdx(estimated);
+      setActiveIdx((prev) => (prev === next ? prev : next));
+    }, 120);
     return () => clearInterval(iv);
-  }, [isPlaying, isBuffering, playbackSpeed, syncedLines.length]);
+  }, [isPlaying, isBuffering, editingLyrics, playbackSpeed, syncedLines.length, propCurrentTime, computeIdx]);
 
-  const effectiveLyricTime = Math.max(0, smoothTime - outputLatency + lyricOffsetSec);
-  const activeIdx = useMemo(
-    () => findActiveLyricIndex(syncedLines, effectiveLyricTime),
-    [syncedLines, effectiveLyricTime],
-  );
+  const scrollToActive = useCallback((idx: number, animated = true) => {
+    if (!flatListRef.current || idx < 0 || idx >= syncedLines.length) return;
+    try {
+      flatListRef.current.scrollToIndex({ index: idx, animated, viewPosition: 0.36 });
+    } catch {}
+  }, [syncedLines.length]);
 
   useEffect(() => {
     if (editingLyrics) return;
     if (activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
+    const isInitialScroll = lastScrolledIdx.current === -1;
     activeLyricScale.setValue(0.95);
     Animated.spring(activeLyricScale, {
       toValue: 1,
       damping: 14,
       stiffness: 280,
       mass: 0.65,
+      isInteraction: false,
       useNativeDriver: true,
     }).start();
     if (userScrolling.current) return;
-    const layout = lineLayouts.current[activeIdx];
-    if (!layout || !scrollRef.current) return;
     lastScrolledIdx.current = activeIdx;
-    const targetY = Math.max(0, layout.y - scrollViewH.current * 0.36 + layout.h * 0.5);
-    scrollRef.current.scrollTo({ y: targetY, animated: true });
-  }, [activeIdx, editingLyrics, activeLyricScale]);
+    if (isInitialScroll) {
+      const task = InteractionManager.runAfterInteractions(() => {
+        scrollToActive(activeIdx, false);
+      });
+      return () => task.cancel?.();
+    }
+    scrollToActive(activeIdx, true);
+  }, [activeIdx, editingLyrics, activeLyricScale, scrollToActive]);
 
   useEffect(() => {
     return () => {
       if (resumeScrollTimer.current) clearTimeout(resumeScrollTimer.current);
+      if (retryScrollTimer.current) clearTimeout(retryScrollTimer.current);
     };
   }, []);
 
@@ -230,76 +551,115 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     }, 3500);
   }, []);
 
+  const handleScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
+    const estOffset = Math.max(0, info.averageItemLength * info.index - 140);
+    flatListRef.current?.scrollToOffset({ offset: estOffset, animated: false });
+    if (retryScrollTimer.current) clearTimeout(retryScrollTimer.current);
+    retryScrollTimer.current = setTimeout(() => {
+      scrollToActive(info.index, true);
+    }, 60);
+  }, [scrollToActive]);
+
+  const renderItem = useCallback(
+    ({ item: line, index: i }: { item: LyricLine; index: number }) => {
+      const isActive = i === activeIdx;
+      const isNear = activeIdx >= 0 && Math.abs(i - activeIdx) === 1;
+      const rtlLine = isArabicLine(line.text);
+      return (
+        <TouchableOpacity
+          activeOpacity={0.75}
+          hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+          onPress={() => {
+            onHapticTap('selection');
+            const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
+            userScrolling.current = false;
+            lastScrolledIdx.current = i;
+            anchorRef.current = { base: targetSec, at: Date.now() };
+            setActiveIdx(i);
+            onSeek(targetSec, true);
+          }}
+          style={styles.lyricRow}>
+          {isActive ? (
+            <ActiveLyricRow
+              text={line.text}
+              startSec={line.timeSec}
+              endSec={syncedLines[i + 1]?.timeSec ?? total}
+              propCurrentTime={propCurrentTime}
+              isPlaying={isPlaying}
+              isBuffering={isBuffering}
+              playbackSpeed={playbackSpeed}
+              outputLatency={outputLatency}
+              lyricOffsetSec={lyricOffsetSec}
+              isRTL={rtlLine}
+              words={line.words}
+              scaleAnim={activeLyricScale}
+            />
+          ) : (
+            <Text
+              style={[
+                styles.syncedLine,
+                {
+                  textAlign: rtlLine ? 'right' : 'left',
+                  fontSize: isNear ? 21 : 20,
+                  fontWeight: '800',
+                  color: isNear ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.36)',
+                },
+              ]}>
+              {line.text}
+            </Text>
+          )}
+        </TouchableOpacity>
+      );
+    },
+    [
+      activeIdx,
+      activeLyricScale,
+      isBuffering,
+      isPlaying,
+      lyricOffsetSec,
+      onHapticTap,
+      onSeek,
+      outputLatency,
+      playbackSpeed,
+      propCurrentTime,
+      syncedLines,
+      total,
+    ],
+  );
+
+  const keyExtractor = useCallback((item: LyricLine, idx: number) => `${idx}-${item.timeSec}`, []);
+
+  const listFooter = useMemo(
+    () => (
+      <Text style={styles.lrcCredit}>
+        LRCLIB / Kugou Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}
+      </Text>
+    ),
+    [isRTL],
+  );
+
   return (
     <View style={{ flex: 1 }}>
-      <ScrollView
-        ref={scrollRef}
+      <FlatList
+        ref={flatListRef}
+        data={syncedLines}
+        renderItem={renderItem}
+        keyExtractor={keyExtractor}
+        extraData={activeIdx}
+        initialNumToRender={15}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+        updateCellsBatchingPeriod={30}
+        removeClippedSubviews
         keyboardShouldPersistTaps="handled"
-        onLayout={(e) => {
-          scrollViewH.current = e.nativeEvent.layout.height;
-        }}
         onScrollBeginDrag={handleUserScrollStart}
         onScrollEndDrag={handleUserScrollEnd}
         onMomentumScrollEnd={handleUserScrollEnd}
+        onScrollToIndexFailed={handleScrollToIndexFailed}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}>
-        {syncedLines.map((line, i) => {
-          const isActive = i === activeIdx;
-          const isNear = activeIdx >= 0 && Math.abs(i - activeIdx) === 1;
-          const rtlLine = isArabicLine(line.text);
-          return (
-            <TouchableOpacity
-              key={`${i}-${line.timeSec}`}
-              activeOpacity={0.75}
-              hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
-              onLayout={(e) => {
-                lineLayouts.current[i] = {
-                  y: e.nativeEvent.layout.y,
-                  h: e.nativeEvent.layout.height,
-                };
-              }}
-              onPress={() => {
-                onHapticTap('selection');
-                const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
-                userScrolling.current = false;
-                lastScrolledIdx.current = -1;
-                anchorRef.current = { base: targetSec, at: Date.now() };
-                setSmoothTime(targetSec);
-                onSeek(targetSec, true);
-              }}
-              style={styles.lyricRow}>
-              {isActive ? (
-                <Animated.View style={{ transform: [{ scale: activeLyricScale }] }}>
-                  <GlowingLyricLine
-                    text={line.text}
-                    startSec={line.timeSec}
-                    endSec={syncedLines[i + 1]?.timeSec ?? total}
-                    currentTime={effectiveLyricTime}
-                    isRTL={rtlLine}
-                    fontSize={26}
-                    lineHeight={39}
-                    words={line.words}
-                  />
-                </Animated.View>
-              ) : (
-                <Text
-                  style={[
-                    styles.syncedLine,
-                    {
-                      textAlign: rtlLine ? 'right' : 'left',
-                      fontSize: isNear ? 21 : 20,
-                      fontWeight: '800',
-                      color: isNear ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.36)',
-                    },
-                  ]}>
-                  {line.text}
-                </Text>
-              )}
-            </TouchableOpacity>
-          );
-        })}
-        <Text style={styles.lrcCredit}>LRCLIB / Kugou Synced Lyrics · {isRTL ? 'اضغط أي سطر للقفز إليه' : 'Tap any line to jump'}</Text>
-      </ScrollView>
+        ListFooterComponent={listFooter}
+        contentContainerStyle={{ paddingTop: 28, paddingBottom: 180, gap: 16 }}
+      />
       <LinearGradient
         colors={[bgHex + 'E6', 'transparent']}
         style={styles.lyricFadeTop}
@@ -371,6 +731,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
   const [autoSyncTrackId, setAutoSyncTrackId] = useState<string | null>(null);
   const [autoSyncProgress, setAutoSyncProgress] = useState('');
   const [autoSyncStatusMsg, setAutoSyncStatusMsg] = useState<string | null>(null);
+  const [autoSyncIsError, setAutoSyncIsError] = useState(false);
   const [cascadeStatusText, setCascadeStatusText] = useState<string | null>(null);
   const [cascadeRetryNonce, setCascadeRetryNonce] = useState(0);
   const syncRunIdRef = useRef(0);
@@ -399,11 +760,30 @@ const NowPlayingModalInner: React.FC<Props> = ({
   const [showSyncBar, setShowSyncBar] = useState(false);
   const toolsAnim = useRef(new Animated.Value(0)).current;
   const toolsSheetDragY = useRef(new Animated.Value(0)).current;
+  const panelAnim = useRef(new Animated.Value(1)).current;
   const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.86)).current;
   const favPop = useRef(new Animated.Value(1)).current;
   const prevScale = useRef(new Animated.Value(1)).current;
   const playScale = useRef(new Animated.Value(1)).current;
   const nextScale = useRef(new Animated.Value(1)).current;
+
+  const switchPanel = useCallback((nextOrUpdater: 'lyrics' | 'art' | 'queue' | ((prev: 'lyrics' | 'art' | 'queue') => 'lyrics' | 'art' | 'queue')) => {
+    setPanel((prev) => {
+      const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+      if (next !== prev) {
+        panelAnim.setValue(0);
+        Animated.spring(panelAnim, {
+          toValue: 1,
+          damping: 28,
+          stiffness: 280,
+          mass: 0.78,
+          isInteraction: false,
+          useNativeDriver: true,
+        }).start();
+      }
+      return next;
+    });
+  }, [panelAnim]);
 
   useEffect(() => {
     Animated.spring(artScale, {
@@ -421,6 +801,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
 
   useEffect(() => {
     setAutoSyncStatusMsg(null);
+    setAutoSyncIsError(false);
     lastSyncHashRef.current = '';
     if (pasteDebounceRef.current) {
       clearTimeout(pasteDebounceRef.current);
@@ -446,7 +827,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
       toValue: 0,
       velocity: Math.max(0.4, Math.min(3.5, Math.abs(vel))),
       damping: 28,
-      stiffness: 320,
+      stiffness: 280,
       mass: 0.78,
       overshootClamping: true,
       restDisplacementThreshold: 0.015,
@@ -468,9 +849,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
       sheetAnim.setValue(0);
       Animated.spring(sheetAnim, {
         toValue: 1,
-        damping: 26,
-        stiffness: 270,
-        mass: 0.82,
+        damping: 28,
+        stiffness: 280,
+        mass: 0.8,
         restDisplacementThreshold: 0.008,
         restSpeedThreshold: 0.008,
         useNativeDriver: true,
@@ -480,7 +861,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
       Animated.spring(sheetAnim, {
         toValue: 0,
         damping: 28,
-        stiffness: 320,
+        stiffness: 280,
         mass: 0.78,
         overshootClamping: true,
         restDisplacementThreshold: 0.015,
@@ -509,7 +890,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
         } else {
           Animated.spring(dragY, {
             toValue: 0,
-            damping: 22,
+            damping: 28,
             stiffness: 280,
             useNativeDriver: true,
           }).start();
@@ -518,7 +899,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
       onPanResponderTerminate: () => {
         Animated.spring(dragY, {
           toValue: 0,
-          damping: 22,
+          damping: 28,
           stiffness: 280,
           useNativeDriver: true,
         }).start();
@@ -548,6 +929,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
     );
     if (!cleanedPlain) {
       if (manualTrigger) {
+        setAutoSyncIsError(true);
         setAutoSyncStatusMsg(isRTL ? 'أضف كلمات الأغنية أولاً' : 'Add plain lyrics first');
       }
       return;
@@ -565,6 +947,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
           handleDismissAnimated();
           onOpenGeminiSettings();
         } else {
+          setAutoSyncIsError(true);
           setAutoSyncStatusMsg(isRTL ? 'أضف مفتاح Gemini في الإعدادات' : 'Add Gemini API key in Settings');
         }
       }
@@ -581,6 +964,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
     setAutoSyncTrackId(targetTrack.id);
     setAutoSyncing(true);
     setAutoSyncStatusMsg(null);
+    setAutoSyncIsError(false);
     setAutoSyncProgress(isRTL ? 'جاري تجهيز المقاطع...' : 'Preparing audio...');
 
     try {
@@ -623,6 +1007,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
           setShowLrcSearch(false);
           const rep = res.repeatedEvents || 0;
           const total = res.matchedEvents || parsed.length;
+          setAutoSyncIsError(false);
           setAutoSyncStatusMsg(
             isRTL
               ? `تمت مزامنة ${total} سطراً${rep > 0 ? ` · +${rep} مكرر` : ''}`
@@ -634,6 +1019,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
         if (res.errorCode !== 'cancelled' && trackRef.current?.id === targetTrack.id) {
           if (res.errorCode === 'no_local_file') {
             if (manualTrigger || res.error) {
+              setAutoSyncIsError(true);
               setAutoSyncStatusMsg(
                 isRTL
                   ? 'نزّل الأغنية أولاً لتفعيل المزامنة التلقائية'
@@ -641,11 +1027,20 @@ const NowPlayingModalInner: React.FC<Props> = ({
               );
             }
           } else {
+            const detail = (res.error || 'Auto-sync failed').trim();
+            setAutoSyncIsError(true);
             setAutoSyncStatusMsg(
-              res.error || (isRTL ? 'تعذرت المزامنة التلقائية' : 'Auto-sync failed'),
+              isRTL ? `خطأ في المزامنة: ${detail}` : `Sync error: ${detail}`,
             );
           }
         }
+      }
+    } catch (e: any) {
+      if (lastSyncHashRef.current === syncHash) lastSyncHashRef.current = '';
+      if (trackRef.current?.id === targetTrack.id) {
+        const detail = String(e?.message || e || 'Auto-sync failed').trim();
+        setAutoSyncIsError(true);
+        setAutoSyncStatusMsg(isRTL ? `خطأ في المزامنة: ${detail}` : `Sync error: ${detail}`);
       }
     } finally {
       if (syncRunIdRef.current === runId) {
@@ -785,7 +1180,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
     onToggleFavorite();
   };
 
-  const hapticTap = (kind: 'light' | 'medium' | 'selection' = 'light') => {
+  const hapticTap = useCallback((kind: 'light' | 'medium' | 'selection' = 'light') => {
     try {
       if (kind === 'selection') {
         NativeHaptics?.selection?.();
@@ -793,7 +1188,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
         NativeHaptics?.impact?.(kind);
       }
     } catch {}
-  };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1012,11 +1407,10 @@ const NowPlayingModalInner: React.FC<Props> = ({
   const artSlideOpacity = useRef(new Animated.Value(1)).current;
   const artRubberScale = useRef(new Animated.Value(1)).current;
   const playMorphAnim = useRef(new Animated.Value(isPlaying ? 1 : 0)).current;
-  const scrubThickAnim = useRef(new Animated.Value(1)).current;
   const volIconScale = useRef(new Animated.Value(1)).current;
   const onNextRef = useRef(onNext);
   const onPrevRef = useRef(onPrev);
-  const handleDismissRef = useRef(() => {});
+  const handleDismissRef = useRef<(vel?: number) => void>(() => {});
   const lastSwipeDirRef = useRef<-1 | 1>(1);
   onNextRef.current = onNext;
   onPrevRef.current = onPrev;
@@ -1097,8 +1491,8 @@ const NowPlayingModalInner: React.FC<Props> = ({
       }),
       Animated.spring(artSwipeX, {
         toValue: 0,
-        damping: 22,
-        stiffness: 260,
+        damping: 24,
+        stiffness: 280,
         mass: 0.72,
         useNativeDriver: true,
       }),
@@ -1130,8 +1524,8 @@ const NowPlayingModalInner: React.FC<Props> = ({
       onPanResponderRelease: (_evt, g) => {
         Animated.spring(artRubberScale, {
           toValue: 1,
-          damping: 18,
-          stiffness: 260,
+          damping: 22,
+          stiffness: 280,
           useNativeDriver: true,
         }).start();
         if (Math.abs(g.dx) > Math.abs(g.dy)) {
@@ -1146,17 +1540,17 @@ const NowPlayingModalInner: React.FC<Props> = ({
           } else {
             Animated.spring(artSwipeX, {
               toValue: 0,
-              damping: 20,
+              damping: 24,
               stiffness: 280,
               useNativeDriver: true,
             }).start();
           }
         } else if (g.dy > 115 || g.vy > 0.65) {
-          handleDismissRef.current();
+          handleDismissRef.current(g.vy);
         } else {
           Animated.spring(dragY, {
             toValue: 0,
-            damping: 22,
+            damping: 28,
             stiffness: 280,
             useNativeDriver: true,
           }).start();
@@ -1164,9 +1558,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
       },
       onPanResponderTerminate: () => {
         Animated.parallel([
-          Animated.spring(artSwipeX, { toValue: 0, damping: 20, stiffness: 260, useNativeDriver: true }),
-          Animated.spring(artRubberScale, { toValue: 1, damping: 18, stiffness: 260, useNativeDriver: true }),
-          Animated.spring(dragY, { toValue: 0, damping: 22, stiffness: 260, useNativeDriver: true }),
+          Animated.spring(artSwipeX, { toValue: 0, damping: 24, stiffness: 280, useNativeDriver: true }),
+          Animated.spring(artRubberScale, { toValue: 1, damping: 22, stiffness: 280, useNativeDriver: true }),
+          Animated.spring(dragY, { toValue: 0, damping: 28, stiffness: 280, useNativeDriver: true }),
         ]).start();
       },
     }),
@@ -1181,10 +1575,6 @@ const NowPlayingModalInner: React.FC<Props> = ({
       useNativeDriver: true,
     }).start();
   };
-  const [barWidth, setBarWidth] = useState(300);
-  const [scrubPreview, setScrubPreview] = useState<number | null>(null);
-  const scrubTargetRef = useRef<number | null>(null);
-  const barOriginXRef = useRef<number>(0);
 
   // Synced multi-source lyrics state (LRCLIB + Kugou LRC + lyrics.ovh + Listen)
   const [loadingLyrics, setLoadingLyrics] = useState(false);
@@ -1197,20 +1587,20 @@ const NowPlayingModalInner: React.FC<Props> = ({
   useEffect(() => {
     if (visible) {
       setPanel('art');
+      panelAnim.setValue(1);
     }
-  }, [visible]);
+  }, [visible, panelAnim]);
 
   useEffect(() => {
     if (!track) return;
     setPanel('art');
+    panelAnim.setValue(1);
     setEditingLyrics(false);
     setShowLrcSearch(false);
     setListenStatusMsg('');
     setIdentifiedTrack(null);
     setLyricOffsetSec(0);
-    setScrubPreview(null);
-    scrubTargetRef.current = null;
-  }, [track?.id]);
+  }, [track?.id, panelAnim]);
 
   const lastLyricsTrackIdRef = useRef<string | null>(null);
   const cascadeStartedKeyRef = useRef<string>('');
@@ -1326,14 +1716,6 @@ const NowPlayingModalInner: React.FC<Props> = ({
     };
   }, []);
 
-  const [liveTime, setLiveTime] = useState(() => propCurrentTime ?? getPlaybackTime());
-  useEffect(() => {
-    if (!visible) return;
-    setLiveTime(getPlaybackTime());
-    return subscribePlaybackTime(setLiveTime);
-  }, [visible]);
-  const currentTime = propCurrentTime !== undefined ? propCurrentTime : liveTime;
-
   useEffect(() => {
     setActiveLyricTimestamps(
       track?.id || null,
@@ -1345,61 +1727,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
 
   if (!track) return null;
   const total = Math.max(duration || track.duration || 1, 1);
-  const shownTime = scrubPreview !== null ? scrubPreview : currentTime;
-  const pct = Math.min(Math.max(shownTime / total, 0), 1);
-
-  const computeScrubSecFromX = (x: number): number => {
-    const ratio = Math.min(Math.max(x / Math.max(barWidth, 1), 0), 1);
-    return ratio * total;
-  };
-
-  const handleScrubGrant = (e: any) => {
-    hapticTap('light');
-    Animated.spring(scrubThickAnim, {
-      toValue: 1.85,
-      damping: 18,
-      stiffness: 320,
-      mass: 0.6,
-      useNativeDriver: true,
-    }).start();
-    const locX = Number(e?.nativeEvent?.locationX ?? 0);
-    const pageX = Number(e?.nativeEvent?.pageX ?? locX);
-    barOriginXRef.current = pageX - locX;
-    const targetSec = computeScrubSecFromX(locX);
-    scrubTargetRef.current = targetSec;
-    setScrubPreview(targetSec);
-  };
-
-  const handleScrubMove = (e: any) => {
-    const pageX = Number(e?.nativeEvent?.pageX);
-    const x = Number.isFinite(pageX)
-      ? pageX - barOriginXRef.current
-      : Number(e?.nativeEvent?.locationX ?? 0);
-    const targetSec = computeScrubSecFromX(x);
-    scrubTargetRef.current = targetSec;
-    setScrubPreview(targetSec);
-  };
-
-  const handleScrubCommit = (e: any) => {
-    Animated.spring(scrubThickAnim, {
-      toValue: 1,
-      damping: 18,
-      stiffness: 280,
-      mass: 0.6,
-      useNativeDriver: true,
-    }).start();
-    const pageX = Number(e?.nativeEvent?.pageX);
-    const fallbackX = Number.isFinite(pageX)
-      ? pageX - barOriginXRef.current
-      : Number(e?.nativeEvent?.locationX ?? 0);
-    const targetSec = scrubTargetRef.current !== null ? scrubTargetRef.current : computeScrubSecFromX(fallbackX);
-    scrubTargetRef.current = null;
-    setScrubPreview(null);
-    onSeek(targetSec, false);
-  };
 
   const seekBy = (deltaSeconds: number) => {
-    const base = scrubPreview !== null ? scrubPreview : currentTime;
+    const base = propCurrentTime !== undefined ? propCurrentTime : getPlaybackTime();
     const maxDur = total > 0 ? total : duration || track.duration || 0;
     const rawTarget = Math.max(0, base + deltaSeconds);
     const targetSec = maxDur > 0 ? Math.min(maxDur, rawTarget) : rawTarget;
@@ -1430,9 +1760,6 @@ const NowPlayingModalInner: React.FC<Props> = ({
     if (!onMoveQueueItem) return;
     setLiftedQueueId(itemId);
     queueLiftAnim.setValue(1.03);
-    try {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.spring);
-    } catch {}
     onMoveQueueItem(fromIdx, toIdx);
     Animated.spring(queueLiftAnim, {
       toValue: 1,
@@ -1458,6 +1785,10 @@ const NowPlayingModalInner: React.FC<Props> = ({
     inputRange: [0, 0.35, 1],
     outputRange: [0, 0.94, 1],
   });
+  const panelTranslateY = panelAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [14, 0],
+  });
 
   const winW = Dimensions.get('window').width;
   const artSize = Math.min(winW - 56, 336);
@@ -1473,74 +1804,16 @@ const NowPlayingModalInner: React.FC<Props> = ({
         },
       ]}>
       <View style={styles.root}>
-        {/* Dynamic Cover-Art Ambient Background (Apple Music Style) */}
-        {isCleanArtworkURL(track.artworkURL) && (
-          <Animated.View style={[StyleSheet.absoluteFillObject, { opacity: ambientFade }]} pointerEvents="none">
-            <View
-              style={StyleSheet.absoluteFillObject}
-              shouldRasterizeIOS
-              renderToHardwareTextureAndroid>
-              <Image
-                source={{ uri: track.artworkURL }}
-                style={[StyleSheet.absoluteFillObject, { transform: [{ scale: 1.18 }] }]}
-                blurRadius={60}
-                resizeMode="cover"
-              />
-            </View>
-          </Animated.View>
-        )}
-        <LinearGradient
-          colors={
-            domColors
-              ? [domColors.primary + 'AA', domColors.secondary + 'DD', domColors.background + 'F5']
-              : ['rgba(18,18,26,0.52)', 'rgba(8,8,14,0.72)', 'rgba(6,6,12,0.88)']
-          }
-          locations={[0, 0.45, 1]}
-          style={StyleSheet.absoluteFillObject}
-          pointerEvents="none"
+        <AmbientBackground
+          artworkURL={track.artworkURL}
+          domColors={domColors}
+          accent={accent}
+          ambientFade={ambientFade}
+          ambientDrift1={ambientDrift1}
+          ambientDrift2={ambientDrift2}
+          winH={winH}
+          winW={winW}
         />
-
-        {/* #12 Living Ambient Glow — slow drifting/breathing color orbs */}
-        <Animated.View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            top: winH * 0.38,
-            left: -winW * 0.15,
-            width: winW * 0.9,
-            height: winW * 0.9,
-            borderRadius: winW * 0.45,
-            backgroundColor: (domColors?.primary || accent) + '30',
-            transform: [
-              { translateX: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-22, 34] }) },
-              { translateY: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [-14, 24] }) },
-              { scale: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.12] }) },
-              { rotate: ambientDrift1.interpolate({ inputRange: [0, 1], outputRange: ['-14deg', '16deg'] }) },
-            ],
-            opacity: ambientDrift1.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.55, 0.88, 0.55] }),
-          }}
-        />
-        <Animated.View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            bottom: -winW * 0.18,
-            right: -winW * 0.18,
-            width: winW * 0.85,
-            height: winW * 0.85,
-            borderRadius: winW * 0.425,
-            backgroundColor: (domColors?.secondary || accent) + '2A',
-            transform: [
-              { translateX: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [24, -28] }) },
-              { translateY: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [18, -22] }) },
-              { scale: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: [1.08, 0.90] }) },
-              { rotate: ambientDrift2.interpolate({ inputRange: [0, 1], outputRange: ['18deg', '-14deg'] }) },
-            ],
-            opacity: ambientDrift2.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.5, 0.82, 0.5] }),
-          }}
-        />
-
-        <View style={styles.scrim} pointerEvents="none" />
 
         <SafeAreaView style={styles.safe}>
           {/* Apple Music Top Grabber Only (tap or swipe down to dismiss to Mini-Player) */}
@@ -1559,7 +1832,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
             <View {...topBarPan.panHandlers} style={[styles.compactHead, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
               <TouchableOpacity
                 activeOpacity={0.8}
-                onPress={() => setPanel('art')}
+                onPress={() => switchPanel('art')}
                 style={{ flex: 1, flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 12 }}>
                 <Artwork uri={track.artworkURL} videoUri={getTrackVideoThumbUri(track)} size={48} radius={10} accent={accent} iconSize={20} />
                 <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start' }}>
@@ -1583,7 +1856,11 @@ const NowPlayingModalInner: React.FC<Props> = ({
 
           {/* MAIN CONTENT: Synced Glowing Lyrics */}
           {panel === 'lyrics' && (
-            <View style={styles.midPanel}>
+            <Animated.View
+              style={[
+                styles.midPanel,
+                { opacity: panelAnim, transform: [{ translateY: panelTranslateY }] },
+              ]}>
               <View style={{ marginBottom: 8 }}>
                 <View style={[styles.panelHeader, { marginBottom: 0, flexDirection: isRTL ? 'row-reverse' : 'row', paddingHorizontal: 2 }]}>
                   {syncedLines.length > 0 && !editingLyrics && winW < 430 ? (
@@ -1727,22 +2004,22 @@ const NowPlayingModalInner: React.FC<Props> = ({
                       paddingHorizontal: 12,
                       paddingVertical: 7,
                       borderRadius: 12,
-                      backgroundColor: 'rgba(255,255,255,0.10)',
+                      backgroundColor: autoSyncIsError ? 'rgba(255,69,58,0.18)' : 'rgba(255,255,255,0.10)',
                       borderWidth: 0.8,
-                      borderColor: 'rgba(255,255,255,0.16)',
+                      borderColor: autoSyncIsError ? 'rgba(255,69,58,0.48)' : 'rgba(255,255,255,0.16)',
                       gap: 8,
                     }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
                       {isSyncingThisTrack ? (
                         <ActivityIndicator size="small" color={accent} />
                       ) : (
-                        <WaveformSvgIcon size={14} color={accent} />
+                        <WaveformSvgIcon size={14} color={autoSyncIsError ? '#FF6B6B' : accent} />
                       )}
                       <Text
-                        numberOfLines={2}
+                        numberOfLines={3}
                         style={{
                           flex: 1,
-                          color: 'rgba(255,255,255,0.9)',
+                          color: autoSyncIsError ? '#FFD4D1' : 'rgba(255,255,255,0.9)',
                           fontSize: 12,
                           fontWeight: '600',
                         }}>
@@ -1751,9 +2028,12 @@ const NowPlayingModalInner: React.FC<Props> = ({
                     </View>
                     {!isSyncingThisTrack && autoSyncStatusMsg && (
                       <TouchableOpacity
-                        onPress={() => setAutoSyncStatusMsg(null)}
+                        onPress={() => {
+                          setAutoSyncStatusMsg(null);
+                          setAutoSyncIsError(false);
+                        }}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                        <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '700' }}>✕</Text>
+                        <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 12, fontWeight: '700' }}>✕</Text>
                       </TouchableOpacity>
                     )}
                   </View>
@@ -1962,7 +2242,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                     </View>
                   ) : null}
 
-                  {editingLyrics && isSyncingThisTrack ? (
+                  {editingLyrics && (isSyncingThisTrack || (autoSyncIsError && autoSyncStatusMsg)) ? (
                     <View
                       style={{
                         flexDirection: 'row',
@@ -1972,12 +2252,16 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         paddingHorizontal: 10,
                         paddingVertical: 5,
                         borderRadius: 10,
-                        backgroundColor: 'rgba(255,255,255,0.10)',
+                        backgroundColor: autoSyncIsError ? 'rgba(255,69,58,0.20)' : 'rgba(255,255,255,0.10)',
                         alignSelf: isRTL ? 'flex-end' : 'flex-start',
                       }}>
-                      <ActivityIndicator size="small" color={accent} />
-                      <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 12, fontWeight: '600' }}>
-                        {autoSyncProgress || (isRTL ? 'جاري المزامنة التلقائية...' : 'Auto-syncing...')}
+                      {isSyncingThisTrack ? (
+                        <ActivityIndicator size="small" color={accent} />
+                      ) : (
+                        <WaveformSvgIcon size={13} color="#FF6B6B" />
+                      )}
+                      <Text style={{ color: autoSyncIsError ? '#FFD4D1' : 'rgba(255,255,255,0.88)', fontSize: 12, fontWeight: '600' }}>
+                        {isSyncingThisTrack ? (autoSyncProgress || (isRTL ? 'جاري المزامنة التلقائية...' : 'Auto-syncing...')) : autoSyncStatusMsg}
                       </Text>
                     </View>
                   ) : null}
@@ -2053,7 +2337,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                 <SyncedLyricsList
                   syncedLines={syncedLines}
                   trackId={track.id}
-                  currentTime={currentTime}
+                  currentTime={propCurrentTime}
                   total={total}
                   isPlaying={isPlaying}
                   isBuffering={isBuffering}
@@ -2104,12 +2388,17 @@ const NowPlayingModalInner: React.FC<Props> = ({
                   </TouchableOpacity>
                 </View>
               )}
-            </View>
+            </Animated.View>
           )}
 
           {/* Clean Centered Bright Square Artwork (Apple Music Default) */}
           {panel === 'art' && (
-            <>
+            <Animated.View
+              style={{
+                flex: 1,
+                opacity: panelAnim,
+                transform: [{ translateY: panelTranslateY }],
+              }}>
               <View {...artPanResponder.panHandlers} style={[styles.artWrap, { direction: 'ltr' }]}>
                 <Animated.View
                   style={[
@@ -2271,12 +2560,47 @@ const NowPlayingModalInner: React.FC<Props> = ({
                   </TouchableOpacity>
                 </View>
               </View>
-            </>
+              {autoSyncIsError && autoSyncStatusMsg && (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginTop: 6,
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: 12,
+                    backgroundColor: 'rgba(255,69,58,0.18)',
+                    borderWidth: 0.8,
+                    borderColor: 'rgba(255,69,58,0.48)',
+                    gap: 8,
+                  }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                    <WaveformSvgIcon size={13} color="#FF6B6B" />
+                    <Text numberOfLines={2} style={{ flex: 1, color: '#FFD4D1', fontSize: 12, fontWeight: '600' }}>
+                      {autoSyncStatusMsg}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setAutoSyncStatusMsg(null);
+                      setAutoSyncIsError(false);
+                    }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 12, fontWeight: '700' }}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </Animated.View>
           )}
 
           {/* Queue View */}
           {panel === 'queue' && (
-            <View style={styles.midPanel}>
+            <Animated.View
+              style={[
+                styles.midPanel,
+                { opacity: panelAnim, transform: [{ translateY: panelTranslateY }] },
+              ]}>
               <View style={[styles.panelHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <Text style={styles.panelTitle}>{s.playingNext}</Text>
                 <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
@@ -2375,44 +2699,23 @@ const NowPlayingModalInner: React.FC<Props> = ({
                   </Animated.View>
                 ))}
               </ScrollView>
-            </View>
+            </Animated.View>
           )}
 
           {/* Scrubber, 3-Button Transport, Native Volume Slider & 3-Icon Footer */}
           {!(editingLyrics && keyboardHeight > 0) && (
           <>
-          <View style={styles.scrubWrap}>
-            <View
-              hitSlop={{ top: 8, bottom: 8, left: 0, right: 0 }}
-              onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
-              onStartShouldSetResponder={() => true}
-              onMoveShouldSetResponder={() => true}
-              onResponderTerminationRequest={() => false}
-              onResponderGrant={handleScrubGrant}
-              onResponderMove={handleScrubMove}
-              onResponderRelease={handleScrubCommit}
-              onResponderTerminate={handleScrubCommit}
-              style={styles.barTouch}>
-              <Animated.View
-                style={[styles.barTrack, { transform: [{ scaleY: scrubThickAnim }] }]}
-                pointerEvents="none">
-                <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: '#FFF' }]} />
-              </Animated.View>
-            </View>
-            <View style={[styles.timeRow, { direction: 'ltr' }]}>
-              <Text style={styles.timeTxt}>{fmtTime(shownTime)}</Text>
-              <Text style={styles.timeTxt}>
-                {isBuffering
-                  ? (isRTL ? 'جاري التحميل...' : 'Buffering')
-                  : playbackSpeed !== 1
-                  ? `${playbackSpeed}×`
-                  : sleepMinLeft > 0
-                  ? (isRTL ? `${sleepMinLeft}د` : `${sleepMinLeft}m`)
-                  : ''}
-              </Text>
-              <Text style={styles.timeTxt}>-{fmtTime(Math.max(0, total - shownTime))}</Text>
-            </View>
-          </View>
+          <PlayerScrubber
+            visible={visible}
+            propCurrentTime={propCurrentTime}
+            total={total}
+            isBuffering={isBuffering}
+            playbackSpeed={playbackSpeed}
+            sleepMinLeft={sleepMinLeft}
+            isRTL={isRTL}
+            onSeek={onSeek}
+            onHapticTap={hapticTap}
+          />
 
           {/* Apple Music Transport: ONLY 3 Large Clean Borderless Buttons (Strict LTR) */}
           <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center' }]}>
@@ -2511,7 +2814,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
               activeOpacity={0.75}
               onPress={() => {
                 hapticTap('selection');
-                setPanel((p) => (p === 'lyrics' ? 'art' : 'lyrics'));
+                switchPanel((p) => (p === 'lyrics' ? 'art' : 'lyrics'));
               }}
               accessibilityLabel={isRTL ? 'الكلمات' : 'Lyrics'}
               style={[styles.footerIconBtn, panel === 'lyrics' && styles.footerIconActive]}>
@@ -2528,7 +2831,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
               activeOpacity={0.75}
               onPress={() => {
                 hapticTap('selection');
-                setPanel((p) => (p === 'queue' ? 'art' : 'queue'));
+                switchPanel((p) => (p === 'queue' ? 'art' : 'queue'));
               }}
               accessibilityLabel={isRTL ? 'قائمة الانتظار' : 'Queue'}
               style={[styles.footerIconBtn, panel === 'queue' && styles.footerIconActive]}>

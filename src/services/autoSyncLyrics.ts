@@ -4,17 +4,18 @@ import { fetchGeminiModels, loadGeminiApiKey } from './geminiLyrics';
 import { cleanLyricsText } from './lyrics';
 import { NativeAudioTools, NativeFileSystem } from './nativeV3';
 
-const CHUNK_LEN_SEC = 365; // 6 minutes (360s) + 5s overlap seam
-const CHUNK_OVERLAP_SEC = 5;
-const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 360s (6 min)
-const MAX_CONCURRENCY = 4;
-const MAX_NETWORK_RETRIES = 3;
+const CHUNK_LEN_SEC = 120; // 2 minutes (120s) for lightweight payloads (4-7s/chunk)
+const CHUNK_OVERLAP_SEC = 3;
+const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 117s
+const MAX_CONCURRENCY = 2;
+const REQUEST_TIMEOUT_MS = 30000; // Strict 30s timeout per Gemini request
+const MAX_NETWORK_RETRIES = 1;
 const PRIMARY_SYNC_MODEL = 'gemini-2.5-flash';
 const FALLBACK_SYNC_MODEL = 'gemini-2.0-flash';
 
 function waitUntilAppActive(isCancelled?: () => boolean): Promise<boolean> {
   if (isCancelled?.()) return Promise.resolve(false);
-  if (AppState.currentState === 'active') return Promise.resolve(true);
+  if (AppState.currentState !== 'background') return Promise.resolve(true);
 
   return new Promise((resolve) => {
     let settled = false;
@@ -34,7 +35,7 @@ function waitUntilAppActive(isCancelled?: () => boolean): Promise<boolean> {
         finish(false);
         return;
       }
-      if (nextState === 'active') {
+      if (nextState !== 'background') {
         finish(true);
       }
     });
@@ -42,11 +43,11 @@ function waitUntilAppActive(isCancelled?: () => boolean): Promise<boolean> {
     if (isCancelled) {
       cancelCheckTimer = setInterval(() => {
         if (isCancelled()) finish(false);
-      }, 500);
+      }, 400);
     }
 
     // Re-check synchronously in case state flipped between check and listener attach
-    if (AppState.currentState === 'active') {
+    if (AppState.currentState !== 'background') {
       finish(true);
     }
   });
@@ -283,13 +284,55 @@ async function alignSingleClipWithGemini(params: {
   });
 
   const runAttempt = async (useSchema: boolean, useThinking: boolean) => {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(makeBody(useSchema, useThinking)),
+    if (params.isCancelled?.()) {
+      const cancelErr: any = new Error('Cancelled');
+      cancelErr.isCancelled = true;
+      throw cancelErr;
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelPoll: ReturnType<typeof setInterval> | null = null;
+
+    const guardPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        try { controller?.abort(); } catch {}
+        const err: any = new Error('timeout (30s)');
+        err.name = 'TimeoutError';
+        err.isTimeout = true;
+        reject(err);
+      }, REQUEST_TIMEOUT_MS);
+
+      if (params.isCancelled) {
+        cancelPoll = setInterval(() => {
+          if (params.isCancelled?.()) {
+            try { controller?.abort(); } catch {}
+            const err: any = new Error('Cancelled');
+            err.name = 'AbortError';
+            err.isCancelled = true;
+            reject(err);
+          }
+        }, 250);
+      }
     });
-    const data: any = await res.json().catch(() => ({}));
-    return { res, data };
+
+    const fetchPromise = (async () => {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(makeBody(useSchema, useThinking)),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      return { res, data };
+    })();
+
+    try {
+      return await Promise.race([fetchPromise, guardPromise]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (cancelPoll) clearInterval(cancelPoll);
+    }
   };
 
   let useSchema = true;
@@ -299,12 +342,12 @@ async function alignSingleClipWithGemini(params: {
     if (params.isCancelled?.()) {
       return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
     }
-    if (AppState.currentState !== 'active') {
+    if (AppState.currentState === 'background') {
       const resumed = await waitUntilAppActive(params.isCancelled);
       if (!resumed) {
         return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
       }
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 400));
     }
 
     try {
@@ -339,7 +382,8 @@ async function alignSingleClipWithGemini(params: {
       }
 
       if (!res.ok) {
-        const msg = String(data?.error?.message || `HTTP ${res.status}`);
+        const rawErr = String(data?.error?.message || '').trim();
+        const msg = rawErr ? `HTTP ${res.status}: ${rawErr}` : `HTTP ${res.status}`;
         const isQuota =
           res.status === 429 ||
           /exceeded your current quota|quota|billing|rate[- ]?limit|RESOURCE_EXHAUSTED/i.test(msg);
@@ -355,6 +399,22 @@ async function alignSingleClipWithGemini(params: {
       const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
       return { ok: true, matches: parseAlignmentJson(rawText) };
     } catch (err: any) {
+      if (err?.isCancelled || params.isCancelled?.()) {
+        return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+      }
+
+      if (err?.isTimeout) {
+        // Do not loop repeatedly on a 30s timeout; surface immediately unless app was backgrounded
+        if (AppState.currentState === 'background') {
+          const resumed = await waitUntilAppActive(params.isCancelled);
+          if (!resumed) {
+            return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+          }
+          continue;
+        }
+        return { ok: false, matches: [], error: 'timeout (30s)' };
+      }
+
       const errMsg = String(err?.message || err || 'Network request failed');
       const isNetworkErr =
         err?.name === 'AbortError' ||
@@ -366,17 +426,17 @@ async function alignSingleClipWithGemini(params: {
         if (!resumed) {
           return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
         }
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, 500));
         continue;
       }
 
       // If iOS is still backgrounded when retries hit, wait for foreground and allow one final try
-      if (AppState.currentState !== 'active') {
+      if (AppState.currentState === 'background') {
         const resumed = await waitUntilAppActive(params.isCancelled);
         if (!resumed) {
           return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
         }
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, 500));
         continue;
       }
 
@@ -519,10 +579,10 @@ export async function autoSyncLyricsWithGemini(opts: {
         if (dispatchPos >= orderedChunks.length) return;
         const c = orderedChunks[dispatchPos];
 
-        if (AppState.currentState !== 'active') {
+        if (AppState.currentState === 'background') {
           const resumed = await waitUntilAppActive(shouldStop);
           if (!resumed) return;
-          await new Promise((r) => setTimeout(r, 600));
+          await new Promise((r) => setTimeout(r, 400));
         }
 
         let clipBase64 = '';
@@ -533,13 +593,25 @@ export async function autoSyncLyricsWithGemini(opts: {
           clipPath = trimmed?.path ? String(trimmed.path) : '';
           if (clipPath) tempClipsToClean.add(clipPath);
           if (!clipPath) {
-            completedCount += 1;
-            opts.onProgress?.(completedCount, orderedChunks.length);
-            continue;
+            fatalError = {
+              ok: false,
+              modelUsed,
+              errorCode: 'api_error',
+              error: 'Audio clip trim returned empty path',
+            };
+            return;
           }
           actualDur = Number(trimmed?.duration) > 0 ? Number(trimmed.duration) : c.durationSec;
           const b64 = await NativeFileSystem.readFileBase64(clipPath);
           clipBase64 = b64 ? String(b64) : '';
+        } catch (trimErr: any) {
+          fatalError = {
+            ok: false,
+            modelUsed,
+            errorCode: 'api_error',
+            error: trimErr?.message || 'Failed to prepare audio clip',
+          };
+          return;
         } finally {
           // Delete temp clip immediately after reading into memory to keep disk usage minimal on long tracks
           if (clipPath) {
@@ -548,12 +620,15 @@ export async function autoSyncLyricsWithGemini(opts: {
           }
         }
 
-        if (!clipBase64 || shouldStop()) {
-          if (!clipBase64) {
-            completedCount += 1;
-            opts.onProgress?.(completedCount, orderedChunks.length);
-          }
-          continue;
+        if (shouldStop()) return;
+        if (!clipBase64) {
+          fatalError = {
+            ok: false,
+            modelUsed,
+            errorCode: 'api_error',
+            error: 'Failed to encode audio clip',
+          };
+          return;
         }
 
         let activeModel = modelUsed;
