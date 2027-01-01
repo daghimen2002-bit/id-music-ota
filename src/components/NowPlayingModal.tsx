@@ -54,6 +54,7 @@ import {
   SeekBack10Icon,
   SeekForward10Icon,
   SleepMoonIcon,
+  TrashIcon,
 } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
@@ -116,6 +117,7 @@ interface Props {
   onMoveQueueItem?: (fromIdx: number, toIdx: number) => void;
   onRemoveQueueItem?: (idx: number) => void;
   onSaveLyrics: (text: string, targetTrackId?: string) => void;
+  onDeleteLyrics?: (targetTrackId?: string) => void;
   onSaveIdentifiedTrack?: (track: Track, info: { title: string; artist: string; coverUrl?: string | null }) => void;
   onSetSleep: (min: number) => void;
   sleepMinLeft: number;
@@ -800,6 +802,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
   onMoveQueueItem,
   onRemoveQueueItem,
   onSaveLyrics,
+  onDeleteLyrics,
   onSaveIdentifiedTrack,
   onSetSleep,
   sleepMinLeft,
@@ -2036,6 +2039,50 @@ const NowPlayingModalInner: React.FC<Props> = ({
                       style={[styles.pillBtn, { paddingHorizontal: 9, borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
                       <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : isRTL ? 'تعديل' : 'Edit'}</Text>
                     </TouchableOpacity>
+                    {!editingLyrics &&
+                      onDeleteLyrics &&
+                      (Boolean(lyrics?.trim()) || Boolean(plainLyrics?.trim()) || syncedLines.length > 0) && (
+                        <TouchableOpacity
+                          onPress={() => {
+                            hapticTap('medium');
+                            Alert.alert(
+                              isRTL ? 'حذف الكلمات نهائياً' : 'Delete Lyrics Permanently',
+                              isRTL
+                                ? 'هل تريد حذف كلمات هذا المقطع نهائياً؟ يمكنك إضافتها لاحقاً عبر التعديل أو المزامنة.'
+                                : 'Permanently delete lyrics for this track? You can always add them again later via Edit or Auto-Sync.',
+                              [
+                                { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
+                                {
+                                  text: isRTL ? 'حذف نهائي' : 'Delete',
+                                  style: 'destructive',
+                                  onPress: () => {
+                                    onDeleteLyrics(track.id);
+                                    setSyncedLines([]);
+                                    setPlainLyrics('');
+                                    setLyricsSource('none');
+                                    setAutoSyncStatusMsg(null);
+                                    setAutoSyncIsError(false);
+                                    setEditingLyrics(false);
+                                  },
+                                },
+                              ],
+                            );
+                          }}
+                          accessibilityLabel={isRTL ? 'حذف الكلمات نهائياً' : 'Delete lyrics permanently'}
+                          style={[
+                            styles.pillBtn,
+                            {
+                              paddingHorizontal: 8,
+                              borderWidth: 0.8,
+                              borderColor: 'rgba(255,69,58,0.45)',
+                              backgroundColor: 'rgba(255,69,58,0.16)',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            },
+                          ]}>
+                          <TrashIcon size={13} color="#FF453A" />
+                        </TouchableOpacity>
+                      )}
                   </View>
                 </View>
 

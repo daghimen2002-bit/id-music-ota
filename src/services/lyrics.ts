@@ -301,6 +301,27 @@ export async function saveSyncedOrCustomLyricsToCache(
   });
 }
 
+export async function clearCachedLyricsForTrack(
+  track: Pick<Track, 'id' | 'youtubeVideoId' | 'driveAudioFileId' | 'externalURL' | 'title' | 'artist'>,
+): Promise<void> {
+  const cache = await loadCache();
+  const keys = Array.from(new Set([...getCanonicalLyricsKeys(track), ...getLyricsCacheKeys(track)]));
+  let changed = false;
+  for (const k of keys) {
+    if (k && k in cache) {
+      delete cache[k];
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try {
+    const raw = JSON.stringify(cache);
+    FastKV.set(CACHE_KEY, raw);
+    await NativeStorage.setItem(CACHE_KEY, raw);
+  } catch {}
+  emitLyricsChanged();
+}
+
 export async function exportLyricsCloudSnapshot(): Promise<{
   lrcEntries: Record<string, CloudLrcEntry>;
   offsets: Record<string, CloudOffsetEntry>;
