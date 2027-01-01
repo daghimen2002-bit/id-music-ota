@@ -61,6 +61,9 @@ import { YouTubePlayerModal } from './src/components/YouTubePlayerModal';
 import { AcrylicBackdrop } from './src/components/AcrylicBackdrop';
 import { MediaFetcherSection, type ActiveDownloadMeta } from './src/components/MediaFetcherSection';
 import { getStrings } from './src/i18n';
+
+const MemoDraggableLibraryPillBar = React.memo(DraggableLibraryPillBar);
+const MemoMediaFetcherSection = React.memo(MediaFetcherSection);
 import {
   fetchArchiveAlbumTracks,
   fetchAudiusPlaylistTracks,
@@ -1191,6 +1194,9 @@ function AppInner() {
   const filesSelectModeRef = useRef(filesSelectMode);
   filesSelectModeRef.current = filesSelectMode;
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+  const selectedFileIdsRef = useRef(selectedFileIds);
+  selectedFileIdsRef.current = selectedFileIds;
+  const [fetcherMounted, setFetcherMounted] = useState(() => librarySection === 'fetcher');
   const [librarySortKey, setLibrarySortKey] = useState<'newest' | 'name' | 'duration'>('newest');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1244,7 +1250,7 @@ function AppInner() {
           if (NativeBrowser?.isAvailable) {
             NativeBrowser.openBrowser(bUrl);
           } else {
-            Linking.openURL(bUrl).catch(() => {});
+            NativeStorage.openInAppBrowser(bUrl);
           }
         } catch {
           Linking.openURL(bUrl).catch(() => {});
@@ -1332,29 +1338,14 @@ function AppInner() {
       librarySectionUserPickedRef.current = true;
       const prev = librarySectionRef.current;
       if (next === prev) return;
-      const isPop = next === 'downloaded' || next === 'menu';
-      const rtlNow = stateRef.current?.language === 'ar';
-      const dir = (isPop ? -1 : 1) * (rtlNow ? -1 : 1);
-      libSlideAnim.setValue(dir * 38);
-      libFadeAnim.setValue(0.35);
+      if (next === 'fetcher') setFetcherMounted(true);
+      libSlideAnim.stopAnimation();
+      libFadeAnim.stopAnimation();
+      libSlideAnim.setValue(0);
+      libFadeAnim.setValue(1);
       setLibrarySection(next);
-      setFilesSelectMode(false);
-      setSelectedFileIds([]);
-      Animated.parallel([
-        Animated.spring(libSlideAnim, {
-          toValue: 0,
-          damping: 24,
-          stiffness: 280,
-          mass: 0.72,
-          useNativeDriver: true,
-        }),
-        Animated.timing(libFadeAnim, {
-          toValue: 1,
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]).start();
+      if (filesSelectModeRef.current) setFilesSelectMode(false);
+      if (selectedFileIdsRef.current.length > 0) setSelectedFileIds([]);
     },
     [libSlideAnim, libFadeAnim],
   );
@@ -3007,7 +2998,7 @@ function AppInner() {
     return { ...onlineOnly, isOffline: false };
   }, []);
 
-  const openExternalDownloaderForTrack = useCallback((tr: Track) => {
+  const openExternalDownloaderForTrack = useCallback((tr: Track, deferForModalDismiss = false) => {
     const resolved = resolveTrack(tr);
     const sourceUrl = getCopyableSourceUrl(resolved);
     if (sourceUrl) {
@@ -3039,10 +3030,24 @@ function AppInner() {
         ? 'جاري فتح صفحة التحميل...'
         : 'Opening downloader...',
     );
+    const targetUrl = 'https://app.ytsave.to/en4/';
+    if (deferForModalDismiss) {
+      if (pendingBrowserTimerRef.current) {
+        clearTimeout(pendingBrowserTimerRef.current);
+        pendingBrowserTimerRef.current = null;
+      }
+      pendingBrowserURLRef.current = targetUrl;
+      pendingBrowserTimerRef.current = setTimeout(flushPendingDeleteConfirm, 480);
+      return;
+    }
     setTimeout(() => {
-      NativeStorage.openInAppBrowser('https://app.ytsave.to/en4/');
-    }, 320);
-  }, [resolveTrack, showToast]);
+      if (NativeBrowser?.isAvailable) {
+        NativeBrowser.openBrowser(targetUrl);
+      } else {
+        NativeStorage.openInAppBrowser(targetUrl);
+      }
+    }, 180);
+  }, [resolveTrack, showToast, flushPendingDeleteConfirm]);
 
   const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean }) => {
     const seq = ++ytResolveSeqRef.current;
@@ -5453,24 +5458,37 @@ function AppInner() {
   const downloadedShelfTracks = useMemo(() => state.offlineTracks.slice(0, 12), [state.offlineTracks]);
   const topPicksTracks = useMemo(() => trendingTracks.slice(0, 8), [trendingTracks]);
   const trendingShelfTracks = useMemo(() => trendingTracks.slice(0, 12), [trendingTracks]);
+  const sortLibraryList = useCallback(
+    (list: Track[]) =>
+      [...list].sort((a, b) => {
+        if (librarySortKey === 'name') {
+          return cleanTrackTitle(a.title).localeCompare(cleanTrackTitle(b.title));
+        }
+        if (librarySortKey === 'duration') {
+          return (b.duration || 0) - (a.duration || 0);
+        }
+        return (b.addedAt || 0) - (a.addedAt || 0);
+      }),
+    [librarySortKey],
+  );
+  const sortedDownloadedTracks = useMemo(
+    () => sortLibraryList(state.offlineTracks),
+    [sortLibraryList, state.offlineTracks],
+  );
+  const sortedFavoriteTracks = useMemo(
+    () => sortLibraryList(state.favorites),
+    [sortLibraryList, state.favorites],
+  );
+  const sortedAllLibraryTracks = useMemo(
+    () => sortLibraryList(allLibraryTracks),
+    [sortLibraryList, allLibraryTracks],
+  );
   const librarySortedTracks = useMemo(() => {
     const effectiveSec = librarySection === 'menu' ? getDefaultLibraryTab() : librarySection;
-    const baseList =
-      effectiveSec === 'downloaded'
-        ? state.offlineTracks
-        : effectiveSec === 'favorites'
-        ? state.favorites
-        : allLibraryTracks;
-    return [...baseList].sort((a, b) => {
-      if (librarySortKey === 'name') {
-        return cleanTrackTitle(a.title).localeCompare(cleanTrackTitle(b.title));
-      }
-      if (librarySortKey === 'duration') {
-        return (b.duration || 0) - (a.duration || 0);
-      }
-      return (b.addedAt || 0) - (a.addedAt || 0);
-    });
-  }, [librarySection, getDefaultLibraryTab, state.offlineTracks, state.favorites, allLibraryTracks, librarySortKey]);
+    if (effectiveSec === 'downloaded') return sortedDownloadedTracks;
+    if (effectiveSec === 'favorites') return sortedFavoriteTracks;
+    return sortedAllLibraryTracks;
+  }, [librarySection, getDefaultLibraryTab, sortedDownloadedTracks, sortedFavoriteTracks, sortedAllLibraryTracks]);
   const downloadedIdSet = useMemo(() => {
     const set = new Set<string>();
     for (const x of state.offlineTracks) {
@@ -7364,6 +7382,64 @@ function AppInner() {
 
   const unreadCount = otaUpdate && otaDismissedVersion !== otaUpdate.otaVersion ? 1 : 0;
   const listBottomPad = ((currentTrack || activeYTTrack || activeLocalVideo) ? 184 : 118) + (filesSelectMode ? 78 : 0);
+  const libraryContentContainerStyle = useMemo(
+    () => ({
+      paddingBottom: listBottomPad,
+      width: '100%' as const,
+      maxWidth: contentMaxW,
+      alignSelf: 'center' as const,
+    }),
+    [listBottomPad, contentMaxW],
+  );
+  const orderedLibraryCatKeys = useMemo(
+    () => normalizeLibraryCatOrder(libraryCategoryOrder),
+    [libraryCategoryOrder],
+  );
+  const libraryPillItems = useMemo<
+    Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }>
+  >(
+    () => ({
+      downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
+      favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
+      songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
+      fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
+      stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
+    }),
+    [
+      s.downloaded,
+      s.favorites,
+      s.allSongs,
+      state.offlineTracks.length,
+      state.favorites.length,
+      allLibraryTracks.length,
+      isRTL,
+    ],
+  );
+  const handleLibraryPillSelect = useCallback(
+    (key: LibraryCatKey) => {
+      if (key === 'stats') {
+        setShowStats(true);
+        return;
+      }
+      navigateLibrarySection(key);
+    },
+    [navigateLibrarySection],
+  );
+  const handleLibraryOrderChange = useCallback((nextOrder: LibraryCatKey[]) => {
+    const normalized = normalizeLibraryCatOrder(nextOrder);
+    libOrderRef.current = normalized;
+    setLibraryCategoryOrder(normalized);
+  }, []);
+  const handleLibraryOrderCommit = useCallback(
+    (finalOrder: LibraryCatKey[]) => {
+      const normalized = normalizeLibraryCatOrder(finalOrder);
+      libOrderRef.current = normalized;
+      setLibraryCategoryOrder(normalized);
+      saveLibraryCatOrder(normalized);
+      scheduleCloudPush();
+    },
+    [saveLibraryCatOrder, scheduleCloudPush],
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
@@ -7736,213 +7812,172 @@ function AppInner() {
           onLayout={(e) => { libEdgeWidthRef.current = e.nativeEvent.layout.width || 390; }}
           style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
           {(() => {
-            const orderedKeys = normalizeLibraryCatOrder(libraryCategoryOrder);
+            const orderedKeys = orderedLibraryCatKeys;
             const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'songs';
             const activePillKey = librarySection === 'menu' ? firstNonStats : librarySection;
-            const pillItems: Record<LibraryCatKey, { key: LibraryCatKey; label: string; count?: number; icon: string }> = {
-              downloaded: { key: 'downloaded', label: s.downloaded, count: state.offlineTracks.length, icon: '↓' },
-              favorites: { key: 'favorites', label: s.favorites, count: state.favorites.length, icon: '♥' },
-              songs: { key: 'songs', label: s.allSongs, count: allLibraryTracks.length, icon: '♪' },
-              fetcher: { key: 'fetcher', label: isRTL ? 'تنزيل' : 'Download', count: undefined, icon: '⇩' },
-              stats: { key: 'stats', label: isRTL ? 'إحصائياتي' : 'Stats', count: undefined, icon: 'stats' },
-            };
-            const libraryPillBarNode = (
-              <DraggableLibraryPillBar
-                order={orderedKeys}
-                items={pillItems}
-                activeKey={activePillKey}
-                isDark={isDark}
-                isRTL={isRTL}
-                accent={theme.accent}
-                textColor={colors.text}
-                textSecondaryColor={colors.textSecondary}
-                isTablet={isTablet}
-                onSelectTab={(key) => {
-                  if (key === 'stats') {
-                    setShowStats(true);
-                    return;
-                  }
-                  navigateLibrarySection(key);
-                }}
-                onOrderChange={(nextOrder) => {
-                  const normalized = normalizeLibraryCatOrder(nextOrder);
-                  libOrderRef.current = normalized;
-                  setLibraryCategoryOrder(normalized);
-                }}
-                onOrderCommit={(finalOrder) => {
-                  const normalized = normalizeLibraryCatOrder(finalOrder);
-                  libOrderRef.current = normalized;
-                  setLibraryCategoryOrder(normalized);
-                  saveLibraryCatOrder(normalized);
-                  scheduleCloudPush();
-                }}
-              />
-            );
-
             const isTrackSection =
               librarySection === 'downloaded' ||
               librarySection === 'menu' ||
               librarySection === 'favorites' ||
               librarySection === 'songs';
-
-            if (isTrackSection) {
-              const allVisibleSelected =
-                librarySortedTracks.length > 0 &&
-                Boolean(selectedIdSet) &&
-                librarySortedTracks.every((t) => selectedIdSet!.has(t.id));
-              return (
-                <VirtualizedTrackList
-                  listRef={libraryFlatListRef}
-                  tracks={librarySortedTracks}
-                  currentTrackId={currentTrack?.id}
-                  isPlaying={isPlaying}
-                  favoriteIds={favoriteIdSet}
-                  isTrackDownloaded={isTrackDownloaded}
-                  dlProgress={dlProgress}
-                  accent={theme.accent}
-                  isRTL={isRTL}
-                  allowDelete={librarySection === 'downloaded'}
-                  selectMode={filesSelectMode}
-                  selectedIdSet={selectedIdSet}
-                  cardStyle
-                  copiedTrackId={copiedTrackId}
-                  onPressTrack={handleLibraryListTrackPress}
-                  onOpenMenu={openTrackMenu}
-                  onDownload={startDownload}
-                  onFavorite={toggleFavorite}
-                  onPlayNext={handlePlayNext}
-                  onAddToPlaylist={handleAddToPlaylistRow}
-                  onCopyLink={handleCopyLink}
-                  onDelete={confirmDeleteOfflineTrack}
-                  onScroll={handleMainScroll}
-                  contentContainerStyle={{
-                    paddingBottom: listBottomPad,
-                    width: '100%',
-                    maxWidth: contentMaxW,
-                    alignSelf: 'center',
-                  }}
-                  ListHeaderComponent={
-                    <View>
-                      {libraryPillBarNode}
-                      <Animated.View
-                        style={{
-                          opacity: libFadeAnim,
-                          transform: [{ translateX: libSlideAnim }],
-                          gap: 8,
-                        }}>
-                        {filesSelectMode && (
-                          <View
-                            style={{
-                              marginHorizontal: 16,
-                              marginBottom: 8,
-                              flexDirection: isRTL ? 'row-reverse' : 'row',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              paddingVertical: 8,
-                              paddingHorizontal: 10,
-                              borderRadius: 12,
-                              backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
-                              borderWidth: 1,
-                              borderColor: 'rgba(34,197,94,0.35)',
-                              gap: 8,
-                            }}>
-                            <Text style={{ color: '#22C55E', fontSize: 13.5, fontWeight: '800' }}>
-                              {isRTL ? `${selectedFileIds.length} محدد` : `${selectedFileIds.length} selected`}
-                            </Text>
-                            <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
-                              {librarySortedTracks.length > 0 && (
-                                <TouchableOpacity
-                                  onPress={() => handleSelectAllVisibleFiles(librarySortedTracks.map((t) => t.id))}
-                                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                                  <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '700' }}>
-                                    {allVisibleSelected
-                                      ? isRTL ? 'إلغاء تحديد الكل' : 'Deselect All'
-                                      : isRTL ? 'تحديد الكل' : 'Select All'}
-                                  </Text>
-                                </TouchableOpacity>
-                              )}
-                              <TouchableOpacity
-                                onPress={handleCancelFilesSelectMode}
-                                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                                <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
-                                  {isRTL ? 'إلغاء' : 'Cancel'}
-                                </Text>
-                              </TouchableOpacity>
-                            </View>
-                          </View>
-                        )}
-                      </Animated.View>
-                    </View>
-                  }
-                />
-              );
-            }
+            const allVisibleSelected =
+              filesSelectMode &&
+              librarySortedTracks.length > 0 &&
+              Boolean(selectedIdSet) &&
+              librarySortedTracks.every((t) => selectedIdSet!.has(t.id));
 
             return (
-              <ScrollView
-                ref={libraryScrollRef}
-                onScroll={handleMainScroll}
-                scrollEventThrottle={16}
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="interactive"
-                contentContainerStyle={{
-                  paddingBottom: listBottomPad,
-                  width: '100%',
-                  maxWidth: contentMaxW,
-                  alignSelf: 'center',
-                }}>
-                {libraryPillBarNode}
+              <View style={{ flex: 1 }}>
+                <View style={{ width: '100%', maxWidth: contentMaxW, alignSelf: 'center' }}>
+                  <MemoDraggableLibraryPillBar
+                    order={orderedKeys}
+                    items={libraryPillItems}
+                    activeKey={activePillKey}
+                    isDark={isDark}
+                    isRTL={isRTL}
+                    accent={theme.accent}
+                    textColor={colors.text}
+                    textSecondaryColor={colors.textSecondary}
+                    isTablet={isTablet}
+                    onSelectTab={handleLibraryPillSelect}
+                    onOrderChange={handleLibraryOrderChange}
+                    onOrderCommit={handleLibraryOrderCommit}
+                  />
+                </View>
 
-                {/* Circular Liquid Glass Back Header only when inside Playlists sub-view */}
-                {librarySection === 'playlists' && (
+                {isTrackSection && filesSelectMode && (
                   <View
                     style={{
-                      flexDirection: isRTL ? 'row-reverse' : 'row',
-                      alignItems: 'center',
-                      gap: 10,
-                      paddingHorizontal: isTablet ? 24 : 16,
-                      marginBottom: 10,
+                      width: '100%',
+                      maxWidth: contentMaxW,
+                      alignSelf: 'center',
+                      paddingHorizontal: 16,
+                      marginBottom: 8,
                     }}>
-                    <SpringPressable
-                      pressScale={0.92}
-                      onPress={() => {
-                        triggerTapHaptic();
-                        navigateLibrarySection(getDefaultLibraryTab());
-                      }}
+                    <View
                       style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: 18,
-                        shadowColor: '#000',
-                        shadowOpacity: isDark ? 0.28 : 0.10,
-                        shadowRadius: 8,
-                        shadowOffset: { width: 0, height: 2 },
-                        elevation: 4,
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingVertical: 8,
+                        paddingHorizontal: 10,
+                        borderRadius: 12,
+                        backgroundColor: isDark ? 'rgba(34,197,94,0.12)' : 'rgba(34,197,94,0.10)',
+                        borderWidth: 1,
+                        borderColor: 'rgba(34,197,94,0.35)',
+                        gap: 8,
                       }}>
-                      <View style={{ width: 36, height: 36, borderRadius: 18, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
-                        <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
-                        <BackChevronIcon size={17} color={colors.text} isRTL={isRTL} />
+                      <Text style={{ color: '#22C55E', fontSize: 13.5, fontWeight: '800' }}>
+                        {isRTL ? `${selectedFileIds.length} محدد` : `${selectedFileIds.length} selected`}
+                      </Text>
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
+                        {librarySortedTracks.length > 0 && (
+                          <TouchableOpacity
+                            onPress={() => handleSelectAllVisibleFiles(librarySortedTracks.map((t) => t.id))}
+                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                            <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '700' }}>
+                              {allVisibleSelected
+                                ? isRTL ? 'إلغاء تحديد الكل' : 'Deselect All'
+                                : isRTL ? 'تحديد الكل' : 'Select All'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          onPress={handleCancelFilesSelectMode}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                          <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
+                            {isRTL ? 'إلغاء' : 'Cancel'}
+                          </Text>
+                        </TouchableOpacity>
                       </View>
-                    </SpringPressable>
-                    <Text
-                      style={{
-                        fontSize: 22,
-                        fontWeight: '700',
-                        letterSpacing: -0.4,
-                        color: colors.text,
-                      }}>
-                      {s.playlists}
-                    </Text>
+                    </View>
                   </View>
                 )}
 
-                <Animated.View
-                  style={{
-                    opacity: libFadeAnim,
-                    transform: [{ translateX: libSlideAnim }],
-                  }}>
-                  {librarySection === 'fetcher' && (
-                    <MediaFetcherSection
+                <View style={{ flex: 1, display: isTrackSection ? 'flex' : 'none' }}>
+                  <VirtualizedTrackList
+                    listRef={libraryFlatListRef}
+                    tracks={librarySortedTracks}
+                    currentTrackId={currentTrack?.id}
+                    isPlaying={isPlaying}
+                    favoriteIds={favoriteIdSet}
+                    isTrackDownloaded={isTrackDownloaded}
+                    dlProgress={dlProgress}
+                    accent={theme.accent}
+                    isRTL={isRTL}
+                    allowDelete={librarySection === 'downloaded'}
+                    selectMode={filesSelectMode}
+                    selectedIdSet={selectedIdSet}
+                    cardStyle
+                    copiedTrackId={copiedTrackId}
+                    onPressTrack={handleLibraryListTrackPress}
+                    onOpenMenu={openTrackMenu}
+                    onDownload={startDownload}
+                    onFavorite={toggleFavorite}
+                    onPlayNext={handlePlayNext}
+                    onAddToPlaylist={handleAddToPlaylistRow}
+                    onCopyLink={handleCopyLink}
+                    onDelete={confirmDeleteOfflineTrack}
+                    onScroll={handleMainScroll}
+                    contentContainerStyle={libraryContentContainerStyle}
+                    ListHeaderComponent={null}
+                  />
+                </View>
+
+                <ScrollView
+                  ref={libraryScrollRef}
+                  onScroll={handleMainScroll}
+                  scrollEventThrottle={16}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="interactive"
+                  style={{ flex: 1, display: !isTrackSection ? 'flex' : 'none' }}
+                  contentContainerStyle={libraryContentContainerStyle}>
+                  {/* Circular Liquid Glass Back Header only when inside Playlists sub-view */}
+                  {librarySection === 'playlists' && (
+                    <View
+                      style={{
+                        flexDirection: isRTL ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        gap: 10,
+                        paddingHorizontal: isTablet ? 24 : 16,
+                        marginBottom: 10,
+                      }}>
+                      <SpringPressable
+                        pressScale={0.92}
+                        onPress={() => {
+                          triggerTapHaptic();
+                          navigateLibrarySection(getDefaultLibraryTab());
+                        }}
+                        style={{
+                          width: 36,
+                          height: 36,
+                          borderRadius: 18,
+                          shadowColor: '#000',
+                          shadowOpacity: isDark ? 0.28 : 0.10,
+                          shadowRadius: 8,
+                          shadowOffset: { width: 0, height: 2 },
+                          elevation: 4,
+                        }}>
+                        <View style={{ width: 36, height: 36, borderRadius: 18, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                          <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+                          <BackChevronIcon size={17} color={colors.text} isRTL={isRTL} />
+                        </View>
+                      </SpringPressable>
+                      <Text
+                        style={{
+                          fontSize: 22,
+                          fontWeight: '700',
+                          letterSpacing: -0.4,
+                          color: colors.text,
+                        }}>
+                        {s.playlists}
+                      </Text>
+                    </View>
+                  )}
+
+                  {(fetcherMounted || librarySection === 'fetcher') && (
+                    <View style={{ display: librarySection === 'fetcher' ? 'flex' : 'none' }}>
+                      <MemoMediaFetcherSection
                       offlineTracks={state.offlineTracks}
                       folders={state.fileFolders || []}
                       storageBytes={storageBytes}
@@ -8145,10 +8180,11 @@ function AppInner() {
                         setStorageBytes(await NativeStorage.getStorageUsage());
                       }}
                     />
+                    </View>
                   )}
 
                   {librarySection === 'playlists' && (
-                    <View style={{ paddingHorizontal: 16, gap: 12 }}>
+                    <Animated.View style={{ paddingHorizontal: 16, gap: 12, transform: [{ translateX: libSlideAnim }] }}>
                       <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
                         <TextInput
                           value={newPlaylistName}
@@ -8178,10 +8214,10 @@ function AppInner() {
                           </View>
                         </TouchableOpacity>
                       ))}
-                    </View>
+                    </Animated.View>
                   )}
-                </Animated.View>
-              </ScrollView>
+                </ScrollView>
+              </View>
             );
           })()}
         </View>
@@ -10007,8 +10043,9 @@ function AppInner() {
         }}
         onDownloadLocal={(tr) => {
           setSyncedPromptTrack(null);
-          openExternalDownloaderForTrack(tr);
+          openExternalDownloaderForTrack(tr, true);
         }}
+        onDismiss={flushPendingDeleteConfirm}
         onClose={() => {
           if (!syncedPromptDownloading) setSyncedPromptTrack(null);
         }}

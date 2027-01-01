@@ -23,6 +23,7 @@ interface Props {
   onPlayOnline: (track: Track) => void;
   onDownloadLocal: (track: Track) => void;
   onClose: () => void;
+  onDismiss?: () => void;
 }
 
 export const SyncedTrackActionModal: React.FC<Props> = ({
@@ -35,6 +36,7 @@ export const SyncedTrackActionModal: React.FC<Props> = ({
   onPlayOnline,
   onDownloadLocal,
   onClose,
+  onDismiss,
 }) => {
   const { colors, isDark, accentColor } = useAppTheme();
   if (!track) return null;
@@ -43,7 +45,7 @@ export const SyncedTrackActionModal: React.FC<Props> = ({
   const artistText = track.artist || (isRTL ? 'أغنية متزامنة' : 'Synced Track');
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} onDismiss={onDismiss}>
       <View style={styles.backdrop}>
         <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={downloading ? undefined : onClose} />
         <View

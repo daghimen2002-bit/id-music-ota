@@ -72,6 +72,8 @@ export const DraggableLibraryPillBar: React.FC<DraggableLibraryPillBarProps> = (
   const startPageYRef = useRef(0);
   const anchorPageXRef = useRef(0);
   const movedBeforeHoldRef = useRef(false);
+  const pressStartAtRef = useRef(0);
+  const maxMoveDistRef = useRef(0);
   const lastSwapAtRef = useRef(0);
 
   const clearTimers = useCallback(() => {
@@ -148,10 +150,8 @@ export const DraggableLibraryPillBar: React.FC<DraggableLibraryPillBarProps> = (
         onOrderCommit([...orderRef.current]);
         return;
       }
-      try {
-        scrollViewRef.current?.setNativeProps({ scrollEnabled: true });
-      } catch {}
-      if (!wasCancelled && !movedBeforeHoldRef.current) {
+      const isQuickTap = Date.now() - pressStartAtRef.current < 260 && maxMoveDistRef.current < 18;
+      if (!wasCancelled && (!movedBeforeHoldRef.current || isQuickTap)) {
         triggerTapHaptic();
         onSelectTab(key);
       }
@@ -259,6 +259,8 @@ export const DraggableLibraryPillBar: React.FC<DraggableLibraryPillBarProps> = (
               startPageYRef.current = py;
               anchorPageXRef.current = px;
               movedBeforeHoldRef.current = false;
+              pressStartAtRef.current = Date.now();
+              maxMoveDistRef.current = 0;
 
               holdTimerRef.current = setTimeout(() => {
                 holdTimerRef.current = null;
@@ -280,14 +282,16 @@ export const DraggableLibraryPillBar: React.FC<DraggableLibraryPillBarProps> = (
               const py = e.nativeEvent.pageY;
 
               if (draggingKeyRef.current !== item.key) {
-                if (Math.abs(px - startPageXRef.current) > 8 || Math.abs(py - startPageYRef.current) > 8) {
+                const dx = Math.abs(px - startPageXRef.current);
+                const dy = Math.abs(py - startPageYRef.current);
+                const dist = Math.max(dx, dy);
+                if (dist > maxMoveDistRef.current) maxMoveDistRef.current = dist;
+                if (dx > 12 || dy > 12) {
                   movedBeforeHoldRef.current = true;
                   if (holdTimerRef.current) {
                     clearTimeout(holdTimerRef.current);
                     holdTimerRef.current = null;
                   }
-                } else {
-                  startPageXRef.current = px;
                 }
                 return;
               }

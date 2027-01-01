@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -487,6 +487,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
   const [selectedFolder, setSelectedFolder] = useState<string>('__all__');
   const [fileQuery, setFileQuery] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('newest');
+  const [renderLimit, setRenderLimit] = useState(14);
 
   // Modals
   const [renameTarget, setRenameTarget] = useState<Track | null>(null);
@@ -875,6 +876,15 @@ export const MediaFetcherSection: React.FC<Props> = ({
     return list;
   }, [fileQuery, offlineTracks, selectedFolder, sortKey]);
 
+  useEffect(() => {
+    if (renderLimit >= filteredTracks.length) return;
+    let raf = 0;
+    raf = requestAnimationFrame(() => {
+      setRenderLimit((prev) => Math.min(filteredTracks.length, prev + 16));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [renderLimit, filteredTracks.length]);
+
   const activeIds = Object.keys(dlProgress);
 
   const confirmDelete = (track: Track) => {
@@ -1204,7 +1214,7 @@ export const MediaFetcherSection: React.FC<Props> = ({
               : 'No files match this folder or filter.'}
           </Text>
         ) : (
-          filteredTracks.map((t) => {
+          filteredTracks.slice(0, renderLimit).map((t) => {
             const isSelected = selectMode && selectedIds.includes(t.id);
             return (
               <View key={t.id} style={[styles.fileRow, { borderTopColor: borderColor, flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
