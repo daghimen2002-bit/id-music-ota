@@ -1,13 +1,16 @@
 import { AppState } from 'react-native';
 import type { Track } from '../types';
-import { fetchGeminiModels, getSavedGeminiModel, loadGeminiApiKey, saveGeminiModel } from './geminiLyrics';
+import { fetchGeminiModels, loadGeminiApiKey } from './geminiLyrics';
 import { cleanLyricsText } from './lyrics';
 import { NativeAudioTools, NativeFileSystem } from './nativeV3';
 
-const CHUNK_LEN_SEC = 65;
+const CHUNK_LEN_SEC = 365; // 6 minutes (360s) + 5s overlap seam
 const CHUNK_OVERLAP_SEC = 5;
-const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 60s
+const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 360s (6 min)
+const MAX_CONCURRENCY = 4;
 const MAX_NETWORK_RETRIES = 3;
+const PRIMARY_SYNC_MODEL = 'gemini-2.5-flash';
+const FALLBACK_SYNC_MODEL = 'gemini-2.0-flash';
 
 function waitUntilAppActive(isCancelled?: () => boolean): Promise<boolean> {
   if (isCancelled?.()) return Promise.resolve(false);
@@ -190,7 +193,8 @@ function buildChunkAlignmentPrompt(lines: string[], clipDurationSec: number): st
     '',
     'Instructions:',
     '- Return ONLY JSON matching { "matches": [{ "lineIndex": number, "startSec": number }] }.',
-    '- startSec MUST be the exact time in decimal seconds (e.g. 12.4) relative to 0.0 at the START of THIS clip when the singer begins singing that line.',
+    `- startSec MUST be the exact time in decimal seconds (e.g. 12.4, up to ${clipDurationSec.toFixed(1)}) relative to 0.0 at the START of THIS clip when the singer begins singing that line.`,
+    '- Cover the ENTIRE clip from start to end without stopping early.',
     '- Handle repeats explicitly: if a line, verse, or chorus is sung in THIS clip — even if that lineIndex was already sung earlier — include it again with its new startSec.',
     '- Omit any lineIndex that is NOT sung in this clip.',
     '- Do NOT guess or distribute lines evenly over silence or instrumentals.',
@@ -231,8 +235,9 @@ async function alignSingleClipWithGemini(params: {
 }): Promise<{ ok: boolean; matches: ChunkMatchInput[]; isQuota?: boolean; isModelNotFound?: boolean; isCancelled?: boolean; error?: string }> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
   const prompt = buildChunkAlignmentPrompt(params.lines, params.clipDurationSec);
+  const supportsThinkingConfig = /^gemini-2\.5-/i.test(params.model);
 
-  const makeBody = (useSchema: boolean) => ({
+  const makeBody = (useSchema: boolean, useThinking: boolean) => ({
     contents: [
       {
         role: 'user',
@@ -250,6 +255,9 @@ async function alignSingleClipWithGemini(params: {
     generationConfig: {
       temperature: 0,
       responseMimeType: 'application/json',
+      ...(useThinking && supportsThinkingConfig
+        ? { thinkingConfig: { thinkingBudget: 0 } }
+        : {}),
       ...(useSchema
         ? {
             responseSchema: {
@@ -274,15 +282,18 @@ async function alignSingleClipWithGemini(params: {
     },
   });
 
-  const runAttempt = async (useSchema: boolean) => {
+  const runAttempt = async (useSchema: boolean, useThinking: boolean) => {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(makeBody(useSchema)),
+      body: JSON.stringify(makeBody(useSchema, useThinking)),
     });
     const data: any = await res.json().catch(() => ({}));
     return { res, data };
   };
+
+  let useSchema = true;
+  let useThinking = supportsThinkingConfig;
 
   for (let netAttempt = 0; netAttempt <= MAX_NETWORK_RETRIES; netAttempt++) {
     if (params.isCancelled?.()) {
@@ -297,20 +308,32 @@ async function alignSingleClipWithGemini(params: {
     }
 
     try {
-      let { res, data } = await runAttempt(true);
-      if (
-        res.status === 400 &&
-        /responseSchema|schema|response_schema/i.test(String(data?.error?.message || ''))
-      ) {
-        const fallback = await runAttempt(false);
-        res = fallback.res;
-        data = fallback.data;
+      let { res, data } = await runAttempt(useSchema, useThinking);
+
+      // Strip unsupported optional generationConfig fields if model rejects them
+      for (let compatTry = 0; compatTry < 2 && res.status === 400; compatTry++) {
+        const msg = String(data?.error?.message || '');
+        if (useThinking && /thinkingConfig|thinking_config|thinkingBudget|thinking_budget/i.test(msg)) {
+          useThinking = false;
+          const retry = await runAttempt(useSchema, useThinking);
+          res = retry.res;
+          data = retry.data;
+          continue;
+        }
+        if (useSchema && /responseSchema|schema|response_schema/i.test(msg)) {
+          useSchema = false;
+          const retry = await runAttempt(useSchema, useThinking);
+          res = retry.res;
+          data = retry.data;
+          continue;
+        }
+        break;
       }
 
       // Brief single retry ONLY for transient 5xx
       if (res.status >= 500 && res.status < 600) {
         await new Promise((r) => setTimeout(r, 900));
-        const retry = await runAttempt(true);
+        const retry = await runAttempt(useSchema, useThinking);
         res = retry.res;
         data = retry.data;
       }
@@ -369,7 +392,9 @@ export async function autoSyncLyricsWithGemini(opts: {
   plainLyrics: string;
   apiKey?: string;
   model?: string;
+  currentPositionSec?: number;
   onProgress?: (done: number, total: number) => void;
+  onPartialResult?: (partial: MergedSyncResult) => void;
   isCancelled?: () => boolean;
 }): Promise<AutoSyncLyricsResponse> {
   const apiKey = (opts.apiKey || (await loadGeminiApiKey())).trim();
@@ -405,93 +430,196 @@ export async function autoSyncLyricsWithGemini(opts: {
     totalDur = 240;
   }
 
-  const chunks: Array<{ startSec: number; durationSec: number }> = [];
+  const chunks: Array<{ index: number; startSec: number; durationSec: number }> = [];
   for (let start = 0; start < totalDur - 1.5; start += CHUNK_STEP_SEC) {
     const dur = Math.min(CHUNK_LEN_SEC, Math.max(5, totalDur - start));
-    chunks.push({ startSec: start, durationSec: dur });
+    chunks.push({ index: chunks.length, startSec: start, durationSec: dur });
     if (start + dur >= totalDur - 1.0) break;
   }
   if (chunks.length === 0) {
-    chunks.push({ startSec: 0, durationSec: Math.max(5, totalDur) });
+    chunks.push({ index: 0, startSec: 0, durationSec: Math.max(5, totalDur) });
   }
 
-  let modelUsed = (opts.model || getSavedGeminiModel()).trim().replace(/^models\//i, '');
-  let didModelFallback = false;
-  const tempClipsToClean: string[] = [];
+  // Prioritize the chunk containing the current playback position first, then expand outward (ahead on ties)
+  const pos = Number(opts.currentPositionSec);
+  const containingIdx =
+    Number.isFinite(pos) && pos >= 0
+      ? chunks.findIndex((c) => pos >= c.startSec && pos < c.startSec + c.durationSec)
+      : 0;
+  const pivotIdx =
+    containingIdx >= 0
+      ? containingIdx
+      : Number.isFinite(pos) && pos >= chunks[chunks.length - 1].startSec
+        ? chunks.length - 1
+        : 0;
+  const orderedChunks = [...chunks].sort((a, b) => {
+    const da = Math.abs(a.index - pivotIdx);
+    const db = Math.abs(b.index - pivotIdx);
+    if (da !== db) return da - db;
+    return b.index - a.index;
+  });
+
+  let modelUsed = (opts.model || PRIMARY_SYNC_MODEL).trim().replace(/^models\//i, '');
+  let didFallbackTo20 = modelUsed.toLowerCase() === FALLBACK_SYNC_MODEL.toLowerCase();
+  let discoveredFallbackModel: string | null = null;
+  let discoverPromise: Promise<string> | null = null;
+
+  const getNextFallbackModel = async (failedModel: string): Promise<string | null> => {
+    if (failedModel.toLowerCase() !== FALLBACK_SYNC_MODEL.toLowerCase()) {
+      if (!didFallbackTo20 || modelUsed.toLowerCase() === FALLBACK_SYNC_MODEL.toLowerCase()) {
+        didFallbackTo20 = true;
+        modelUsed = FALLBACK_SYNC_MODEL;
+        return FALLBACK_SYNC_MODEL;
+      }
+    }
+    if (discoveredFallbackModel !== null) {
+      return discoveredFallbackModel && discoveredFallbackModel !== failedModel ? discoveredFallbackModel : null;
+    }
+    if (!discoverPromise) {
+      discoverPromise = (async () => {
+        const listRes = await fetchGeminiModels(apiKey);
+        if (!listRes.ok) return '';
+        const candidates = [listRes.recommendedModel, ...listRes.models]
+          .map((m) => (m || '').trim().replace(/^models\//i, ''))
+          .filter(Boolean);
+        const picked =
+          candidates.find(
+            (m) =>
+              m.toLowerCase() !== PRIMARY_SYNC_MODEL.toLowerCase() &&
+              m.toLowerCase() !== FALLBACK_SYNC_MODEL.toLowerCase(),
+          ) || candidates[0] || '';
+        return picked;
+      })();
+    }
+    const next = await discoverPromise;
+    discoveredFallbackModel = next;
+    if (next && next !== failedModel) {
+      modelUsed = next;
+      return next;
+    }
+    return null;
+  };
+
+  const tempClipsToClean = new Set<string>();
   const chunkResults: ChunkAlignmentResult[] = [];
+  let nextDispatchIdx = 0;
+  let completedCount = 0;
+  let fatalError: AutoSyncLyricsResponse | null = null;
+
+  const shouldStop = () => Boolean(opts.isCancelled?.() || fatalError);
+
+  opts.onProgress?.(0, orderedChunks.length);
 
   try {
-    for (let i = 0; i < chunks.length; i++) {
-      if (opts.isCancelled?.()) {
-        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
-      }
-      if (AppState.currentState !== 'active') {
-        const resumed = await waitUntilAppActive(opts.isCancelled);
-        if (!resumed) {
-          return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+    const workerCount = Math.min(MAX_CONCURRENCY, orderedChunks.length);
+
+    const runWorker = async () => {
+      while (!shouldStop()) {
+        const dispatchPos = nextDispatchIdx++;
+        if (dispatchPos >= orderedChunks.length) return;
+        const c = orderedChunks[dispatchPos];
+
+        if (AppState.currentState !== 'active') {
+          const resumed = await waitUntilAppActive(shouldStop);
+          if (!resumed) return;
+          await new Promise((r) => setTimeout(r, 600));
         }
-        await new Promise((r) => setTimeout(r, 600));
-      }
-      opts.onProgress?.(i + 1, chunks.length);
-      const c = chunks[i];
-      const trimmed: any = await NativeAudioTools.trimAudioClip(rawPath, c.startSec, c.durationSec);
-      const clipPath = trimmed?.path ? String(trimmed.path) : '';
-      if (clipPath) tempClipsToClean.push(clipPath);
-      if (!clipPath) continue;
 
-      const actualDur = Number(trimmed?.duration) > 0 ? Number(trimmed.duration) : c.durationSec;
-      const clipBase64 = await NativeFileSystem.readFileBase64(clipPath);
-      if (!clipBase64) continue;
+        let clipBase64 = '';
+        let actualDur = c.durationSec;
+        let clipPath = '';
+        try {
+          const trimmed: any = await NativeAudioTools.trimAudioClip(rawPath, c.startSec, c.durationSec);
+          clipPath = trimmed?.path ? String(trimmed.path) : '';
+          if (clipPath) tempClipsToClean.add(clipPath);
+          if (!clipPath) {
+            completedCount += 1;
+            opts.onProgress?.(completedCount, orderedChunks.length);
+            continue;
+          }
+          actualDur = Number(trimmed?.duration) > 0 ? Number(trimmed.duration) : c.durationSec;
+          const b64 = await NativeFileSystem.readFileBase64(clipPath);
+          clipBase64 = b64 ? String(b64) : '';
+        } finally {
+          // Delete temp clip immediately after reading into memory to keep disk usage minimal on long tracks
+          if (clipPath) {
+            tempClipsToClean.delete(clipPath);
+            try { await NativeFileSystem.deleteFile?.(clipPath); } catch {}
+          }
+        }
 
-      let aligned = await alignSingleClipWithGemini({
-        apiKey,
-        model: modelUsed,
-        clipBase64: String(clipBase64),
-        clipDurationSec: actualDur,
-        lines,
-        isCancelled: opts.isCancelled,
-      });
+        if (!clipBase64 || shouldStop()) {
+          if (!clipBase64) {
+            completedCount += 1;
+            opts.onProgress?.(completedCount, orderedChunks.length);
+          }
+          continue;
+        }
 
-      if (aligned.isCancelled || opts.isCancelled?.()) {
-        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
-      }
+        let activeModel = modelUsed;
+        let aligned = await alignSingleClipWithGemini({
+          apiKey,
+          model: activeModel,
+          clipBase64,
+          clipDurationSec: actualDur,
+          lines,
+          isCancelled: shouldStop,
+        });
 
-      if (!aligned.ok && aligned.isModelNotFound && !didModelFallback) {
-        didModelFallback = true;
-        const listRes = await fetchGeminiModels(apiKey);
-        const nextModel = (listRes.recommendedModel || listRes.models[0] || '').trim().replace(/^models\//i, '');
-        if (listRes.ok && nextModel && nextModel !== modelUsed) {
-          modelUsed = nextModel;
-          saveGeminiModel(nextModel);
+        for (let fbTry = 0; fbTry < 2 && !aligned.ok && aligned.isModelNotFound && !shouldStop(); fbTry++) {
+          const nextModel = await getNextFallbackModel(activeModel);
+          if (!nextModel) break;
+          activeModel = nextModel;
           aligned = await alignSingleClipWithGemini({
             apiKey,
-            model: modelUsed,
-            clipBase64: String(clipBase64),
+            model: activeModel,
+            clipBase64,
             clipDurationSec: actualDur,
             lines,
-            isCancelled: opts.isCancelled,
+            isCancelled: shouldStop,
           });
         }
-      }
 
-      if (aligned.isCancelled || opts.isCancelled?.()) {
-        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
-      }
+        if (aligned.isCancelled || shouldStop()) {
+          return;
+        }
 
-      if (!aligned.ok) {
-        return {
-          ok: false,
-          modelUsed,
-          errorCode: aligned.isQuota ? 'quota' : 'api_error',
-          error: aligned.error || 'Gemini alignment failed',
-        };
-      }
+        if (!aligned.ok) {
+          fatalError = {
+            ok: false,
+            modelUsed: activeModel,
+            errorCode: aligned.isQuota ? 'quota' : 'api_error',
+            error: aligned.error || 'Gemini alignment failed',
+          };
+          return;
+        }
 
-      chunkResults.push({
-        clipStartSec: c.startSec,
-        clipDurationSec: actualDur,
-        matches: aligned.matches,
-      });
+        chunkResults.push({
+          clipStartSec: c.startSec,
+          clipDurationSec: actualDur,
+          matches: aligned.matches,
+        });
+
+        completedCount += 1;
+        opts.onProgress?.(completedCount, orderedChunks.length);
+
+        if (aligned.matches.length > 0 && opts.onPartialResult) {
+          const partialMerged = mergeAndFormatSyncedChunks({ lines, chunkResults });
+          if (partialMerged.matchedEvents > 0) {
+            opts.onPartialResult(partialMerged);
+          }
+        }
+      }
+    };
+
+    const workers = Array.from({ length: workerCount }, () => runWorker());
+    await Promise.all(workers);
+
+    if (opts.isCancelled?.()) {
+      return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+    }
+    if (fatalError) {
+      return fatalError;
     }
 
     const merged = mergeAndFormatSyncedChunks({ lines, chunkResults });
@@ -526,7 +654,7 @@ export async function autoSyncLyricsWithGemini(opts: {
       error: e?.message || 'Auto-sync failed',
     };
   } finally {
-    for (const p of tempClipsToClean) {
+    for (const p of Array.from(tempClipsToClean)) {
       try { await NativeFileSystem.deleteFile?.(p); } catch {}
     }
     try { await NativeAudioTools.cleanupTempClips?.(); } catch {}

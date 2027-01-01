@@ -57,7 +57,7 @@ import {
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
 import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
-import { autoFetchLyricsCascade, cleanLyricsText, clearTrackNotFound, findActiveLyricIndex, findCachedLyricsForTrack, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
+import { autoFetchLyricsCascade, cleanLyricsText, clearTrackNotFound, findActiveLyricIndex, findCachedLyricsForTrack, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, saveSyncedOrCustomLyricsToCache, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getCachedDominantColors, peekCachedDominantColors } from '../utils/dominantColorCache';
 import { getContrastTextColor } from '../theme/ThemeContext';
@@ -588,6 +588,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
         track: targetTrack,
         plainLyrics: cleanedPlain,
         apiKey: key,
+        currentPositionSec: getPlaybackTime(),
         isCancelled: () => syncRunIdRef.current !== runId,
         onProgress: (done, total) => {
           if (syncRunIdRef.current === runId) {
@@ -597,6 +598,17 @@ const NowPlayingModalInner: React.FC<Props> = ({
                 : `Syncing vocals (${done}/${total})...`,
             );
           }
+        },
+        onPartialResult: (partial) => {
+          if (syncRunIdRef.current !== runId) return;
+          if (!partial.lrc || trackRef.current?.id !== targetTrack.id) return;
+          const parsed = parseLRC(partial.lrc);
+          if (parsed.length === 0) return;
+          setSyncedLines(parsed);
+          setLyricsSource('custom');
+          setEditingLyrics(false);
+          setShowLrcSearch(false);
+          saveSyncedOrCustomLyricsToCache(targetTrack, partial.lrc, 'custom').catch(() => {});
         },
       });
 
@@ -1637,9 +1649,12 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         <TouchableOpacity
                           disabled={isSyncingThisTrack}
                           onPress={() => {
-                            const raw = syncedLines.length > 0
-                              ? syncedLines.map((l) => l.text).join('\n')
-                              : (plainLyrics || lyrics || '');
+                            const raw =
+                              plainLyrics && parseLRC(plainLyrics).length === 0
+                                ? plainLyrics
+                                : syncedLines.length > 0
+                                  ? syncedLines.map((l) => l.text).join('\n')
+                                  : (plainLyrics || lyrics || '');
                             void runAutoSync(track, raw, true);
                           }}
                           style={[

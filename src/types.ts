@@ -66,6 +66,7 @@ export interface PersistedState {
   language: AppLang;
   hapticsEnabled: boolean;
   hapticsIntensity: HapticsIntensity;
+  repeatMode?: RepeatMode;
 }
 
 export interface OTAInfo {

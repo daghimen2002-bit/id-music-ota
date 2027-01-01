@@ -188,6 +188,10 @@ import {
 const STORE_KEY = 'idmusic_state_v2';
 const CUSTOM_LYRICS_KEY = 'idmusic_custom_lyrics_v1';
 
+function normalizeRepeatMode(raw: unknown): RepeatMode {
+  return raw === 'one' || raw === 'all' ? raw : 'off';
+}
+
 const DEFAULT_STATE: PersistedState = {
   favorites: [],
   playlists: [],
@@ -200,6 +204,7 @@ const DEFAULT_STATE: PersistedState = {
   language: 'ar',
   hapticsEnabled: true,
   hapticsIntensity: 'strong',
+  repeatMode: 'off',
 };
 
 const INTENSITY_VAL: Record<HapticsIntensity, number> = {
@@ -228,6 +233,7 @@ function readInitialStateSync(): { state: PersistedState; hasSyncState: boolean 
           state: {
             ...DEFAULT_STATE,
             ...parsed,
+            repeatMode: normalizeRepeatMode(parsed.repeatMode),
             customLyrics: {
               ...(parsed?.customLyrics && typeof parsed.customLyrics === 'object' ? parsed.customLyrics : {}),
               ...parsedLyrics,
@@ -802,7 +808,9 @@ function AppInner() {
   const [isBuffering, setIsBuffering] = useState(false);
   const [duration, setDuration] = useState(0);
   const [isShuffle, setIsShuffle] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() =>
+    normalizeRepeatMode(syncBootRef.current?.state.repeatMode),
+  );
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [sleepMinLeft, setSleepMinLeft] = useState(0);
   const sleepSecLeftRef = useRef(0);
@@ -1652,6 +1660,8 @@ function AppInner() {
   const queueRef = useRef(queue);
   const idxRef = useRef(currentIndex);
   const repeatRef = useRef(repeatMode);
+  const repeatChangedManuallyRef = useRef(false);
+  const updateRepeatModeRef = useRef<((next: RepeatMode | ((prev: RepeatMode) => RepeatMode)) => void) | null>(null);
   const isPlayingRef = useRef(isPlaying);
   const isBufferingRef = useRef(isBuffering);
   const durationRef = useRef(duration);
@@ -1980,6 +1990,17 @@ function AppInner() {
       return next;
     });
   }, [scheduleCloudPush]);
+
+  const updateRepeatMode = useCallback((next: RepeatMode | ((prev: RepeatMode) => RepeatMode)) => {
+    repeatChangedManuallyRef.current = true;
+    const prevMode = repeatRef.current;
+    const resolved: RepeatMode = typeof next === 'function' ? next(prevMode) : next;
+    const safe = normalizeRepeatMode(resolved);
+    repeatRef.current = safe;
+    setRepeatMode(safe);
+    persist((prev) => (prev.repeatMode === safe ? prev : { ...prev, repeatMode: safe }));
+  }, [persist]);
+  updateRepeatModeRef.current = updateRepeatMode;
 
   const reconcileAndSyncCloud = useCallback(async (
     ses: CloudSession,
@@ -3329,6 +3350,14 @@ function AppInner() {
                 : pl,
             );
           }
+          const nextRepeat = normalizeRepeatMode(mergedInit.repeatMode);
+          if (!repeatChangedManuallyRef.current) {
+            mergedInit.repeatMode = nextRepeat;
+            repeatRef.current = nextRepeat;
+            setRepeatMode(nextRepeat);
+          } else {
+            mergedInit.repeatMode = repeatRef.current;
+          }
           stateRef.current = mergedInit;
           setState(mergedInit);
           hydratedFromStore = true;
@@ -4227,7 +4256,7 @@ function AppInner() {
             return;
           }
           if (cmd === 'repeat') {
-            setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'));
+            updateRepeatModeRef.current?.((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'));
             return;
           }
           if (cmd === 'shuffle') {
@@ -9560,8 +9589,8 @@ function AppInner() {
           NativeAudio.seek(target);
         }}
         onToggleShuffle={() => setIsShuffle((v) => !v)}
-        onCycleRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
-        onSetRepeatMode={(mode) => setRepeatMode(mode)}
+        onCycleRepeat={() => updateRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
+        onSetRepeatMode={(mode) => updateRepeatMode(mode)}
         onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
         onToggleHaptics={() => persist((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }))}
         onChangeSpeed={(r) => { setPlaybackSpeed(r); NativeAudio.setRate(r); }}
