@@ -1,6 +1,6 @@
 import { cleanTrackTitle, type Track } from '../types';
 import { NativeStorage } from './native';
-import { isYouTubeRateLimited, searchYouTubeAPI } from './youtube';
+import { isYouTubeRateLimited, searchYouTubeAPI, searchYouTubeMusicAPI } from './youtube';
 import { upgradeArtworkUrl } from '../utils/artworkUrl';
 
 export interface CanonicalTrackMeta {
@@ -211,97 +211,31 @@ export async function fetchCanonicalTrackMeta(
   const qTokens = normTokens(query);
   if (!qTokens.length) return null;
 
-  // 1. iTunes Search API (best official high-res 600x600 cover art + canonical titles)
-  const itData = await fetchJSON(
-    `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=6`,
-  );
-  const itResults: any[] = Array.isArray(itData?.results) ? itData.results : [];
   let best: { score: number; meta: CanonicalTrackMeta } | null = null;
-  for (const r of itResults) {
-    if (!r?.trackName || !r?.artistName) continue;
-    const candDurSec = r.trackTimeMillis ? Number(r.trackTimeMillis) / 1000 : undefined;
-    let sc = relevanceScore(
-      qTokens,
-      String(r.trackName),
-      String(r.artistName),
-      durationSec,
-      candDurSec,
-    );
-    if (sc > 0 && candDurSec && candDurSec < 130 && (!durationSec || durationSec > 150)) {
-      sc -= 45;
-    }
-    // Penalize cover/compilation uploads like artist="Melo'Dine", title="عمرو دياب – تملي معاك"
-    if (sc > 0 && /\s[-–—]\s/.test(String(r.trackName || ''))) {
-      const caNorm = String(r.artistName || '').toLowerCase();
-      const artistHit = qTokens.some((tok) => caNorm.includes(tok));
-      if (!artistHit) sc -= 100;
-    }
-    if (sc > 0 && (!best || sc > best.score)) {
-      best = {
-        score: sc,
-        meta: {
-          title: String(r.trackName),
-          artist: String(r.artistName),
-          album: r.collectionName ? String(r.collectionName) : undefined,
-          artworkURL: upgradeITunesArtwork(r.artworkUrl100 || r.artworkUrl60),
-        },
-      };
-    }
-  }
-  // Cross-script Arabic -> English fallback: Apple iTunes Search natively maps Arabic queries
-  // (e.g. "محمد حماقي يا ستار", "عمرو دياب تملي معاك") to official transliterated entries ("Mohamed Hamaki - Ya Sattar").
-  if ((!best || best.score < 55) && /[\u0600-\u06FF]/.test(query) && itResults.length > 0) {
-    const latinHits = itResults.filter((r) => {
-      if (!r?.trackName || !r?.artistName) return false;
-      const combined = `${r.trackName} ${r.artistName}`;
-      return /[a-zA-Z]{2,}/.test(combined) && !/[\u0600-\u06FF]/.test(combined);
-    });
-    if (latinHits.length > 0) {
-      let chosen = latinHits[0];
-      if (durationSec && durationSec > 30) {
-        const durClose = latinHits
-          .map((r) => ({ r, diff: Math.abs((Number(r.trackTimeMillis) || 0) / 1000 - durationSec) }))
-          .filter((x) => x.diff <= 35)
-          .sort((a, b) => a.diff - b.diff);
-        if (durClose.length > 0) chosen = durClose[0].r;
+  try {
+    const ytmRes = await searchYouTubeMusicAPI(query, 6);
+    for (const r of ytmRes?.tracks || []) {
+      if (!r?.title || !r?.artist) continue;
+      const sc = relevanceScore(
+        qTokens,
+        String(r.title),
+        String(r.artist),
+        durationSec,
+        r.duration ? Number(r.duration) : undefined,
+      );
+      if (sc > 0 && (!best || sc > best.score)) {
+        best = {
+          score: sc,
+          meta: {
+            title: String(r.title),
+            artist: String(r.artist),
+            album: r.album ? String(r.album) : undefined,
+            artworkURL: r.artworkURL ? upgradeArtworkUrl(String(r.artworkURL), 1200) || String(r.artworkURL) : undefined,
+          },
+        };
       }
-      best = {
-        score: 65,
-        meta: {
-          title: String(chosen.trackName),
-          artist: String(chosen.artistName),
-          album: chosen.collectionName ? String(chosen.collectionName) : undefined,
-          artworkURL: upgradeITunesArtwork(chosen.artworkUrl100 || chosen.artworkUrl60),
-        },
-      };
     }
-  }
-  if (best && best.score >= 55) return best.meta;
-
-  // 2. Fallback: Deezer public search API (great coverage for Arabic releases!)
-  const dzData = await fetchJSON(`https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=6`);
-  for (const r of dzData?.data || []) {
-    if (!r?.title || !r?.artist?.name) continue;
-    const sc = relevanceScore(
-      qTokens,
-      String(r.title),
-      String(r.artist.name),
-      durationSec,
-      r.duration ? Number(r.duration) : undefined,
-    );
-    if (sc > 0 && (!best || sc > best.score)) {
-      const art = r.album?.cover_xl || r.album?.cover_big || r.album?.cover_medium;
-      best = {
-        score: sc,
-        meta: {
-          title: String(r.title),
-          artist: String(r.artist.name),
-          album: r.album?.title ? String(r.album.title) : undefined,
-          artworkURL: art ? String(art) : undefined,
-        },
-      };
-    }
-  }
+  } catch {}
   return best && best.score >= 50 ? best.meta : null;
 }
 

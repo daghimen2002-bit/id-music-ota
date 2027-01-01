@@ -23,6 +23,7 @@ export interface ResolveFormatsResult {
   headers: Record<string, string>;
   source: string;
   youtubeUrl: string;
+  hlsManifestUrl?: string;
   error?: string;
   durationSec?: number;
   thumbnail?: string;
@@ -180,22 +181,89 @@ async function resolveVideoIdBySearch(title: string, artist: string): Promise<st
   }
 }
 
+let cachedVisitorData: { at: number; value: string } | null = null;
+let visitorDataInFlight: Promise<string> | null = null;
+
+async function getYouTubeVisitorData(): Promise<string> {
+  if (cachedVisitorData && Date.now() - cachedVisitorData.at < 25 * 60 * 1000 && cachedVisitorData.value) {
+    return cachedVisitorData.value;
+  }
+  if (visitorDataInFlight) return visitorDataInFlight;
+  visitorDataInFlight = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, 3500);
+      const r = await fetch('https://music.youtube.com/', {
+        method: 'GET',
+        credentials: 'omit',
+        headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15' },
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (r.ok) {
+        const html = await r.text();
+        const m = html.match(/"VISITOR_DATA":"([^"]+)"/) || html.match(/visitorData\\":\\"([^\\"]+)/);
+        if (m?.[1]) {
+          cachedVisitorData = { at: Date.now(), value: m[1] };
+          return m[1];
+        }
+      }
+    } catch {}
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, 3500);
+      const r = await fetch('https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false', {
+        method: 'POST',
+        credentials: 'omit',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)',
+          'X-YouTube-Client-Name': '5',
+          'X-YouTube-Client-Version': '20.10.4',
+        },
+        body: JSON.stringify({
+          context: { client: { clientName: 'IOS', clientVersion: '20.10.4', hl: 'en', gl: 'US' } },
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (r.ok) {
+        const j = await r.json().catch(() => null);
+        const vd = String(j?.responseContext?.visitorData || '');
+        if (vd) {
+          cachedVisitorData = { at: Date.now(), value: vd };
+          return vd;
+        }
+      }
+    } catch {}
+    return cachedVisitorData?.value || '';
+  })().finally(() => {
+    visitorDataInFlight = null;
+  });
+  return visitorDataInFlight;
+}
+
 async function fetchSpecFormats(
   spec: InnerTubeSpec,
   vid: string,
+  visitorDataOverride?: string,
 ): Promise<{ ok: boolean; res?: ResolveFormatsResult; err?: string }> {
   try {
+    const visitorData = visitorDataOverride ?? (await getYouTubeVisitorData());
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const reqHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'User-Agent': spec.ua,
+      'X-YouTube-Client-Name': spec.clientId,
+      'X-YouTube-Client-Version': spec.clientVersion,
+    };
+    if (visitorData) reqHeaders['X-Goog-Visitor-Id'] = visitorData;
+
     const r = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
       method: 'POST',
       credentials: 'omit',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': spec.ua,
-        'X-YouTube-Client-Name': spec.clientId,
-        'X-YouTube-Client-Version': spec.clientVersion,
-      },
+      headers: reqHeaders,
       body: JSON.stringify({
         context: {
           client: {
@@ -203,6 +271,7 @@ async function fetchSpecFormats(
             clientVersion: spec.clientVersion,
             hl: 'en',
             gl: 'US',
+            ...(visitorData ? { visitorData } : {}),
             ...spec.extra,
           },
         },
@@ -280,7 +349,12 @@ async function fetchSpecFormats(
       });
     }
 
-    if (formats.length === 0) {
+    const hlsManifestUrl =
+      typeof sd?.hlsManifestUrl === 'string' && /^https?:\/\//i.test(sd.hlsManifestUrl)
+        ? sd.hlsManifestUrl.trim()
+        : undefined;
+
+    if (formats.length === 0 && !hlsManifestUrl) {
       return { ok: false, err: `${spec.name}: no direct playable streams` };
     }
 
@@ -294,6 +368,7 @@ async function fetchSpecFormats(
         headers: { 'User-Agent': spec.ua },
         source: `InnerTube (${spec.name})`,
         youtubeUrl: `https://www.youtube.com/watch?v=${vid}`,
+        ...(hlsManifestUrl ? { hlsManifestUrl } : {}),
         durationSec: Number(vd?.lengthSeconds) > 0 ? Number(vd.lengthSeconds) : undefined,
         thumbnail: thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '') : undefined,
         title: typeof vd?.title === 'string' ? vd.title : undefined,
@@ -423,28 +498,73 @@ const tempYtLruOrder: string[] = [];
  * Uses the proven 1.5MB chunked fetcher (~1s per 3MB track) with proper User-Agent headers,
  * skips long videos (>15 min or >24MB), and keeps at most 12 temp files via LRU cleanup.
  */
-export async function cacheYouTubeAudioTemp(
-  track: Track,
+export interface BackgroundPlayableResult {
+  uri: string;
+  headers?: Record<string, string>;
+  isStream: boolean;
+}
+
+async function resolveHlsAudioStream(
+  hlsManifestUrl: string,
+  headers: Record<string, string>,
   isCancelled?: () => boolean,
 ): Promise<string | null> {
-  if (!NativeFileSystem?.writeFileBase64) return null;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, 5000);
+    const res = await fetch(hlsManifestUrl, {
+      method: 'GET',
+      credentials: 'omit',
+      headers,
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    if (isCancelled?.() || !res.ok) return null;
+    const text = await res.text();
+    if (!text.includes('#EXTM3U')) return null;
+    const audioLine = text.split('\n').find((l) => l.includes('TYPE=AUDIO') && l.includes('URI='));
+    const uriMatch = audioLine?.match(/URI="([^"]+)"/);
+    const audioPlUrl = uriMatch?.[1] || hlsManifestUrl;
+    if (audioPlUrl !== hlsManifestUrl) {
+      const ctrl2 = new AbortController();
+      const t2 = setTimeout(() => { try { ctrl2.abort(); } catch {} }, 4000);
+      const r2 = await fetch(audioPlUrl, {
+        method: 'GET',
+        credentials: 'omit',
+        headers,
+        signal: ctrl2.signal,
+      });
+      clearTimeout(t2);
+      if (isCancelled?.() || !r2.ok) return hlsManifestUrl;
+    }
+    return audioPlUrl;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveYouTubeBackgroundPlayable(
+  track: Track,
+  isCancelled?: () => boolean,
+): Promise<BackgroundPlayableResult | null> {
   const vid = extractTrackYouTubeId(track);
   if (!vid) return null;
-  if (Number(track.duration || 0) > 900) return null;
 
   const existing = tempYtAudioCache.get(vid);
   if (existing) {
     try {
-      const ok = NativeFileSystem.exists
+      const ok = NativeFileSystem?.exists
         ? await NativeFileSystem.exists(existing.replace(/^file:\/\//i, ''))
         : true;
-      if (ok) return existing;
+      if (ok) return { uri: existing, isStream: false };
     } catch {}
     tempYtAudioCache.delete(vid);
   }
 
   try {
-    // Query all InnerTube clients in parallel (capped at 8.5s total) and try them in iOS-friendly order
+    const vd = await getYouTubeVisitorData();
+    if (isCancelled?.()) return null;
+
     const orderedSpecs = [
       CLIENT_SPECS.find((s) => s.name === 'IOS')!,
       CLIENT_SPECS.find((s) => s.name === 'ANDROID_VR')!,
@@ -452,9 +572,9 @@ export async function cacheYouTubeAudioTemp(
     ].filter(Boolean);
 
     const settled = await Promise.race([
-      Promise.all(orderedSpecs.map((spec) => fetchSpecFormats(spec, vid))),
+      Promise.all(orderedSpecs.map((spec) => fetchSpecFormats(spec, vid, vd))),
       new Promise<Array<{ ok: boolean; res?: ResolveFormatsResult; err?: string }>>((resolve) =>
-        setTimeout(() => resolve([]), 8500),
+        setTimeout(() => resolve([]), 9000),
       ),
     ]);
     if (isCancelled?.()) return null;
@@ -472,112 +592,135 @@ export async function cacheYouTubeAudioTemp(
     }
     if (isCancelled?.() || candidates.length === 0) return null;
 
-    const dlDir = ((await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '');
-    if (!dlDir) return null;
+    // 1. Prefer fast local M4A chunked temp cache (<= 15 min & <= 24 MB)
+    const dlDir = NativeFileSystem?.writeFileBase64
+      ? ((await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '')
+      : '';
+    const canTempCache = Boolean(dlDir) && Number(track.duration || 0) <= 900;
 
-    for (const resolved of candidates) {
-      if (isCancelled?.()) return null;
-      if (resolved.durationSec && resolved.durationSec > 900) return null;
-
-      const audioFmts = resolved.formats.filter(
-        (f) => f.kind === 'audio' && /^https?:\/\//i.test(f.url) && (!f.filesize || f.filesize <= 24 * 1024 * 1024),
-      );
-      audioFmts.sort((a, b) => (a.ext === 'm4a' ? 0 : 1) - (b.ext === 'm4a' ? 0 : 1));
-
-      for (const audioFmt of audioFmts) {
+    if (canTempCache) {
+      for (const resolved of candidates) {
         if (isCancelled?.()) return null;
-        const destPath = `${dlDir}/yt_tmp_${vid}.${audioFmt.ext}`;
-        const CHUNK_SIZE = 1536 * 1024;
-        const expectedTotal = Number(audioFmt.filesize || 0);
-        let written = 0;
-        let start = 0;
-        let chunkIdx = 0;
-        let failed = false;
-        const isGoogleVideo = /googlevideo\.com/i.test(audioFmt.url);
+        if (resolved.durationSec && resolved.durationSec > 900) continue;
 
-        try {
-          while (!isCancelled?.()) {
-            const end =
-              expectedTotal > 0
-                ? Math.min(expectedTotal - 1, start + CHUNK_SIZE - 1)
-                : start + CHUNK_SIZE - 1;
-            const sep = audioFmt.url.includes('?') ? '&' : '?';
-            const chunkUrl = isGoogleVideo ? `${audioFmt.url}${sep}range=${start}-${end}` : audioFmt.url;
+        const audioFmts = resolved.formats.filter(
+          (f) => f.kind === 'audio' && /^https?:\/\//i.test(f.url) && (!f.filesize || f.filesize <= 24 * 1024 * 1024),
+        );
+        audioFmts.sort((a, b) => (a.ext === 'm4a' ? 0 : 1) - (b.ext === 'm4a' ? 0 : 1));
 
-            const ctrl = new AbortController();
-            const watchdogMs = chunkIdx === 0 ? 4500 : 10000;
-            const timer = setTimeout(() => {
-              try { ctrl.abort(); } catch {}
-            }, watchdogMs);
+        for (const audioFmt of audioFmts) {
+          if (isCancelled?.()) return null;
+          const destPath = `${dlDir}/yt_tmp_${vid}.${audioFmt.ext}`;
+          const CHUNK_SIZE = 1536 * 1024;
+          const expectedTotal = Number(audioFmt.filesize || 0);
+          let written = 0;
+          let start = 0;
+          let chunkIdx = 0;
+          let failed = false;
+          let useRangeHeader = false;
+          const isGoogleVideo = /googlevideo\.com/i.test(audioFmt.url);
 
-            const reqHeaders: Record<string, string> = { ...(resolved.headers || {}) };
-            if (!isGoogleVideo && expectedTotal > 0) {
-              reqHeaders.Range = `bytes=${start}-${end}`;
-            }
+          try {
+            while (!isCancelled?.()) {
+              const end =
+                expectedTotal > 0
+                  ? Math.min(expectedTotal - 1, start + CHUNK_SIZE - 1)
+                  : start + CHUNK_SIZE - 1;
+              const sep = audioFmt.url.includes('?') ? '&' : '?';
+              const chunkUrl =
+                isGoogleVideo && !useRangeHeader
+                  ? `${audioFmt.url}${sep}range=${start}-${end}`
+                  : audioFmt.url;
 
-            const res = await fetch(chunkUrl, {
-              method: 'GET',
-              credentials: 'omit',
-              headers: reqHeaders,
-              signal: ctrl.signal,
-            });
-            clearTimeout(timer);
+              const ctrl = new AbortController();
+              const watchdogMs = chunkIdx === 0 ? 8000 : 12000;
+              const timer = setTimeout(() => {
+                try { ctrl.abort(); } catch {}
+              }, watchdogMs);
 
-            if (isCancelled?.()) {
-              try { await NativeFileSystem.deleteFile?.(destPath); } catch {}
-              return null;
-            }
-            if (res.status !== 200 && res.status !== 206) {
-              failed = true;
-              break;
-            }
+              const reqHeaders: Record<string, string> = { ...(resolved.headers || {}) };
+              if ((!isGoogleVideo || useRangeHeader) && (expectedTotal > 0 || useRangeHeader)) {
+                reqHeaders.Range = `bytes=${start}-${end}`;
+              }
 
-            const ab = await res.arrayBuffer();
-            const bytes = new Uint8Array(ab);
-            if (bytes.length === 0) break;
-            if (chunkIdx === 0 && (audioFmt.ext === 'm4a' || audioFmt.ext === 'mp4') && bytes.length >= 12) {
-              if (!hasFtypHeader(bytes) && res.headers?.get('content-type')?.includes('text/html')) {
+              const res = await fetch(chunkUrl, {
+                method: 'GET',
+                credentials: 'omit',
+                headers: reqHeaders,
+                signal: ctrl.signal,
+              });
+              clearTimeout(timer);
+
+              if (isCancelled?.()) {
+                try { await NativeFileSystem.deleteFile?.(destPath); } catch {}
+                return null;
+              }
+              if (res.status !== 200 && res.status !== 206) {
+                if (chunkIdx === 0 && isGoogleVideo && !useRangeHeader && res.status === 403) {
+                  useRangeHeader = true;
+                  continue;
+                }
                 failed = true;
                 break;
               }
+
+              const ab = await res.arrayBuffer();
+              const bytes = new Uint8Array(ab);
+              if (bytes.length === 0) break;
+              if (chunkIdx === 0 && (audioFmt.ext === 'm4a' || audioFmt.ext === 'mp4') && bytes.length >= 12) {
+                if (!hasFtypHeader(bytes) && res.headers?.get('content-type')?.includes('text/html')) {
+                  failed = true;
+                  break;
+                }
+              }
+
+              const b64 = uint8ToBase64(bytes);
+              await NativeFileSystem.writeFileBase64(destPath, b64, chunkIdx > 0);
+              written += bytes.length;
+              chunkIdx += 1;
+              start += bytes.length;
+
+              if (!isGoogleVideo && res.status === 200) break;
+              if (expectedTotal > 0 && written >= expectedTotal) break;
+              if (bytes.length < CHUNK_SIZE) break;
             }
-
-            const b64 = uint8ToBase64(bytes);
-            await NativeFileSystem.writeFileBase64(destPath, b64, chunkIdx > 0);
-            written += bytes.length;
-            chunkIdx += 1;
-            start += bytes.length;
-
-            if (!isGoogleVideo && res.status === 200) break;
-            if (expectedTotal > 0 && written >= expectedTotal) break;
-            if (bytes.length < CHUNK_SIZE) break;
+          } catch {
+            failed = true;
           }
-        } catch {
-          failed = true;
-        }
 
-        if (failed || isCancelled?.() || written < 32 * 1024) {
-          try { await NativeFileSystem.deleteFile?.(destPath); } catch {}
-          if (isCancelled?.()) return null;
-          continue;
-        }
+          if (failed || isCancelled?.() || written < 32 * 1024) {
+            try { await NativeFileSystem.deleteFile?.(destPath); } catch {}
+            if (isCancelled?.()) return null;
+            continue;
+          }
 
-        const fileUri = `file://${destPath}`;
-        tempYtAudioCache.set(vid, fileUri);
-        const prevIdx = tempYtLruOrder.indexOf(vid);
-        if (prevIdx >= 0) tempYtLruOrder.splice(prevIdx, 1);
-        tempYtLruOrder.push(vid);
-        while (tempYtLruOrder.length > MAX_TEMP_YT_CACHE) {
-          const oldestVid = tempYtLruOrder.shift();
-          if (oldestVid) {
-            const oldUri = tempYtAudioCache.get(oldestVid);
-            tempYtAudioCache.delete(oldestVid);
-            if (oldUri) {
-              try { await NativeFileSystem.deleteFile?.(oldUri.replace(/^file:\/\//i, '')); } catch {}
+          const fileUri = `file://${destPath}`;
+          tempYtAudioCache.set(vid, fileUri);
+          const prevIdx = tempYtLruOrder.indexOf(vid);
+          if (prevIdx >= 0) tempYtLruOrder.splice(prevIdx, 1);
+          tempYtLruOrder.push(vid);
+          while (tempYtLruOrder.length > MAX_TEMP_YT_CACHE) {
+            const oldestVid = tempYtLruOrder.shift();
+            if (oldestVid) {
+              const oldUri = tempYtAudioCache.get(oldestVid);
+              tempYtAudioCache.delete(oldestVid);
+              if (oldUri) {
+                try { await NativeFileSystem.deleteFile?.(oldUri.replace(/^file:\/\//i, '')); } catch {}
+              }
             }
           }
+          return { uri: fileUri, isStream: false };
         }
-        return fileUri;
+      }
+    }
+
+    // 2. Native AVPlayer HLS audio fallback (bypasses poToken 403 on music-label tracks & works for >15 min!)
+    for (const resolved of candidates) {
+      if (isCancelled?.()) return null;
+      if (!resolved.hlsManifestUrl) continue;
+      const audioHls = await resolveHlsAudioStream(resolved.hlsManifestUrl, resolved.headers || {}, isCancelled);
+      if (audioHls) {
+        return { uri: audioHls, headers: resolved.headers, isStream: true };
       }
     }
 
@@ -585,6 +728,14 @@ export async function cacheYouTubeAudioTemp(
   } catch {
     return null;
   }
+}
+
+export async function cacheYouTubeAudioTemp(
+  track: Track,
+  isCancelled?: () => boolean,
+): Promise<string | null> {
+  const res = await resolveYouTubeBackgroundPlayable(track, isCancelled);
+  return res && !res.isStream ? res.uri : null;
 }
 
 export interface DirectDownloadCallbacks {

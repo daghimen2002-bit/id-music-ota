@@ -93,42 +93,12 @@ export async function searchAudius(query: string, limit = 16): Promise<Track[]> 
   } catch { return []; }
 }
 
-export async function searchDeezer(query: string, limit = 14): Promise<Track[]> {
-  try {
-    const json = await fetchJSON(`https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=${limit}`);
-    return (json?.data || []).filter((x: any) => x.preview).map((x: any) => ({
-      id: `deezer-${x.id}`,
-      title: x.title || 'Track',
-      artist: x.artist?.name || 'Artist',
-      album: x.album?.title || '',
-      duration: 30,
-      genre: 'Music',
-      artworkURL: x.album?.cover_big || x.album?.cover_medium || x.album?.cover,
-      streamURL: x.preview,
-      isDownloadable: false,
-      source: 'deezer' as const,
-      notes: 'Official 30s Deezer Preview',
-    }));
-  } catch { return []; }
+export async function searchDeezer(_query: string, _limit = 14): Promise<Track[]> {
+  return [];
 }
 
-export async function searchITunes(query: string, limit = 14): Promise<Track[]> {
-  try {
-    const json = await fetchJSON(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=${limit}`);
-    return (json?.results || []).filter((x: any) => x.previewUrl).map((x: any) => ({
-      id: `itunes-${x.trackId}`,
-      title: x.trackName || 'Track',
-      artist: x.artistName || 'Artist',
-      album: x.collectionName || '',
-      duration: 30,
-      genre: x.primaryGenreName || 'Music',
-      artworkURL: x.artworkUrl100 ? String(x.artworkUrl100).replace('100x100bb', '600x600bb') : undefined,
-      streamURL: x.previewUrl,
-      isDownloadable: false,
-      source: 'itunes' as const,
-      notes: 'Official 30s iTunes Preview',
-    }));
-  } catch { return []; }
+export async function searchITunes(_query: string, _limit = 14): Promise<Track[]> {
+  return [];
 }
 
 function parseLength(raw: any): number {

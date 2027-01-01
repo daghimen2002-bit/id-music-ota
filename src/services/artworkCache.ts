@@ -470,12 +470,6 @@ export async function upgradeSingleTrackHdCover(track: Track): Promise<string | 
         if (saved) return saved;
       }
     } catch {}
-
-    const itunesUrl = await lookupITunesHdCover(track.title, track.artist);
-    if (itunesUrl) {
-      const saved = await saveOriginalArtworkToCovers(itunesUrl, fileKey);
-      if (saved) return saved;
-    }
   }
 
   return null;

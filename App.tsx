@@ -138,7 +138,7 @@ import {
   startBackgroundLyricsIndexer,
   subscribeLyricsChanged,
 } from './src/services/lyrics';
-import { cacheYouTubeAudioTemp } from './src/services/directDownloader';
+import { resolveYouTubeBackgroundPlayable } from './src/services/directDownloader';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -747,8 +747,14 @@ function isEphemeralYtTempPath(p?: string): boolean {
 }
 
 function prependRecentlyPlayedFast(prevList: Track[], item: Track): Track[] {
-  const cleanItem = isEphemeralYtTempPath(item.localPath)
-    ? { ...item, localPath: undefined, isOffline: false }
+  const hasTempPath = isEphemeralYtTempPath(item.localPath);
+  const hasEphemeralStream = typeof item.streamURL === 'string' && /googlevideo\.com/i.test(item.streamURL);
+  const cleanItem = (hasTempPath || hasEphemeralStream)
+    ? {
+        ...item,
+        ...(hasTempPath ? { localPath: undefined, isOffline: false } : {}),
+        ...(hasEphemeralStream ? { streamURL: undefined } : {}),
+      }
     : item;
   const entry: Track = { ...cleanItem, playedAt: Date.now() } as Track;
   const itemId = item.id;
@@ -1816,7 +1822,7 @@ function AppInner() {
       );
     } catch {}
   }, []);
-  const playTrackRef = useRef<((t: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string }) => void) | null>(null);
+  const playTrackRef = useRef<((t: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string; resolvedStreamUrl?: string; resolvedHeaders?: Record<string, string> }) => void) | null>(null);
   const enrichLocalBatchRef = useRef<((tracks: Track[]) => Promise<void>) | null>(null);
   const playNextRef = useRef<(() => void) | null>(null);
   const playPrevRef = useRef<(() => void) | null>(null);
@@ -3068,10 +3074,15 @@ function AppInner() {
 
   const isTrackDownloadedRef = useRef<(t: Track | null | undefined) => boolean>(() => false);
 
-  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string }) => {
+  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string; resolvedStreamUrl?: string; resolvedHeaders?: Record<string, string> }) => {
     const seq = ++ytResolveSeqRef.current;
     const baseResolved = resolveTrack(track);
     const recoveredYtId = baseResolved.youtubeVideoId || extractYTIdFromTrack(baseResolved) || undefined;
+    const isLegacyPreview =
+      baseResolved.source === 'itunes' ||
+      baseResolved.source === 'deezer' ||
+      /audio-ssl\.itunes\.apple\.com|dzcdn\.net|googlevideo\.com/i.test(baseResolved.streamURL || '');
+    const cleanBaseStream = isLegacyPreview ? undefined : baseResolved.streamURL;
     const fresh: Track = options?.forceOriginal
       ? {
           ...baseResolved,
@@ -3082,10 +3093,12 @@ function AppInner() {
             track.youtubeVideoId,
           localPath: undefined,
           localFileName: undefined,
+          streamURL: undefined,
           isOffline: false,
         }
       : {
           ...baseResolved,
+          streamURL: options?.resolvedStreamUrl || cleanBaseStream,
           ...(recoveredYtId ? { youtubeVideoId: recoveredYtId } : {}),
           ...(options?.resolvedTempLocalPath ? { localPath: options.resolvedTempLocalPath, isOffline: false } : {}),
         };
@@ -3118,7 +3131,7 @@ function AppInner() {
       return;
     }
 
-    if (!fresh.localPath && fresh.youtubeVideoId && (fresh.source === 'youtube' || (!fresh.streamURL && !fresh.downloadURL))) {
+    if (!fresh.localPath && fresh.youtubeVideoId && !options?.resolvedStreamUrl && (fresh.source === 'youtube' || (!fresh.streamURL && !fresh.downloadURL))) {
       if (!options?.forceOriginal) {
         NativeAudio.pause();
         setActiveYTTrack(null);
@@ -3135,15 +3148,23 @@ function AppInner() {
           dismissAllInputs();
           setShowNowPlaying(true);
         }
-        cacheYouTubeAudioTemp(fresh, () => ytResolveSeqRef.current !== seq)
-          .then((localUri) => {
+        resolveYouTubeBackgroundPlayable(fresh, () => ytResolveSeqRef.current !== seq)
+          .then((resolvedPlayable) => {
             if (ytResolveSeqRef.current !== seq) return;
-            if (localUri) {
-              playTrackRef.current?.(
-                { ...fresh, localPath: localUri, isOffline: false },
-                list,
-                { ...options, resolvedTempLocalPath: localUri },
-              );
+            if (resolvedPlayable) {
+              if (resolvedPlayable.isStream) {
+                playTrackRef.current?.(
+                  { ...fresh, streamURL: resolvedPlayable.uri, isOffline: false },
+                  list,
+                  { ...options, resolvedStreamUrl: resolvedPlayable.uri, resolvedHeaders: resolvedPlayable.headers },
+                );
+              } else {
+                playTrackRef.current?.(
+                  { ...fresh, localPath: resolvedPlayable.uri, isOffline: false },
+                  list,
+                  { ...options, resolvedTempLocalPath: resolvedPlayable.uri },
+                );
+              }
               return;
             }
             if (list && list.length > 0) {
@@ -3372,6 +3393,7 @@ function AppInner() {
       duration: fresh.duration,
       artworkURL: fresh.artworkURL || '',
       bpm: fresh.bpm || 0,
+      ...(options?.resolvedHeaders ? { headers: options.resolvedHeaders } : {}),
     });
     savePlaybackResumeSnapshot(0);
 
@@ -4432,13 +4454,13 @@ function AppInner() {
   const loadHome = useCallback(async () => {
     if (trendingTracksRef.current.length === 0) setLoadingHome(true);
     try {
-      const [tr, pls, foc] = await Promise.all([
-        fetchTrendingTracks(20).catch(() => [] as Track[]),
-        fetchTrendingPlaylists(10).catch(() => [] as Playlist[]),
-        searchAudius('lofi study', 12).catch(() => [] as Track[]),
+      const [trRes, focRes] = await Promise.all([
+        searchYouTubeMusicAPI('top arabic & global hits', 20).catch(() => ({ tracks: [] as Track[] })),
+        searchYouTubeMusicAPI('lofi chill study music', 12).catch(() => ({ tracks: [] as Track[] })),
       ]);
+      const tr = trRes?.tracks || [];
+      const foc = focRes?.tracks || [];
       if (tr.length > 0) setTrendingTracks((prev) => (sameIdList(prev, tr) ? prev : tr));
-      if (pls.length > 0) setTrendingPlaylists((prev) => (sameIdList(prev, pls) ? prev : pls));
       if (foc.length > 0) setFocusTracks((prev) => (sameIdList(prev, foc) ? prev : foc));
     } finally {
       setLoadingHome(false);
