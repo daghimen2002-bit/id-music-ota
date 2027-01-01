@@ -52,6 +52,7 @@ interface Props {
   onExpand: () => void;
   onCollapse: () => void;
   onClose: () => void;
+  onProgress?: (timeSec: number, isPlaying: boolean) => void;
 }
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
@@ -71,6 +72,7 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
   onExpand,
   onCollapse,
   onClose,
+  onProgress,
 }) => {
   const { width: winW, height: winH } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
@@ -594,11 +596,13 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
                         anchorRef.current = { base: ev.currentTime, at: Date.now() };
                         setCurrentTime(ev.currentTime);
                         setSmoothTime(ev.currentTime);
+                        onProgress?.(ev.currentTime, isYTPlaying);
                       }
                     } else {
                       anchorRef.current = { base: ev.currentTime, at: Date.now() };
                       setCurrentTime(ev.currentTime);
                       setSmoothTime(ev.currentTime);
+                      onProgress?.(ev.currentTime, isYTPlaying);
                     }
                   }
                   if (typeof ev.duration === 'number' && ev.duration > 0) setDuration(ev.duration);
@@ -606,13 +610,16 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
                   if (ev.state === 'playing') {
                     setIsYTPlaying(true);
                     setIsYTAdvancing(true);
+                    onProgress?.(anchorRef.current.base, true);
                     fadeOutPoster();
                   } else if (ev.state === 'buffering') {
                     setIsYTPlaying(true);
                     setIsYTAdvancing(false);
+                    onProgress?.(anchorRef.current.base, true);
                   } else if (ev.state === 'paused' || ev.state === 'ended') {
                     setIsYTPlaying(false);
                     setIsYTAdvancing(false);
+                    onProgress?.(anchorRef.current.base, false);
                     if (ev.state === 'ended' && nextTrack && onSelectUpNext && autoEndedVidRef.current !== (track.youtubeVideoId || '')) {
                       autoEndedVidRef.current = track.youtubeVideoId || '';
                       onSelectUpNext(nextTrack);

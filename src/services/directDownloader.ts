@@ -184,11 +184,11 @@ async function resolveVideoIdBySearch(title: string, artist: string): Promise<st
 let cachedVisitorData: { at: number; value: string } | null = null;
 let visitorDataInFlight: Promise<string> | null = null;
 
-async function getYouTubeVisitorData(): Promise<string> {
-  if (cachedVisitorData && Date.now() - cachedVisitorData.at < 25 * 60 * 1000 && cachedVisitorData.value) {
+async function getYouTubeVisitorData(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && cachedVisitorData && Date.now() - cachedVisitorData.at < 25 * 60 * 1000 && cachedVisitorData.value) {
     return cachedVisitorData.value;
   }
-  if (visitorDataInFlight) return visitorDataInFlight;
+  if (!forceRefresh && visitorDataInFlight) return visitorDataInFlight;
   visitorDataInFlight = (async () => {
     try {
       const ctrl = new AbortController();
@@ -721,6 +721,23 @@ export async function resolveYouTubeBackgroundPlayable(
       const audioHls = await resolveHlsAudioStream(resolved.hlsManifestUrl, resolved.headers || {}, isCancelled);
       if (audioHls) {
         return { uri: audioHls, headers: resolved.headers, isStream: true };
+      }
+    }
+
+    // YouTube IOS player returns hlsManifestUrl intermittently per visitorData session; retry up to 2x if missing
+    const iosSpec = CLIENT_SPECS.find((s) => s.name === 'IOS');
+    if (iosSpec) {
+      for (let retry = 0; retry < 2; retry++) {
+        if (isCancelled?.()) return null;
+        const freshVd = await getYouTubeVisitorData(true);
+        if (isCancelled?.()) return null;
+        const r = await fetchSpecFormats(iosSpec, vid, freshVd);
+        if (r.ok && r.res?.hlsManifestUrl) {
+          const audioHls = await resolveHlsAudioStream(r.res.hlsManifestUrl, r.res.headers || {}, isCancelled);
+          if (audioHls) {
+            return { uri: audioHls, headers: r.res.headers, isStream: true };
+          }
+        }
       }
     }
 
