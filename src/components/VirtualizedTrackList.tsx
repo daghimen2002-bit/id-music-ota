@@ -249,7 +249,7 @@ export const VirtualizedTrackList: React.FC<VirtualizedTrackListProps> = React.m
         ListEmptyComponent={ListEmptyComponent}
         contentContainerStyle={contentContainerStyle}
         onScroll={onScroll}
-        scrollEventThrottle={16}
+        scrollEventThrottle={32}
         keyboardShouldPersistTaps={keyboardShouldPersistTaps}
         keyboardDismissMode={keyboardDismissMode}
       />
@@ -267,12 +267,12 @@ export const VirtualizedTrackList: React.FC<VirtualizedTrackListProps> = React.m
       ListEmptyComponent={ListEmptyComponent}
       contentContainerStyle={contentContainerStyle}
       onScroll={onScroll}
-      scrollEventThrottle={16}
+      scrollEventThrottle={32}
       keyboardShouldPersistTaps={keyboardShouldPersistTaps}
       keyboardDismissMode={keyboardDismissMode}
       initialNumToRender={12}
       maxToRenderPerBatch={10}
-      windowSize={7}
+      windowSize={5}
       removeClippedSubviews
     />
   );

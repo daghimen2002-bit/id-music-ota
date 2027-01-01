@@ -47,6 +47,8 @@ export interface CloudSyncV2Extras {
   favoritesUpdatedAt?: number;
   playlistsUpdatedAt?: number;
   removedRecentlyPlayed?: Record<string, number>;
+  deletedTracks?: Record<string, number>;
+  hiddenHomeIds?: string[];
 }
 
 export type CloudPulledState = Partial<PersistedState> & CloudSyncV2Extras;
@@ -86,20 +88,7 @@ export async function loadCloudSession(): Promise<CloudSession | null> {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as CloudSession;
-    if (NativeKeychain?.getSecret) {
-      try {
-        const kcRaw = await NativeKeychain.getSecret(KEYCHAIN_DRIVE_TOKENS_KEY);
-        if (kcRaw) {
-          const kc = JSON.parse(kcRaw);
-          if (kc?.driveAccessToken && !parsed.driveAccessToken) parsed.driveAccessToken = kc.driveAccessToken;
-          if (kc?.driveRefreshToken && !parsed.driveRefreshToken) parsed.driveRefreshToken = kc.driveRefreshToken;
-          if (kc?.driveTokenExpiresAt && !parsed.driveTokenExpiresAt) parsed.driveTokenExpiresAt = kc.driveTokenExpiresAt;
-        }
-      } catch {}
-    }
-    return parsed?.uid && (parsed?.refreshToken || parsed?.driveAccessToken || parsed?.driveRefreshToken)
-      ? parsed
-      : null;
+    return parsed?.uid && parsed?.refreshToken ? parsed : null;
   } catch {
     return null;
   }
@@ -263,6 +252,7 @@ export async function pushLibraryToCloud(
     playlists: playlistsWithSync,
     fileFolders: (state.fileFolders || []).slice(0, 40),
     offlineTracks: cloudOffline,
+    syncedLibraryTracks: (state.syncedLibraryTracks || []).slice(0, 120).map(stripDeviceLocalTrackForCloud),
     recentlyPlayed: (state.recentlyPlayed || []).slice(0, 100).map(stripDeviceLocalTrackForCloud),
     recentSearches: (state.recentSearches || []).slice(0, 30),
     customLyrics: state.customLyrics || {},
@@ -286,6 +276,8 @@ export async function pushLibraryToCloud(
     if (typeof v2Extras.favoritesUpdatedAt === 'number') payload.favoritesUpdatedAt = v2Extras.favoritesUpdatedAt;
     if (typeof v2Extras.playlistsUpdatedAt === 'number') payload.playlistsUpdatedAt = v2Extras.playlistsUpdatedAt;
     if (v2Extras.removedRecentlyPlayed) payload.removedRecentlyPlayed = v2Extras.removedRecentlyPlayed;
+    if (v2Extras.deletedTracks) payload.deletedTracks = v2Extras.deletedTracks;
+    if (v2Extras.hiddenHomeIds) payload.hiddenHomeIds = v2Extras.hiddenHomeIds;
   }
 
   let cur = session;
@@ -387,6 +379,8 @@ export async function pullLibraryFromCloud(
       lyricOffsets: raw.lyricOffsets || unpackedV2.lyricOffsets,
       libraryTabOrder: raw.libraryTabOrder || unpackedV2.libraryTabOrder,
       removedRecentlyPlayed: raw.removedRecentlyPlayed || unpackedV2.removedRecentlyPlayed,
+      deletedTracks: raw.deletedTracks || unpackedV2.deletedTracks,
+      hiddenHomeIds: raw.hiddenHomeIds || unpackedV2.hiddenHomeIds,
       playlists: cleanPlaylists,
       fileFolders: syncedFolders,
       offlineTracks: syncedOffline,

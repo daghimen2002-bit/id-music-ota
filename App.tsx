@@ -41,7 +41,6 @@ import { DraggableLibraryPillBar } from './src/components/DraggableLibraryPillBa
 import {
   ChevronIcon,
   DownloadArrowIcon,
-  FaceIdIcon,
   GlobeSvgIcon,
   SettingsIconBadge,
   SparklesSvgIcon,
@@ -126,6 +125,7 @@ import { upgradeArtworkUrl } from './src/utils/artworkUrl';
 import {
   clearTrackNotFound,
   exportLyricsCloudSnapshot,
+  fetchSyncedLyrics,
   findCachedLyricsForTrack,
   findFuzzyLyricsInRecord,
   getCanonicalLyricsKeys,
@@ -149,17 +149,6 @@ import {
   type CloudSyncV2Extras,
   type CustomLyricsMetaEntry,
 } from './src/services/cloudSync';
-import {
-  buildDriveOAuthUrl,
-  buildLyricsDbV3,
-  buildSyncStateV3,
-  fetchGoogleUserInfo,
-  GOOGLE_DRIVE_CLIENT_ID,
-  GOOGLE_DRIVE_REDIRECT_URI,
-  pullDriveSyncFiles,
-  pushDriveSyncFiles,
-  type DriveSyncStatusCode,
-} from './src/services/googleDriveSync';
 import { SyncedTrackActionModal } from './src/components/SyncedTrackActionModal';
 import {
   exportListeningStatsSnapshot,
@@ -197,6 +186,7 @@ import {
 } from './src/types';
 
 const STORE_KEY = 'idmusic_state_v2';
+const CUSTOM_LYRICS_KEY = 'idmusic_custom_lyrics_v1';
 
 const DEFAULT_STATE: PersistedState = {
   favorites: [],
@@ -223,10 +213,28 @@ const FAST_SPEED_DIAL_KEY = 'idmusic_sd_fast_v1';
 function readInitialStateSync(): { state: PersistedState; hasSyncState: boolean } {
   try {
     const raw = FastKV.getString(STORE_KEY);
+    const lyricsRaw = FastKV.getString(CUSTOM_LYRICS_KEY);
+    let parsedLyrics: Record<string, string> = {};
+    if (lyricsRaw) {
+      try {
+        const lp = JSON.parse(lyricsRaw);
+        if (lp && typeof lp === 'object') parsedLyrics = lp;
+      } catch {}
+    }
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
-        return { state: { ...DEFAULT_STATE, ...parsed }, hasSyncState: true };
+        return {
+          state: {
+            ...DEFAULT_STATE,
+            ...parsed,
+            customLyrics: {
+              ...(parsed?.customLyrics && typeof parsed.customLyrics === 'object' ? parsed.customLyrics : {}),
+              ...parsedLyrics,
+            },
+          },
+          hasSyncState: true,
+        };
       }
     }
   } catch {}
@@ -750,6 +758,17 @@ const MiniProgressBar: React.FC<{ duration: number; accent: string }> = React.me
   return <View style={{ height: 2.5, backgroundColor: accent, width: `${pct}%` }} />;
 });
 
+const MemoTabPane: React.FC<{ active: boolean; children: React.ReactNode }> = React.memo(
+  ({ active, children }) => (
+    <View style={{ flex: 1, display: active ? 'flex' : 'none' }}>{children}</View>
+  ),
+  (prev, next) => {
+    // Never re-render inactive tabs when state changes elsewhere in AppInner
+    if (!prev.active && !next.active) return true;
+    return false;
+  },
+);
+
 export default function App() {
   return (
     <ThemeProvider>
@@ -774,57 +793,6 @@ function AppInner() {
   const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
   const tabRef = useRef(tab);
   tabRef.current = tab;
-  const [faceIdEnabled] = useState<boolean>(false);
-  const [appLocked, setAppLocked] = useState<boolean>(false);
-  useEffect(() => {
-    try { FastKV.set('idmusic_faceid_lock_v1', '0'); } catch {}
-  }, []);
-  const [faceIdBusy, setFaceIdBusy] = useState(false);
-  const faceIdBgAtRef = useRef<number>(0);
-
-  const triggerFaceIdUnlock = useCallback(async () => {
-    if (!NativeDevice?.authenticateBiometrics || faceIdBusy) {
-      if (!NativeDevice?.authenticateBiometrics) setAppLocked(false);
-      return;
-    }
-    setFaceIdBusy(true);
-    try {
-      const res = await NativeDevice.authenticateBiometrics(
-        stateRef.current.language === 'ar' ? 'فتح تطبيق ID Music' : 'Unlock ID Music',
-      );
-      if (res?.success || res?.biometryType === 'none') {
-        setAppLocked(false);
-      }
-    } catch {
-      // keep locked until user retries or authenticates
-    } finally {
-      setFaceIdBusy(false);
-    }
-  }, [faceIdBusy]);
-
-  useEffect(() => {
-    if (!faceIdEnabled || !appLocked) return;
-    const t = setTimeout(() => {
-      triggerFaceIdUnlock();
-    }, 280);
-    return () => clearTimeout(t);
-  }, [faceIdEnabled, appLocked, triggerFaceIdUnlock]);
-
-  useEffect(() => {
-    if (!faceIdEnabled) return;
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background') {
-        faceIdBgAtRef.current = Date.now();
-      } else if (nextState === 'active' && faceIdBgAtRef.current > 0) {
-        const awayMs = Date.now() - faceIdBgAtRef.current;
-        faceIdBgAtRef.current = 0;
-        if (awayMs > 25000) {
-          setAppLocked(true);
-        }
-      }
-    });
-    return () => sub.remove();
-  }, [faceIdEnabled]);
 
   // Playback state
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
@@ -836,7 +804,9 @@ function AppInner() {
   const [isShuffle, setIsShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
-  const [sleepSecLeft, setSleepSecLeft] = useState(0);
+  const [sleepMinLeft, setSleepMinLeft] = useState(0);
+  const sleepSecLeftRef = useRef(0);
+  const sleepTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [isOffline, setIsOffline] = useState(false);
   const [wifiRunning, setWifiRunning] = useState(false);
   const [wifiUrl, setWifiUrl] = useState('');
@@ -1077,6 +1047,15 @@ function AppInner() {
     },
     [setBottomBarCollapsed, setHeaderCollapsed],
   );
+  const scrollYAnim = useRef(new Animated.Value(0)).current;
+  const onNativeMainScroll = useMemo(
+    () =>
+      Animated.event(
+        [{ nativeEvent: { contentOffset: { y: scrollYAnim } } }],
+        { useNativeDriver: true, listener: handleMainScroll },
+      ),
+    [scrollYAnim, handleMainScroll],
+  );
 
   const handleTabPress = useCallback(
     (targetTab: 'home' | 'browse' | 'library' | 'search' | 'settings') => {
@@ -1095,16 +1074,18 @@ function AppInner() {
         tabSlideAnim.setValue(dir * 10);
         setTab(targetTab);
         Animated.parallel([
-          Animated.timing(tabFadeAnim, {
+          Animated.spring(tabFadeAnim, {
             toValue: 1,
-            duration: 140,
-            easing: Easing.out(Easing.cubic),
+            damping: 26,
+            stiffness: 320,
+            mass: 0.75,
             useNativeDriver: true,
           }),
-          Animated.timing(tabSlideAnim, {
+          Animated.spring(tabSlideAnim, {
             toValue: 0,
-            duration: 155,
-            easing: Easing.out(Easing.cubic),
+            damping: 26,
+            stiffness: 320,
+            mass: 0.75,
             useNativeDriver: true,
           }),
         ]).start();
@@ -1424,6 +1405,19 @@ function AppInner() {
         clearTimeout(editFocusTimerRef.current);
         editFocusTimerRef.current = null;
       }
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+      if (searchAbortRef.current) {
+        try { searchAbortRef.current.abort(); } catch {}
+        searchAbortRef.current = null;
+      }
+      if (kvWriteTimerRef.current) clearTimeout(kvWriteTimerRef.current);
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (playCountTimerRef.current) clearTimeout(playCountTimerRef.current);
+      if (sleepTimerRef.current) clearInterval(sleepTimerRef.current);
     };
   }, []);
   const pendingExternalDownloadRef = useRef<{
@@ -1542,11 +1536,6 @@ function AppInner() {
   const lastTriedCodeRef = useRef('');
   const cloudAuthBusyRef = useRef(false);
   const syncTimerRef = useRef<any>(null);
-  const [driveStatus, setDriveStatus] = useState<{ state: DriveSyncStatusCode; message: string | null }>({
-    state: 'ok',
-    message: null,
-  });
-  const driveSyncFileIdsRef = useRef<{ syncStateFileId?: string; lyricsDbFileId?: string }>({});
   const [syncedPromptTrack, setSyncedPromptTrack] = useState<Track | null>(null);
   const [syncedPromptDownloading, setSyncedPromptDownloading] = useState(false);
   const [syncedPromptProgress, setSyncedPromptProgress] = useState(0);
@@ -1927,47 +1916,10 @@ function AppInner() {
         updatedAt: orderTs,
       },
       removedRecentlyPlayed: removedRecentlyPlayedRef.current,
+      deletedTracks: deletedTracksRef.current,
+      hiddenHomeIds: hiddenHomeIdsRef.current,
     };
   }, [saveCustomLyricsMeta]);
-
-  const buildDrivePayloadsForState = useCallback(
-    (st: PersistedState, extras: CloudSyncV2Extras, listeningStats?: any) => {
-      const now = Date.now();
-      const pinnedTs = Number(FastKV.getString(PINNED_TS_KEY) || 0) || now;
-      const orderTs = Number(FastKV.getString(LIB_CAT_ORDER_TS_KEY) || 0) || now;
-      const syncState = buildSyncStateV3({
-        state: st,
-        pinnedTracks: pinnedTracksRef.current || [],
-        pinnedUpdatedAt: pinnedTs,
-        speedDialTracks: speedDialTracksRef.current || [],
-        speedDialUpdatedAt: now,
-        listeningStats,
-        listeningStatsUpdatedAt: now,
-        libraryTabOrder: normalizeLibraryCatOrder(libOrderRef.current),
-        libraryTabOrderUpdatedAt: orderTs,
-        recentlyPlayedUpdatedAt: now,
-        favoritesUpdatedAt: now,
-        playlistsUpdatedAt: now,
-      });
-      syncState.removedRecentlyPlayed = removedRecentlyPlayedRef.current;
-      syncState.deletedTracks = deletedTracksRef.current;
-      syncState.hiddenHomeIds = hiddenHomeIdsRef.current;
-      const lyricsDb = buildLyricsDbV3({
-        customLyrics: st.customLyrics || {},
-        customLyricsMeta: extras.customLyricsMeta || customLyricsMetaRef.current || {},
-        lrcEntries: extras.lrcCacheEntries || {},
-        offsets: extras.lyricOffsets || {},
-        tracks: [
-          ...(st.offlineTracks || []),
-          ...(st.favorites || []),
-          ...(st.recentlyPlayed || []),
-          ...(st.syncedLibraryTracks || []),
-        ],
-      });
-      return { syncState, lyricsDb };
-    },
-    [],
-  );
 
   const scheduleCloudPush = useCallback((snapshotOverride?: PersistedState) => {
     if (!cloudSessionRef.current) return;
@@ -1976,11 +1928,7 @@ function AppInner() {
       const ses = cloudSessionRef.current;
       if (!ses) return;
       const targetState = snapshotOverride || stateRef.current;
-      const [extras, statsSnap] = await Promise.all([
-        buildCloudSyncV2Extras(targetState),
-        exportListeningStatsSnapshot().catch(() => undefined),
-      ]);
-      let activeSes = ses;
+      const extras = await buildCloudSyncV2Extras(targetState);
       if (ses.idToken) {
         const res = await pushLibraryToCloud(ses, buildCloudSyncPayload(targetState), extras);
         if (res?.authExpired) {
@@ -1994,32 +1942,12 @@ function AppInner() {
           const ar = stateRef.current.language === 'ar';
           setCloudMsg(ar ? `فشل المزامنة: ${res.error}` : `Sync error: ${res.error}`);
         } else if (res && !res.error) {
-          activeSes = res.session;
-          setCloudSession(activeSes);
+          setCloudSession(res.session);
           setCloudMsg(null);
         }
       }
-
-      if (activeSes.driveAccessToken || activeSes.driveRefreshToken) {
-        const { syncState, lyricsDb } = buildDrivePayloadsForState(targetState, extras, statsSnap);
-        const dRes = await pushDriveSyncFiles(activeSes, syncState, lyricsDb, driveSyncFileIdsRef.current);
-        if (dRes.error) {
-          const ar = stateRef.current.language === 'ar';
-          setDriveStatus({
-            state: dRes.error.status,
-            message: ar ? dRes.error.messageAr : dRes.error.messageEn,
-          });
-        } else {
-          driveSyncFileIdsRef.current = {
-            syncStateFileId: dRes.syncStateFileId || driveSyncFileIdsRef.current.syncStateFileId,
-            lyricsDbFileId: dRes.lyricsDbFileId || driveSyncFileIdsRef.current.lyricsDbFileId,
-          };
-          setCloudSession(dRes.session);
-          setDriveStatus({ state: 'ok', message: null });
-        }
-      }
     }, 8000);
-  }, [buildCloudSyncPayload, buildCloudSyncV2Extras, buildDrivePayloadsForState]);
+  }, [buildCloudSyncPayload, buildCloudSyncV2Extras]);
 
   useEffect(() => {
     return subscribeLyricsChanged(() => {
@@ -2031,12 +1959,22 @@ function AppInner() {
     setState((prev) => {
       const next = updater(prev);
       stateRef.current = next;
+      const { customLyrics: nextLyrics, ...rest } = next;
+      const rawFast = JSON.stringify(rest);
+      try { FastKV.set(STORE_KEY, rawFast); } catch {}
+      const lyricsChanged = nextLyrics !== prev.customLyrics;
+      if (lyricsChanged) {
+        try { FastKV.set(CUSTOM_LYRICS_KEY, JSON.stringify(nextLyrics || {})); } catch {}
+      }
       if (kvWriteTimerRef.current) clearTimeout(kvWriteTimerRef.current);
       kvWriteTimerRef.current = setTimeout(() => {
+        kvWriteTimerRef.current = null;
         InteractionManager.runAfterInteractions(() => {
-          const raw = JSON.stringify(stateRef.current);
-          try { FastKV.set(STORE_KEY, raw); } catch {}
-          NativeStorage.setItem(STORE_KEY, raw);
+          const { customLyrics: curLyrics, ...curRest } = stateRef.current;
+          NativeStorage.setItem(STORE_KEY, JSON.stringify(curRest));
+          if (lyricsChanged) {
+            NativeStorage.setItem(CUSTOM_LYRICS_KEY, JSON.stringify(curLyrics || {}));
+          }
         });
       }, 600);
       if (cloudSessionRef.current) {
@@ -2085,44 +2023,7 @@ function AppInner() {
       }
     }
 
-    // Pull from Google Drive ID Music Cloud if Drive token is present (never blocked by cloudSync error)
-    let driveSyncState: any = null;
-    let driveLyricsDb: any = null;
-    let driveOk = false;
-    let driveErrMsg: string | undefined;
-    if (activeSes.driveAccessToken || activeSes.driveRefreshToken) {
-      const dp = await pullDriveSyncFiles(activeSes);
-      activeSes = dp.session;
-      setCloudSession(activeSes);
-      if (dp.error) {
-        const msg = ar ? dp.error.messageAr : dp.error.messageEn;
-        driveErrMsg = msg;
-        setDriveStatus({
-          state: dp.error.status,
-          message: msg,
-        });
-      } else {
-        driveOk = true;
-        driveSyncFileIdsRef.current = {
-          syncStateFileId: dp.syncStateFileId,
-          lyricsDbFileId: dp.lyricsDbFileId,
-        };
-        driveSyncState = dp.syncState;
-        driveLyricsDb = dp.lyricsDb;
-        setDriveStatus({ state: 'ok', message: null });
-      }
-    } else {
-      const msg = ar
-        ? 'صلاحية Google Drive غير مفعّلة — اضغط «إعادة ربط Google Drive للمزامنة».'
-        : 'Google Drive permission needed — tap Reconnect Google Drive.';
-      driveErrMsg = msg;
-      setDriveStatus({
-        state: 'needs_drive_auth',
-        message: msg,
-      });
-    }
-
-    if (cloudPullErr && !driveOk) {
+    if (cloudPullErr) {
       return {
         session: activeSes,
         queuedCount: 0,
@@ -2134,13 +2035,27 @@ function AppInner() {
     let mergedSnapshot: PersistedState = stateRef.current;
     let finalPins = pinnedTracksRef.current || [];
 
-    const remote = pulledState || (driveSyncState || driveLyricsDb ? ({} as any) : null);
+    const remote = pulledState;
     if (remote) {
       const prev = stateRef.current;
       const uid = activeSes.uid || null;
 
-      // Merge trackCatalog from Drive onto localTracks so cover art, youtubeVideoId, externalURL & metadata propagate
-      const catalogValues = Object.values((driveSyncState?.trackCatalog || {}) as Record<string, Track>);
+      // Build remote catalog map from cloudSync pools so cover art, youtubeVideoId, externalURL & metadata propagate
+      const remoteTrackCatalog: Record<string, Track> = {};
+      const allRemotePool: Track[] = [
+        ...(Array.isArray(remote.offlineTracks) ? remote.offlineTracks.map((t: Track) => ({ ...t, syncedFromOtherDevice: true })) : []),
+        ...(Array.isArray(remote.syncedLibraryTracks) ? remote.syncedLibraryTracks.map((t: Track) => ({ ...t, syncedFromOtherDevice: true })) : []),
+        ...(Array.isArray(remote.pinnedSpeedDial?.tracks) ? remote.pinnedSpeedDial.tracks : []),
+        ...(Array.isArray(remote.favorites) ? remote.favorites : []),
+        ...(Array.isArray(remote.recentlyPlayed) ? remote.recentlyPlayed : []),
+        ...(Array.isArray(remote.playlists) ? remote.playlists.flatMap((p: any) => (Array.isArray(p?.tracks) ? p.tracks : [])) : []),
+      ];
+      for (const ct of allRemotePool) {
+        if (ct?.id && !remoteTrackCatalog[ct.id]) {
+          remoteTrackCatalog[ct.id] = ct;
+        }
+      }
+      const catalogValues = Object.values(remoteTrackCatalog);
       const findAllCatalogMatches = (tr: Track): Track[] => {
         if (!tr) return [];
         const matches: Track[] = [];
@@ -2150,8 +2065,8 @@ function AppInner() {
           seen.add(ct.id);
           matches.push(ct);
         };
-        if (tr.id && driveSyncState?.trackCatalog?.[tr.id]) {
-          addMatch(driveSyncState.trackCatalog[tr.id]);
+        if (tr.id && remoteTrackCatalog[tr.id]) {
+          addMatch(remoteTrackCatalog[tr.id]);
         }
         const ytId = extractYTIdFromTrack(tr);
         if (ytId) {
@@ -2263,7 +2178,7 @@ function AppInner() {
 
       const sanitizeSyncedTrack = (t: Track): Track => {
         const catMatch =
-          (t?.id && driveSyncState?.trackCatalog?.[t.id]) ||
+          (t?.id && remoteTrackCatalog[t.id]) ||
           catalogValues.find((ct) => tracksMatchByIdentity(ct, t));
         const isSyncedOffline = Boolean(t?.syncedFromOtherDevice || catMatch?.syncedFromOtherDevice);
         const catRemoteArt = catMatch
@@ -2305,33 +2220,10 @@ function AppInner() {
         return isSyncedOffline ? { ...stripped, syncedFromOtherDevice: true } : stripped;
       };
 
-      // 1. Merge LRC synced cache & timing offsets safely by updatedAt (cloudSync + Drive lyrics-db.json)
-      const driveLrcMap: Record<string, any> = {};
-      if (driveLyricsDb?.entries && typeof driveLyricsDb.entries === 'object') {
-        for (const [k, e] of Object.entries(driveLyricsDb.entries as Record<string, any>)) {
-          if (!k || !e || e.deleted) continue;
-          driveLrcMap[k] = {
-            ...(e.rawSynced ? { rawSynced: e.rawSynced } : {}),
-            ...(e.plain ? { plain: e.plain } : {}),
-            ...(e.text && !e.rawSynced && !e.plain
-              ? /\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/.test(e.text)
-                ? { rawSynced: e.text }
-                : { plain: e.text }
-              : {}),
-            src: e.src || 'custom',
-            title: e.title,
-            artist: e.artist,
-            youtubeVideoId: e.youtubeVideoId,
-            driveAudioFileId: e.driveAudioFileId,
-            titleNorm: e.titleNorm,
-            artistNorm: e.artistNorm,
-            ts: e.updatedAt || Date.now(),
-          };
-        }
-      }
+      // 1. Merge LRC synced cache & timing offsets safely by updatedAt
       await mergeLyricsCloudSnapshot(
-        { ...(remote.lrcCacheEntries || {}), ...driveLrcMap },
-        { ...(remote.lyricOffsets || {}), ...(driveLyricsDb?.offsets || {}) },
+        remote.lrcCacheEntries || {},
+        remote.lyricOffsets || {},
       );
 
       // 2. Union-merge customLyricsMeta by updatedAt (never lose user-added lyrics!)
@@ -2355,7 +2247,6 @@ function AppInner() {
             ...(rEntry.title ? { title: rEntry.title } : {}),
             ...(rEntry.artist ? { artist: rEntry.artist } : {}),
             ...(rEntry.youtubeVideoId ? { youtubeVideoId: rEntry.youtubeVideoId } : {}),
-            ...(rEntry.driveAudioFileId ? { driveAudioFileId: rEntry.driveAudioFileId } : {}),
             ...(rEntry.titleNorm ? { titleNorm: rEntry.titleNorm } : {}),
             ...(rEntry.artistNorm ? { artistNorm: rEntry.artistNorm } : {}),
           };
@@ -2369,7 +2260,6 @@ function AppInner() {
         }
       };
       mergeMetaSource(remote.customLyricsMeta);
-      mergeMetaSource(driveLyricsDb?.entries);
 
       if (remote.customLyrics && typeof remote.customLyrics === 'object') {
         for (const [k, txt] of Object.entries(remote.customLyrics)) {
@@ -2379,26 +2269,8 @@ function AppInner() {
         }
       }
 
-      // Cross-enrich mergedMeta & driveLrcMap from ALL synced track pools so pre-215 entries lacking title/artist still fuzzy-match
-      const catalogMap: Record<string, Track> = { ...((driveSyncState?.trackCatalog || {}) as Record<string, Track>) };
-      const syncedTrackPools: Track[] = [
-        ...(Array.isArray(driveSyncState?.pinnedSpeedDial?.tracks) ? driveSyncState.pinnedSpeedDial.tracks : []),
-        ...(Array.isArray(driveSyncState?.recentlyPlayed?.tracks) ? driveSyncState.recentlyPlayed.tracks : []),
-        ...(Array.isArray(driveSyncState?.favorites?.tracks) ? driveSyncState.favorites.tracks : []),
-        ...(Array.isArray(driveSyncState?.playlists?.items)
-          ? driveSyncState.playlists.items.flatMap((p: any) => (Array.isArray(p?.tracks) ? p.tracks : []))
-          : []),
-        ...(Array.isArray(remote?.recentlyPlayed) ? remote.recentlyPlayed : []),
-        ...(Array.isArray(remote?.favorites) ? remote.favorites : []),
-        ...(Array.isArray(remote?.playlists)
-          ? remote.playlists.flatMap((p: any) => (Array.isArray(p?.tracks) ? p.tracks : []))
-          : []),
-      ];
-      for (const stItem of syncedTrackPools) {
-        if (stItem?.id && !catalogMap[stItem.id]) {
-          catalogMap[stItem.id] = stItem;
-        }
-      }
+      // Cross-enrich mergedMeta from ALL synced track pools so entries lacking title/artist still fuzzy-match
+      const catalogMap: Record<string, Track> = { ...remoteTrackCatalog };
       for (const [k, m] of Object.entries(mergedMeta)) {
         if (!m || m.deleted) continue;
         const ct = catalogMap[k];
@@ -2414,21 +2286,6 @@ function AppInner() {
           };
         }
       }
-      for (const [k, e] of Object.entries(driveLrcMap)) {
-        if (!e) continue;
-        const ct = catalogMap[k];
-        if (ct && (!e.title || !e.artist || !e.youtubeVideoId || !e.titleNorm)) {
-          const yt = e.youtubeVideoId || ct.youtubeVideoId || extractYTIdFromTrack(ct) || undefined;
-          const tVal = e.title || ct.title;
-          const aVal = e.artist || ct.artist;
-          driveLrcMap[k] = {
-            ...e,
-            ...(tVal ? { title: tVal, titleNorm: e.titleNorm || normalizeTrackKey(tVal) } : {}),
-            ...(aVal ? { artist: aVal, artistNorm: e.artistNorm || normalizeTrackKey(aVal) } : {}),
-            ...(yt ? { youtubeVideoId: yt } : {}),
-          };
-        }
-      }
 
       const mergedCustomLyrics: Record<string, string> = {};
       for (const [k, entry] of Object.entries(mergedMeta)) {
@@ -2437,12 +2294,9 @@ function AppInner() {
         }
       }
 
-      // Alias synced lyrics from ALL matching trackCatalog items, lyrics-db.json & LRC cache onto EVERY localTrack
+      // Alias synced lyrics from ALL matching catalog items & LRC cache onto EVERY localTrack
       if (localTracks.length > 0) {
-        const lrcCloudPool: Record<string, any> = {
-          ...(remote.lrcCacheEntries || {}),
-          ...driveLrcMap,
-        };
+        const lrcCloudPool: Record<string, any> = { ...(remote.lrcCacheEntries || {}) };
         const catsByLocalId = new Map<string, Track[]>();
         for (const pair of matchedLocalCatalogPairs) {
           catsByLocalId.set(pair.lt.id, pair.catMatches);
@@ -2566,7 +2420,6 @@ function AppInner() {
                   ...(titleVal ? { title: titleVal } : {}),
                   ...(artistVal ? { artist: artistVal } : {}),
                   ...(ytForEntry ? { youtubeVideoId: ytForEntry } : {}),
-                  ...(lt.driveAudioFileId ? { driveAudioFileId: lt.driveAudioFileId } : {}),
                   ...(titleNorm ? { titleNorm } : {}),
                   ...(artistNorm ? { artistNorm } : {}),
                 };
@@ -2586,19 +2439,17 @@ function AppInner() {
 
       // 3. Merge deletedTracks & hiddenHomeIds tombstones first so permanently deleted tracks never reappear
       const mergedDeletedTracks: Record<string, number> = { ...(deletedTracksRef.current || {}) };
-      for (const srcDel of [(remote as any).deletedTracks, driveSyncState?.deletedTracks]) {
-        if (srcDel && typeof srcDel === 'object') {
-          for (const [k, ts] of Object.entries(srcDel)) {
-            if (typeof ts === 'number' && ts > (mergedDeletedTracks[k] || 0)) {
-              mergedDeletedTracks[k] = ts;
-            }
+      if (remote.deletedTracks && typeof remote.deletedTracks === 'object') {
+        for (const [k, ts] of Object.entries(remote.deletedTracks)) {
+          if (typeof ts === 'number' && ts > (mergedDeletedTracks[k] || 0)) {
+            mergedDeletedTracks[k] = ts;
           }
         }
       }
       saveDeletedTracks(mergedDeletedTracks, uid);
 
-      if (Array.isArray(driveSyncState?.hiddenHomeIds) && driveSyncState.hiddenHomeIds.length > 0) {
-        const mergedHidden = Array.from(new Set([...(hiddenHomeIdsRef.current || []), ...driveSyncState.hiddenHomeIds]));
+      if (Array.isArray(remote.hiddenHomeIds) && remote.hiddenHomeIds.length > 0) {
+        const mergedHidden = Array.from(new Set([...(hiddenHomeIdsRef.current || []), ...remote.hiddenHomeIds]));
         if (mergedHidden.length !== (hiddenHomeIdsRef.current || []).length) {
           hiddenHomeIdsRef.current = mergedHidden;
           setHiddenHomeIds(mergedHidden);
@@ -2624,7 +2475,7 @@ function AppInner() {
           });
         }
       }
-      for (const p of [...(remote.playlists || []), ...(driveSyncState?.playlists?.items || [])]) {
+      for (const p of remote.playlists || []) {
         if (p?.id && !pMap.has(p.id)) {
           pMap.set(p.id, {
             ...p,
@@ -2640,7 +2491,7 @@ function AppInner() {
         const key = getTrackIdentityKey(t);
         if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
       }
-      for (const t of [...(remote.favorites || []), ...(driveSyncState?.favorites?.tracks || [])]) {
+      for (const t of remote.favorites || []) {
         if (isPermanentlyDeleted(t)) continue;
         const key = getTrackIdentityKey(t);
         if (key && !favMap.has(key)) favMap.set(key, sanitizeSyncedTrack(t));
@@ -2649,12 +2500,10 @@ function AppInner() {
 
       // 4. Merge removedRecentlyPlayed tombstones & recentlyPlayed by canonical identity
       const mergedTombstones: Record<string, number> = { ...(removedRecentlyPlayedRef.current || {}) };
-      for (const srcTomb of [remote.removedRecentlyPlayed, driveSyncState?.removedRecentlyPlayed]) {
-        if (srcTomb && typeof srcTomb === 'object') {
-          for (const [k, ts] of Object.entries(srcTomb)) {
-            if (typeof ts === 'number' && ts > (mergedTombstones[k] || 0)) {
-              mergedTombstones[k] = ts;
-            }
+      if (remote.removedRecentlyPlayed && typeof remote.removedRecentlyPlayed === 'object') {
+        for (const [k, ts] of Object.entries(remote.removedRecentlyPlayed)) {
+          if (typeof ts === 'number' && ts > (mergedTombstones[k] || 0)) {
+            mergedTombstones[k] = ts;
           }
         }
       }
@@ -2673,7 +2522,6 @@ function AppInner() {
       const rpCombined = [
         ...(prev.recentlyPlayed || []),
         ...(remote.recentlyPlayed || []),
-        ...(driveSyncState?.recentlyPlayed?.tracks || []),
       ]
         .map(sanitizeSyncedTrack)
         .filter((t) => !isTombstonedRecent(t));
@@ -2682,10 +2530,7 @@ function AppInner() {
       // 5. Merge Speed Dial pins by updatedAt (NEVER drop synced pins just because not local)
       const localPins = pinnedTracksRef.current || [];
       const localPinTs = Number(FastKV.getString(PINNED_TS_KEY) || 0) || 0;
-      const remotePinObj =
-        (driveSyncState?.pinnedSpeedDial?.tracks?.length || 0) > (remote.pinnedSpeedDial?.tracks?.length || 0)
-          ? driveSyncState.pinnedSpeedDial
-          : remote.pinnedSpeedDial || driveSyncState?.pinnedSpeedDial;
+      const remotePinObj = remote.pinnedSpeedDial;
       if (remotePinObj && Array.isArray(remotePinObj.tracks)) {
         const remotePinTs = Number(remotePinObj.updatedAt || 0) || 0;
         const shouldTakeRemotePins =
@@ -2704,7 +2549,7 @@ function AppInner() {
 
       // 6. Merge Library tab order by updatedAt
       const localOrderTs = Number(FastKV.getString(LIB_CAT_ORDER_TS_KEY) || 0) || 0;
-      const remoteOrderObj = remote.libraryTabOrder || driveSyncState?.libraryTabOrder;
+      const remoteOrderObj = remote.libraryTabOrder;
       if (remoteOrderObj && Array.isArray(remoteOrderObj.order) && remoteOrderObj.order.length > 0) {
         const remoteOrderTs = Number(remoteOrderObj.updatedAt || 0) || 0;
         if (remoteOrderTs > localOrderTs) {
@@ -2732,11 +2577,7 @@ function AppInner() {
       );
 
       // 8. Merge Search History (queries + recentSearchTracks)
-      const remoteQueries: string[] = Array.isArray(driveSyncState?.searchHistory?.queries)
-        ? driveSyncState.searchHistory.queries
-        : Array.isArray(remote.recentSearches)
-        ? remote.recentSearches
-        : [];
+      const remoteQueries: string[] = Array.isArray(remote.recentSearches) ? remote.recentSearches : [];
       const mergedQueries: string[] = [];
       const qSeen = new Set<string>();
       for (const q of [...(prev.recentSearches || []), ...remoteQueries]) {
@@ -2746,24 +2587,10 @@ function AppInner() {
           mergedQueries.push(clean);
         }
       }
-      const remoteSearchTracks: Track[] = Array.isArray(driveSyncState?.searchHistory?.tracks)
-        ? driveSyncState.searchHistory.tracks.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t))
-        : [];
       const mergedSearchTracks = dedupeTracksByIdentity(
-        [...(prev.recentSearchTracks || []).map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t)), ...remoteSearchTracks],
+        (prev.recentSearchTracks || []).map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t)),
         true,
       ).slice(0, 30);
-
-      // 9. Merge Listening Stats
-      if (driveSyncState?.listeningStats?.stats) {
-        await mergeListeningStatsSnapshot(driveSyncState.listeningStats.stats).catch(() => {});
-      }
-
-      // 10. Merge Speed Dial order if remote has a newer arrangement
-      let overrideSpeedDial: Track[] | undefined;
-      if (Array.isArray(driveSyncState?.speedDialOrder?.tracks) && driveSyncState.speedDialOrder.tracks.length > 0) {
-        overrideSpeedDial = driveSyncState.speedDialOrder.tracks.map(sanitizeSyncedTrack).filter((t: Track) => !isPermanentlyDeleted(t));
-      }
 
       mergedSnapshot = {
         ...prev,
@@ -2778,9 +2605,13 @@ function AppInner() {
       };
       stateRef.current = mergedSnapshot;
       setState(mergedSnapshot);
-      const rawMerged = JSON.stringify(mergedSnapshot);
-      try { FastKV.set(STORE_KEY, rawMerged); } catch {}
-      NativeStorage.setItem(STORE_KEY, rawMerged);
+      const { customLyrics: mergedLyricsOnly, ...mergedRest } = mergedSnapshot;
+      const rawMergedFast = JSON.stringify(mergedRest);
+      const rawMergedLyrics = JSON.stringify(mergedLyricsOnly || {});
+      try { FastKV.set(STORE_KEY, rawMergedFast); } catch {}
+      try { FastKV.set(CUSTOM_LYRICS_KEY, rawMergedLyrics); } catch {}
+      NativeStorage.setItem(STORE_KEY, rawMergedFast);
+      NativeStorage.setItem(CUSTOM_LYRICS_KEY, rawMergedLyrics);
       setLyricsIndexRev((n) => n + 1);
       setCurrentTrack((cur) => {
         if (!cur) return cur;
@@ -2803,59 +2634,25 @@ function AppInner() {
         return cur;
       });
       setActiveYTTrack((cur) => (cur ? sanitizeSyncedTrack(cur) : cur));
-      if (overrideSpeedDial && overrideSpeedDial.length > 0) {
-        const nextSD = overrideSpeedDial;
-        setSpeedDialTracks((prev) => (sameIdList(prev, nextSD) ? prev : nextSD));
-      } else {
-        refreshSpeedDialRef.current?.(false, finalPins);
-      }
+      refreshSpeedDialRef.current?.(false, finalPins);
     }
 
-    if (pushAfter) {
-      const [extras, statsSnap] = await Promise.all([
-        buildCloudSyncV2Extras(mergedSnapshot),
-        exportListeningStatsSnapshot().catch(() => undefined),
-      ]);
-      if (activeSes.idToken) {
-        try {
-          const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), extras);
-          if (pushed?.error) {
-            if (!(driveOk && (activeSes.driveAccessToken || activeSes.driveRefreshToken))) {
-              return {
-                session: pushed.session || activeSes,
-                queuedCount: 0,
-                error: pushed.error,
-                authExpired: pushed.authExpired,
-              };
-            }
-          } else if (pushed?.session) {
-            activeSes = pushed.session;
-            setCloudSession(activeSes);
-          }
-        } catch {}
-      }
-
-      if (driveOk && (activeSes.driveAccessToken || activeSes.driveRefreshToken)) {
-        const { syncState, lyricsDb } = buildDrivePayloadsForState(mergedSnapshot, extras, statsSnap);
-        const dPush = await pushDriveSyncFiles(activeSes, syncState, lyricsDb, driveSyncFileIdsRef.current);
-        if (dPush.error) {
-          const msg = ar ? dPush.error.messageAr : dPush.error.messageEn;
-          driveErrMsg = msg;
-          setDriveStatus({
-            state: dPush.error.status,
-            message: msg,
-          });
-        } else {
-          driveSyncFileIdsRef.current = {
-            syncStateFileId: dPush.syncStateFileId || driveSyncFileIdsRef.current.syncStateFileId,
-            lyricsDbFileId: dPush.lyricsDbFileId || driveSyncFileIdsRef.current.lyricsDbFileId,
+    if (pushAfter && activeSes.idToken) {
+      const extras = await buildCloudSyncV2Extras(mergedSnapshot);
+      try {
+        const pushed = await pushLibraryToCloud(activeSes, buildCloudSyncPayload(mergedSnapshot), extras);
+        if (pushed?.error) {
+          return {
+            session: pushed.session || activeSes,
+            queuedCount: 0,
+            error: pushed.error,
+            authExpired: pushed.authExpired,
           };
-          activeSes = { ...dPush.session, lastSyncedAt: new Date().toISOString() };
-          await saveCloudSession(activeSes);
+        } else if (pushed?.session) {
+          activeSes = pushed.session;
           setCloudSession(activeSes);
-          setDriveStatus({ state: 'ok', message: null });
         }
-      }
+      } catch {}
     }
 
     const { lrcEntries } = await exportLyricsCloudSnapshot();
@@ -2864,23 +2661,20 @@ function AppInner() {
       Object.keys(lrcEntries || {}).length,
     );
     const totalOfflineCount = (mergedSnapshot.offlineTracks || []).length;
-    const tracksOnDriveCount = (mergedSnapshot.offlineTracks || []).filter((t) => Boolean(t.driveAudioFileId)).length;
     return {
       session: activeSes,
       queuedCount: 0,
-      ...(driveErrMsg && !driveOk ? { error: driveErrMsg } : {}),
       summary: {
         lyricsCount,
         pinsCount: finalPins.length,
         recentCount: (mergedSnapshot.recentlyPlayed || []).length,
-        tracksOnDriveCount,
+        tracksOnDriveCount: 0,
         totalOfflineCount,
       },
     };
   }, [
     buildCloudSyncPayload,
     buildCloudSyncV2Extras,
-    buildDrivePayloadsForState,
     getDefaultLibraryTab,
     saveCustomLyricsMeta,
     saveRemovedRecentlyPlayed,
@@ -3049,6 +2843,8 @@ function AppInner() {
     }, 180);
   }, [resolveTrack, showToast, flushPendingDeleteConfirm]);
 
+  const isTrackDownloadedRef = useRef<(t: Track | null | undefined) => boolean>(() => false);
+
   const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean }) => {
     const seq = ++ytResolveSeqRef.current;
     const baseResolved = resolveTrack(track);
@@ -3066,7 +2862,7 @@ function AppInner() {
         }
       : baseResolved;
     const silent = Boolean(options?.silent);
-    const isLocallyAvailable = Boolean(fresh.localPath) || isTrackDownloaded(fresh);
+    const isLocallyAvailable = Boolean(fresh.localPath) || isTrackDownloadedRef.current(fresh);
     if (!isLocallyAvailable && fresh.syncedFromOtherDevice && !silent && !options?.directOnlinePlay && !options?.forceOriginal) {
       setSyncedPromptError(null);
       setSyncedPromptDownloading(false);
@@ -4139,54 +3935,6 @@ function AppInner() {
         }
         return;
       }
-      // Handle idmusic://drive-auth?access_token=...
-      if (/^idmusic:\/\/drive-auth/i.test(rawUrl)) {
-        const errMatch = rawUrl.match(/[?&]error=([^&]+)/i);
-        if (errMatch?.[1]) {
-          const errStr = decodeURIComponent(errMatch[1]);
-          setDriveStatus({
-            state: 'needs_drive_auth',
-            message: errStr,
-          });
-          setCloudMsg(stateRef.current.language === 'ar' ? `فشل تسجيل الدخول: ${errStr}` : `Sign-in failed: ${errStr}`);
-          return;
-        }
-        const tokMatch = rawUrl.match(/[#?&]access_token=([^&]+)/i);
-        const expMatch = rawUrl.match(/[#?&]expires_in=(\d+)/i);
-        if (tokMatch?.[1]) {
-          const accessToken = decodeURIComponent(tokMatch[1]);
-          const expiresIn = expMatch?.[1] ? Number(expMatch[1]) : 3600;
-          setCloudBusy(true);
-          setCloudMsg(null);
-          try {
-            const existing = cloudSessionRef.current;
-            const userInfo = await fetchGoogleUserInfo(accessToken);
-            const email = userInfo?.email || existing?.email || '';
-            const uid = existing?.uid || userInfo?.sub || (email ? `google:${email.toLowerCase()}` : `google:${Date.now()}`);
-            const updated: CloudSession = {
-              uid,
-              email,
-              displayName: userInfo?.name || email || existing?.displayName || 'Google User',
-              photoURL: userInfo?.picture || existing?.photoURL || '',
-              idToken: existing?.idToken || '',
-              refreshToken: existing?.refreshToken || '',
-              driveAccessToken: accessToken,
-              driveTokenExpiresAt: Date.now() + expiresIn * 1000,
-              driveScopeGranted: true,
-              driveClientId: GOOGLE_DRIVE_CLIENT_ID,
-            };
-            await saveCloudSession(updated);
-            setCloudSession(updated);
-            setAwaitingGoogleAuth(false);
-            setDriveStatus({ state: 'ok', message: null });
-            await reconcileAndSyncCloud(updated, true);
-            showToast(stateRef.current.language === 'ar' ? 'تم تسجيل الدخول وتفعيل Google Drive ✓' : 'Signed in & Google Drive connected ✓');
-          } finally {
-            setCloudBusy(false);
-          }
-        }
-        return;
-      }
       // Handle idmusic://pair?code=XXXXXX, idmusic://auth?code=XXXXXX, idmusic://login?code=XXXXXX, /pair/XXXXXX
       const codeMatch = rawUrl.match(/[?&](?:code|pair_code)=(\d{6})\b|\/(?:pair|auth|login)\/(\d{6})\b/i);
       const code = codeMatch?.[1] || codeMatch?.[2] || '';
@@ -4835,7 +4583,7 @@ function AppInner() {
             }
             // Fetch synced lyrics only when not already inherited from synced customLyrics
             if (!copiedLyrics || !copiedLyrics.trim()) {
-              require('./src/services/lyrics').fetchSyncedLyrics(newTrack).catch(() => {});
+              fetchSyncedLyrics(newTrack).catch(() => {});
             }
           }
           setStorageBytes(await NativeStorage.getStorageUsage());
@@ -4868,41 +4616,63 @@ function AppInner() {
   }, []);
 
   // Sleep timer (JS fallback when native IDAudioEngineModule is unavailable)
-  useEffect(() => {
-    if (sleepSecLeft <= 0 || nativeSleepActiveRef.current) return;
-    const t = setInterval(() => {
-      setSleepSecLeft((prev) => {
-        if (prev <= 1) {
-          NativeAudio.pause();
-          setIsPlaying(false);
-          return 0;
+  const startJsSleepFallback = useCallback((totalSecs: number) => {
+    if (sleepTimerRef.current) {
+      clearInterval(sleepTimerRef.current);
+      sleepTimerRef.current = null;
+    }
+    sleepSecLeftRef.current = totalSecs;
+    setSleepMinLeft(Math.ceil(totalSecs / 60));
+    if (totalSecs <= 0) return;
+    sleepTimerRef.current = setInterval(() => {
+      if (nativeSleepActiveRef.current) return;
+      const next = sleepSecLeftRef.current - 1;
+      sleepSecLeftRef.current = next;
+      if (next <= 0) {
+        if (sleepTimerRef.current) {
+          clearInterval(sleepTimerRef.current);
+          sleepTimerRef.current = null;
         }
-        return prev - 1;
-      });
+        sleepSecLeftRef.current = 0;
+        setSleepMinLeft(0);
+        NativeAudio.pause();
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        return;
+      }
+      const nextMin = Math.ceil(next / 60);
+      setSleepMinLeft((prevMin) => (prevMin !== nextMin ? nextMin : prevMin));
     }, 1000);
-    return () => clearInterval(t);
-  }, [sleepSecLeft]);
+  }, []);
 
   const handleSetSleep = useCallback((minutes: number) => {
     if (minutes <= 0) {
       nativeSleepActiveRef.current = false;
-      setSleepSecLeft(0);
+      if (sleepTimerRef.current) {
+        clearInterval(sleepTimerRef.current);
+        sleepTimerRef.current = null;
+      }
+      sleepSecLeftRef.current = 0;
+      setSleepMinLeft(0);
       try {
         NativeAudioEngine?.cancelSleepTimer?.();
       } catch {}
       return;
     }
     const secs = minutes * 60;
-    setSleepSecLeft(secs);
+    sleepSecLeftRef.current = secs;
+    setSleepMinLeft(Math.ceil(secs / 60));
     if (NativeAudioEngine?.setSleepTimer) {
       nativeSleepActiveRef.current = true;
       NativeAudioEngine.setSleepTimer(secs, 10).catch(() => {
         nativeSleepActiveRef.current = false;
+        startJsSleepFallback(secs);
       });
     } else {
       nativeSleepActiveRef.current = false;
+      startJsSleepFallback(secs);
     }
-  }, []);
+  }, [startJsSleepFallback]);
 
   // v3: NetInfo offline detection, Native Sleep Timer events, Wi-Fi Transfer auto-import, YouTube Auth status
   const prevOfflineRef = useRef<boolean | null>(null);
@@ -4922,12 +4692,20 @@ function AppInner() {
       engineSubs.push(
         AudioEngineEvents.addListener('onSleepTimerTick', (ev: any) => {
           const rem = Math.max(0, Math.ceil(Number(ev?.remainingSeconds || 0)));
-          setSleepSecLeft(rem);
+          sleepSecLeftRef.current = rem;
+          const nextMin = Math.ceil(rem / 60);
+          setSleepMinLeft((prevMin) => (prevMin !== nextMin ? nextMin : prevMin));
         }),
         AudioEngineEvents.addListener('onSleepTimerExpired', () => {
           nativeSleepActiveRef.current = false;
-          setSleepSecLeft(0);
+          if (sleepTimerRef.current) {
+            clearInterval(sleepTimerRef.current);
+            sleepTimerRef.current = null;
+          }
+          sleepSecLeftRef.current = 0;
+          setSleepMinLeft(0);
           NativeAudio.pause();
+          isPlayingRef.current = false;
           setIsPlaying(false);
         }),
       );
@@ -5252,7 +5030,7 @@ function AppInner() {
       const p = patchMap[tr.id];
       if (p && (p.title || p.artist)) {
         const merged = { ...tr, ...p };
-        require('./src/services/lyrics').fetchSyncedLyrics(merged).catch(() => {});
+        fetchSyncedLyrics(merged).catch(() => {});
       }
     }
     return patchMap;
@@ -5351,7 +5129,6 @@ function AppInner() {
       if (namedTracks.length > 0) {
         enrichLocalBatch(namedTracks)
           .then((patchMap) => {
-            const { fetchSyncedLyrics } = require('./src/services/lyrics');
             for (const tr of namedTracks) {
               const merged = patchMap[tr.id] ? { ...tr, ...patchMap[tr.id] } : tr;
               fetchSyncedLyrics(merged).catch(() => {});
@@ -5621,6 +5398,7 @@ function AppInner() {
     },
     [downloadedIdSet, offlineIndex, isTrackDownloadedCache],
   );
+  isTrackDownloadedRef.current = isTrackDownloaded;
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleCopyLink = useCallback((tr: Track) => {
@@ -6579,44 +6357,6 @@ function AppInner() {
       pendingDeleteTimerRef.current = setTimeout(flushPendingDeleteConfirm, 450);
       setContextMenuTrack(null);
     };
-
-    const renderTile = (
-      key: string,
-      label: string,
-      icon: React.ReactNode,
-      onPress: () => void,
-      activeHighlight?: boolean,
-      labelColor?: string,
-    ) => (
-      <TouchableOpacity
-        key={key}
-        activeOpacity={0.76}
-        onPress={onPress}
-        style={{
-          flex: 1,
-          height: 72,
-          borderRadius: 15,
-          backgroundColor: activeHighlight ? theme.accent + '18' : tileBg,
-          borderWidth: 1,
-          borderColor: activeHighlight ? theme.accent + '55' : tileBorder,
-          alignItems: 'center',
-          justifyContent: 'center',
-          paddingHorizontal: 6,
-          gap: 6,
-        }}>
-        <View style={{ height: 22, alignItems: 'center', justifyContent: 'center' }}>{icon}</View>
-        <Text
-          numberOfLines={1}
-          style={{
-            color: labelColor || colors.text,
-            fontSize: 12,
-            fontWeight: '600',
-            textAlign: 'center',
-          }}>
-          {label}
-        </Text>
-      </TouchableOpacity>
-    );
 
     if (contextMenuMode === 'edit') {
       const handleInlineCoverSearch = async () => {
@@ -7615,11 +7355,12 @@ function AppInner() {
 
       {/* Main Content (extends edge-to-edge to bottom: 0 behind floating bars) */}
       <Animated.View style={{ flex: 1, opacity: tabFadeAnim, transform: [{ translateX: tabSlideAnim }], position: 'relative' }}>
-        <View style={{ flex: 1, display: tab === 'home' ? 'flex' : 'none' }}>
-          <ScrollView
-            ref={homeScrollRef}
-            onScroll={handleMainScroll}
-            scrollEventThrottle={16}
+        <MemoTabPane active={tab === 'home'}>
+          <Animated.ScrollView
+            ref={homeScrollRef as any}
+            onScroll={onNativeMainScroll}
+            scrollEventThrottle={32}
+            removeClippedSubviews
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             refreshControl={
@@ -7753,10 +7494,10 @@ function AppInner() {
                 </View>
               </View>
             )}
-          </ScrollView>
-        </View>
+          </Animated.ScrollView>
+        </MemoTabPane>
 
-        <View style={{ flex: 1, display: tab === 'browse' ? 'flex' : 'none' }}>
+        <MemoTabPane active={tab === 'browse'}>
           <VideosTab
             isRTL={isRTL}
             accent={theme.accent}
@@ -7805,12 +7546,13 @@ function AppInner() {
               NativeStorage.getStorageUsage().then(setStorageBytes).catch(() => {});
             }}
           />
-        </View>
+        </MemoTabPane>
 
-        <View
-          {...libEdgePan.panHandlers}
-          onLayout={(e) => { libEdgeWidthRef.current = e.nativeEvent.layout.width || 390; }}
-          style={{ flex: 1, display: tab === 'library' ? 'flex' : 'none' }}>
+        <MemoTabPane active={tab === 'library'}>
+          <View
+            {...libEdgePan.panHandlers}
+            onLayout={(e) => { libEdgeWidthRef.current = e.nativeEvent.layout.width || 390; }}
+            style={{ flex: 1 }}>
           {(() => {
             const orderedKeys = orderedLibraryCatKeys;
             const firstNonStats = orderedKeys.find((k) => k !== 'stats') || 'songs';
@@ -7924,10 +7666,10 @@ function AppInner() {
                   />
                 </View>
 
-                <ScrollView
-                  ref={libraryScrollRef}
-                  onScroll={handleMainScroll}
-                  scrollEventThrottle={16}
+                <Animated.ScrollView
+                  ref={libraryScrollRef as any}
+                  onScroll={onNativeMainScroll}
+                  scrollEventThrottle={32}
                   keyboardShouldPersistTaps="handled"
                   keyboardDismissMode="interactive"
                   style={{ flex: 1, display: !isTrackSection ? 'flex' : 'none' }}
@@ -8216,13 +7958,14 @@ function AppInner() {
                       ))}
                     </Animated.View>
                   )}
-                </ScrollView>
+                </Animated.ScrollView>
               </View>
             );
           })()}
-        </View>
+          </View>
+        </MemoTabPane>
 
-        <View style={{ flex: 1, display: tab === 'search' ? 'flex' : 'none' }}>
+        <MemoTabPane active={tab === 'search'}>
           <SafeAreaView style={{ flex: 1, paddingTop: Platform.OS === 'ios' ? 4 : 12 }}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
               {/* iOS 26 Morphing Liquid Glass Search Pill Bar */}
@@ -8726,13 +8469,13 @@ function AppInner() {
               )}
             </KeyboardAvoidingView>
           </SafeAreaView>
-        </View>
+        </MemoTabPane>
 
-        <View style={{ flex: 1, display: tab === 'settings' ? 'flex' : 'none' }}>
-          <ScrollView
-            ref={settingsScrollRef}
-            onScroll={handleMainScroll}
-            scrollEventThrottle={16}
+        <MemoTabPane active={tab === 'settings'}>
+          <Animated.ScrollView
+            ref={settingsScrollRef as any}
+            onScroll={onNativeMainScroll}
+            scrollEventThrottle={32}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             showsVerticalScrollIndicator={false}
@@ -8837,7 +8580,6 @@ function AppInner() {
                           await saveCloudSession(null);
                           setCloudSession(null);
                           setCloudMsg(null);
-                          setDriveStatus({ state: 'ok', message: null });
                         }}
                         style={{
                           paddingHorizontal: 12,
@@ -8851,58 +8593,6 @@ function AppInner() {
                         </Text>
                       </SpringPressable>
                     </View>
-                    {(driveStatus.state !== 'ok' || (!cloudSession.driveAccessToken && !cloudSession.driveRefreshToken)) && (
-                      <View
-                        style={{
-                          marginTop: 2,
-                          paddingTop: 10,
-                          borderTopWidth: StyleSheet.hairlineWidth,
-                          borderTopColor: colors.border,
-                          gap: 8,
-                        }}>
-                        <Text
-                          style={{
-                            color: isDark ? '#FF9F0A' : '#C93400',
-                            fontSize: 12.5,
-                            fontWeight: '500',
-                            textAlign: isRTL ? 'right' : 'left',
-                          }}>
-                          {driveStatus.message ||
-                            (isRTL
-                              ? 'انتهت جلسة Google Drive — أعد الربط لمزامنة الكلمات والبيانات بين أجهزتك'
-                              : 'Google Drive session expired — reconnect to sync lyrics & library across devices')}
-                        </Text>
-                        <SpringPressable
-                          pressScale={0.97}
-                          disabled={cloudBusy}
-                          onPress={() => {
-                            setCloudMsg(null);
-                            lastTriedCodeRef.current = '';
-                            const authUrl = buildDriveOAuthUrl({
-                              clientId: GOOGLE_DRIVE_CLIENT_ID,
-                              redirectUri: GOOGLE_DRIVE_REDIRECT_URI,
-                              useTokenFlow: true,
-                              loginHint: cloudSession.email,
-                            });
-                            Linking.openURL(authUrl).catch(() => {
-                              NativeStorage.openExternalURL(authUrl);
-                            });
-                          }}
-                          style={{
-                            backgroundColor: theme.accent,
-                            paddingVertical: 10,
-                            paddingHorizontal: 14,
-                            borderRadius: 12,
-                            borderCurve: 'continuous',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}>
-                          <Text style={{ color: colors.accentContrast, fontWeight: '600', fontSize: 13.5 }}>
-                            {isRTL ? 'إعادة ربط Google Drive للمزامنة' : 'Reconnect Google Drive'}
-                          </Text>
-                        </SpringPressable>
-                      </View>
-                    )}
                   </View>
                 ) : (
                   <>
@@ -8912,14 +8602,8 @@ function AppInner() {
                       onPress={() => {
                         setCloudMsg(null);
                         lastTriedCodeRef.current = '';
-                        const authUrl = buildDriveOAuthUrl({
-                          clientId: GOOGLE_DRIVE_CLIENT_ID,
-                          redirectUri: GOOGLE_DRIVE_REDIRECT_URI,
-                          useTokenFlow: true,
-                        });
-                        Linking.openURL(authUrl).catch(() => {
-                          NativeStorage.openExternalURL(authUrl);
-                        });
+                        setAwaitingGoogleAuth(true);
+                        NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`);
                       }}
                       style={{
                         backgroundColor: isDark ? '#FFFFFF' : '#111111',
@@ -9286,9 +8970,9 @@ function AppInner() {
                 </TouchableOpacity>
               </View>
             </View>
-          </ScrollView>
+          </Animated.ScrollView>
 
-        </View>
+        </MemoTabPane>
         {LinearGradient ? (
           <LinearGradient
             pointerEvents="none"
@@ -9967,7 +9651,7 @@ function AppInner() {
         }}
         onSaveIdentifiedTrack={handleSaveIdentifiedTrack}
         onSetSleep={handleSetSleep}
-        sleepMinLeft={Math.ceil(sleepSecLeft / 60)}
+        sleepMinLeft={sleepMinLeft}
         onOpenGeminiSettings={() => {
           setShowNowPlaying(false);
           handleTabPress('settings');
@@ -10450,70 +10134,6 @@ function AppInner() {
         </View>
       )}
 
-      {appLocked && bootSplashReady && (
-        <View
-          style={[
-            StyleSheet.absoluteFillObject,
-            {
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 998,
-              elevation: 998,
-              paddingHorizontal: 32,
-            },
-          ]}>
-          <LiquidGlassLayer isDark={isDark} radius={0} variant="sheet" />
-          <View
-            style={{
-              width: 78,
-              height: 78,
-              borderRadius: 24,
-              borderCurve: 'continuous',
-              backgroundColor: theme.accent + (isDark ? '2E' : '1C'),
-              borderWidth: 1.2,
-              borderColor: theme.accent + '55',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: 18,
-            }}>
-            <FaceIdIcon size={40} color={isDark ? '#FFFFFF' : theme.accent} />
-          </View>
-          <Text style={{ color: colors.text, fontSize: 24, fontWeight: '800', letterSpacing: -0.4 }}>
-            ID Music
-          </Text>
-          <Text style={{ color: colors.textSecondary, fontSize: 14, marginTop: 6, textAlign: 'center' }}>
-            {isRTL ? 'التطبيق مقفل بـ Face ID' : 'Locked with Face ID'}
-          </Text>
-          <TouchableOpacity
-            disabled={faceIdBusy}
-            activeOpacity={0.82}
-            onPress={triggerFaceIdUnlock}
-            style={{
-              marginTop: 26,
-              paddingHorizontal: 26,
-              paddingVertical: 13,
-              borderRadius: 999,
-              borderCurve: 'continuous',
-              backgroundColor: theme.accent,
-              flexDirection: isRTL ? 'row-reverse' : 'row',
-              alignItems: 'center',
-              gap: 9,
-              shadowColor: theme.accent,
-              shadowOpacity: 0.35,
-              shadowRadius: 12,
-              shadowOffset: { width: 0, height: 5 },
-            }}>
-            {faceIdBusy ? (
-              <ActivityIndicator size="small" color={colors.accentContrast} />
-            ) : (
-              <FaceIdIcon size={18} color={colors.accentContrast} />
-            )}
-            <Text style={{ color: colors.accentContrast, fontSize: 15, fontWeight: '700' }}>
-              {isRTL ? 'فتح بـ Face ID' : 'Unlock with Face ID'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      )}
     </View>
   );
 }
