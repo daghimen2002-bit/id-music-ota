@@ -551,6 +551,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
         marginBottom: 10,
         borderRadius: 22,
         borderCurve: 'continuous' as const,
+        backgroundColor: isDark ? '#1C1C20' : '#FFFFFF',
         shadowColor: '#000000',
         shadowOpacity: isDark ? 0.32 : 0.06,
         shadowRadius: 12,

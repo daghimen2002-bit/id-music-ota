@@ -786,10 +786,51 @@ function sameIdList<T extends { id: string }>(a: T[], b: T[]): boolean {
 }
 
 const MiniProgressBar: React.FC<{ duration: number; accent: string }> = React.memo(({ duration, accent }) => {
-  const [time, setTime] = useState(() => getPlaybackTime());
-  useEffect(() => subscribePlaybackTime(setTime), []);
-  const pct = duration > 0 ? Math.max(0, Math.min(100, (time / duration) * 100)) : 0;
-  return <View style={{ height: 2.5, backgroundColor: accent, width: `${pct}%` }} />;
+  const progressAnim = useRef(
+    new Animated.Value(duration > 0 ? Math.max(0, Math.min(1, getPlaybackTime() / duration)) : 0),
+  ).current;
+  const trackWRef = useRef(0);
+  const [trackW, setTrackW] = useState(0);
+  const durRef = useRef(duration);
+  durRef.current = duration;
+
+  useEffect(() => {
+    const init = durRef.current > 0 ? Math.max(0, Math.min(1, getPlaybackTime() / durRef.current)) : 0;
+    progressAnim.setValue(init);
+    return subscribePlaybackTime((t) => {
+      const d = durRef.current;
+      progressAnim.setValue(d > 0 ? Math.max(0, Math.min(1, t / d)) : 0);
+    });
+  }, [duration, progressAnim]);
+
+  return (
+    <View
+      onLayout={(e) => {
+        const w = e.nativeEvent.layout.width;
+        if (w > 0 && Math.abs(w - trackWRef.current) > 1) {
+          trackWRef.current = w;
+          setTrackW(w);
+        }
+      }}
+      style={{ width: '100%', height: 2.5, overflow: 'hidden' }}>
+      <Animated.View
+        style={{
+          width: '100%',
+          height: 2.5,
+          backgroundColor: accent,
+          transform: [
+            {
+              translateX: progressAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [-trackW / 2, 0],
+              }),
+            },
+            { scaleX: progressAnim },
+          ],
+        }}
+      />
+    </View>
+  );
 });
 
 const MemoTabPane: React.FC<{ active: boolean; mounted?: boolean; children: React.ReactNode }> = React.memo(
@@ -4516,7 +4557,13 @@ function AppInner() {
           const id = String(ev?.id || '');
           if (!id) return;
           const pct = Number(ev?.progress || 0);
-          setDlProgress((prev) => ({ ...prev, [id]: pct }));
+          const now = Date.now();
+          const intPct = Math.round(pct * 100);
+          const prevMeta = dlEmitRef.current[id];
+          if (prevMeta && prevMeta.intPct === intPct && now - prevMeta.at < 350) return;
+          if (prevMeta && now - prevMeta.at < 250 && intPct < 99) return;
+          dlEmitRef.current[id] = { intPct, at: now };
+          setDlProgress((prev) => (Math.round((prev[id] || 0) * 100) === intPct ? prev : { ...prev, [id]: pct }));
           setActiveDownloadsMeta((prev) =>
             prev[id]
               ? prev
