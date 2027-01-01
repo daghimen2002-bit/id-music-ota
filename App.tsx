@@ -4344,19 +4344,27 @@ function AppInner() {
         setCloudMsg(null);
         try {
           const accessToken = decodeURIComponent(tokenMatch[1]);
-          const sesCtrl = new AbortController();
-          const sesTimer = setTimeout(() => { try { sesCtrl.abort(); } catch {} }, 20000);
-          let sesRes: Response;
-          try {
-            sesRes = await fetch(`${SYNC_BASE_URL}/api/auth/session`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ accessToken }),
-              signal: sesCtrl.signal,
-            });
-          } finally {
-            clearTimeout(sesTimer);
+          // iOS often fails the first request right after returning from Safari ("Network request failed"): retry.
+          let sesRes: Response | null = null;
+          let lastErr: any = null;
+          for (let attempt = 0; attempt < 4 && !sesRes; attempt++) {
+            if (attempt > 0) await new Promise<void>((r) => setTimeout(r, 700 * attempt));
+            const sesCtrl = new AbortController();
+            const sesTimer = setTimeout(() => { try { sesCtrl.abort(); } catch {} }, 15000);
+            try {
+              sesRes = await fetch(`${SYNC_BASE_URL}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ accessToken }),
+                signal: sesCtrl.signal,
+              });
+            } catch (err) {
+              lastErr = err;
+            } finally {
+              clearTimeout(sesTimer);
+            }
           }
+          if (!sesRes) throw lastErr || new Error('Network request failed');
           if (!sesRes.ok) {
             throw new Error(`HTTP ${sesRes.status}`);
           }
