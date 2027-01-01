@@ -639,9 +639,10 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   );
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1, width: '100%' }}>
       <FlatList
         ref={flatListRef}
+        style={{ flex: 1, width: '100%' }}
         data={syncedLines}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
@@ -650,7 +651,6 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         maxToRenderPerBatch={10}
         windowSize={5}
         updateCellsBatchingPeriod={30}
-        removeClippedSubviews
         keyboardShouldPersistTaps="handled"
         onScrollBeginDrag={handleUserScrollStart}
         onScrollEndDrag={handleUserScrollEnd}
@@ -767,23 +767,28 @@ const NowPlayingModalInner: React.FC<Props> = ({
   const playScale = useRef(new Animated.Value(1)).current;
   const nextScale = useRef(new Animated.Value(1)).current;
 
+  const isFirstPanelRef = useRef(true);
   const switchPanel = useCallback((nextOrUpdater: 'lyrics' | 'art' | 'queue' | ((prev: 'lyrics' | 'art' | 'queue') => 'lyrics' | 'art' | 'queue')) => {
-    setPanel((prev) => {
-      const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
-      if (next !== prev) {
-        panelAnim.setValue(0);
-        Animated.spring(panelAnim, {
-          toValue: 1,
-          damping: 28,
-          stiffness: 280,
-          mass: 0.78,
-          isInteraction: false,
-          useNativeDriver: true,
-        }).start();
-      }
-      return next;
-    });
-  }, [panelAnim]);
+    setPanel(nextOrUpdater);
+  }, []);
+
+  useEffect(() => {
+    if (isFirstPanelRef.current) {
+      isFirstPanelRef.current = false;
+      panelAnim.setValue(1);
+      return;
+    }
+    panelAnim.stopAnimation();
+    panelAnim.setValue(0.05);
+    Animated.spring(panelAnim, {
+      toValue: 1,
+      damping: 28,
+      stiffness: 280,
+      mass: 0.78,
+      isInteraction: false,
+      useNativeDriver: true,
+    }).start();
+  }, [panel, panelAnim]);
 
   useEffect(() => {
     Animated.spring(artScale, {
@@ -2351,7 +2356,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                   onHapticTap={hapticTap}
                 />
               ) : plainLyrics ? (
-                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 14, paddingBottom: 60 }}>
+                <ScrollView style={{ flex: 1, width: '100%' }} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 14, paddingBottom: 60 }}>
                   <Text style={[styles.lyricsBody, { textAlign: isArabicLine(plainLyrics) ? 'right' : 'left' }]}>
                     {plainLyrics}
                   </Text>
@@ -2396,6 +2401,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
             <Animated.View
               style={{
                 flex: 1,
+                width: '100%',
                 opacity: panelAnim,
                 transform: [{ translateY: panelTranslateY }],
               }}>
@@ -3167,7 +3173,7 @@ const styles = StyleSheet.create({
   compactHead: { alignItems: 'center', gap: 12, paddingVertical: 8 },
   compactTitle: { fontSize: 16.5, fontWeight: '700', letterSpacing: -0.3, color: '#FFFFFF' },
   compactSub: { fontSize: 14, fontWeight: '400', color: 'rgba(255,255,255,0.72)', marginTop: 1 },
-  midPanel: { flex: 1, marginTop: 6, marginBottom: 6 },
+  midPanel: { flex: 1, width: '100%', marginTop: 6, marginBottom: 6 },
   panelHeader: { alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   panelTitle: { fontSize: 18, fontWeight: '700', letterSpacing: -0.35, color: '#FFFFFF' },
   queueModePill: {
