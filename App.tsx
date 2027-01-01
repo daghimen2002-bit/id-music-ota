@@ -1808,7 +1808,7 @@ function AppInner() {
       );
     } catch {}
   }, []);
-  const playTrackRef = useRef<((t: Track, list?: Track[], options?: { silent?: boolean }) => void) | null>(null);
+  const playTrackRef = useRef<((t: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string }) => void) | null>(null);
   const enrichLocalBatchRef = useRef<((tracks: Track[]) => Promise<void>) | null>(null);
   const playNextRef = useRef<(() => void) | null>(null);
   const playPrevRef = useRef<(() => void) | null>(null);
@@ -3003,8 +3003,14 @@ function AppInner() {
       return { ...baseMerged, isOffline: Boolean(baseMerged.localPath) };
     }
     // Not physically downloaded on this device: strip any stale local paths so playback ALWAYS streams online
-    const { localPath: _lp, localFileName: _lf, filePath: _fp, ...onlineOnly } = t as Track & { filePath?: string };
-    return { ...onlineOnly, isOffline: false };
+    // (except freshly created session temp audio cache files yt_tmp_<id>.m4a used for background playback)
+    const { localPath: rawLocalPath, localFileName: _lf, filePath: _fp, ...onlineOnly } = t as Track & { filePath?: string };
+    const isSessionTempYt = typeof rawLocalPath === 'string' && /\/yt_tmp_[^/]+$/i.test(rawLocalPath);
+    return {
+      ...onlineOnly,
+      ...(isSessionTempYt ? { localPath: rawLocalPath } : {}),
+      isOffline: false,
+    };
   }, []);
 
   const openExternalDownloaderForTrack = useCallback((tr: Track, deferForModalDismiss = false) => {
@@ -3060,22 +3066,27 @@ function AppInner() {
 
   const isTrackDownloadedRef = useRef<(t: Track | null | undefined) => boolean>(() => false);
 
-  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean }) => {
+  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string }) => {
     const seq = ++ytResolveSeqRef.current;
     const baseResolved = resolveTrack(track);
+    const recoveredYtId = baseResolved.youtubeVideoId || extractYTIdFromTrack(baseResolved) || undefined;
     const fresh: Track = options?.forceOriginal
       ? {
           ...baseResolved,
           source: 'youtube',
           youtubeVideoId:
-            baseResolved.youtubeVideoId ||
+            recoveredYtId ||
             (baseResolved.externalURL && baseResolved.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
             track.youtubeVideoId,
           localPath: undefined,
           localFileName: undefined,
           isOffline: false,
         }
-      : baseResolved;
+      : {
+          ...baseResolved,
+          ...(recoveredYtId ? { youtubeVideoId: recoveredYtId } : {}),
+          ...(options?.resolvedTempLocalPath ? { localPath: options.resolvedTempLocalPath, isOffline: false } : {}),
+        };
     const silent = Boolean(options?.silent);
     const isLocallyAvailable = Boolean(fresh.localPath) || isTrackDownloadedRef.current(fresh);
     if (!isLocallyAvailable && fresh.syncedFromOtherDevice && !silent && !options?.directOnlinePlay && !options?.forceOriginal) {
@@ -3126,7 +3137,11 @@ function AppInner() {
           .then((localUri) => {
             if (ytResolveSeqRef.current !== seq) return;
             if (localUri) {
-              playTrackRef.current?.({ ...fresh, localPath: localUri, isOffline: false }, list, options);
+              playTrackRef.current?.(
+                { ...fresh, localPath: localUri, isOffline: false },
+                list,
+                { ...options, resolvedTempLocalPath: localUri },
+              );
               return;
             }
             if (list && list.length > 0) {
@@ -3258,11 +3273,17 @@ function AppInner() {
             if (!yt) return;
             const playable: Track = {
               ...yt,
+              source: 'youtube',
               id: fresh.id || yt.id,
               title: fresh.title || yt.title,
               artist: fresh.artist || yt.artist,
               artworkURL: fresh.artworkURL || yt.artworkURL,
             };
+            if (ytResolveSeqRef.current !== seq) return;
+            if (!options?.forceOriginal && playable.youtubeVideoId) {
+              playTrackRef.current?.(playable, list, options);
+              return;
+            }
             NativeAudio.pause();
             setIsPlaying(false);
             setActiveYTTrack(playable);
