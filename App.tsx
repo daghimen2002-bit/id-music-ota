@@ -280,11 +280,38 @@ function preloadTopArtworks(tracks: Track[], maxCount = 12): void {
 }
 
 function extractYTIdFromTrack(t: Track): string | null {
-  if (t.youtubeVideoId) return t.youtubeVideoId;
-  const candidates = [t.id, t.externalURL || '', t.streamURL || ''];
-  for (const c of candidates) {
-    const m = String(c).match(/(?:v=|youtu\.be\/|^yt-)([0-9A-Za-z_-]{11})(?:$|[&?/])/);
-    if (m) return m[1];
+  if (!t) return null;
+  const anyT = t as any;
+  const candidates = [
+    t.youtubeVideoId,
+    anyT.youtubeId,
+    anyT.videoId,
+    anyT.ytId,
+    anyT.mediaId,
+    anyT.sourceUrl,
+    anyT.originalUrl,
+    t.externalURL,
+    t.streamURL,
+    t.downloadURL,
+    t.artworkURL,
+    t.remoteArtworkURL,
+    t.id,
+    t.localFileName,
+    t.localPath,
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const s = String(raw).trim();
+    if (!s) continue;
+    if (/^[0-9A-Za-z_-]{11}$/.test(s)) return s;
+    const prefixed = /^(?:offline|ytm?|youtube)[:_-]([0-9A-Za-z_-]{11})(?:$|[._-])/.exec(s);
+    if (prefixed) return prefixed[1];
+    const urlMatch =
+      /[?&]v=([0-9A-Za-z_-]{11})(?:$|[&?/])/.exec(s) ||
+      /youtu\.be\/([0-9A-Za-z_-]{11})(?:$|[&?/])/.exec(s) ||
+      /youtube\.com\/(?:embed|shorts|live|v)\/([0-9A-Za-z_-]{11})(?:$|[&?/])/.exec(s) ||
+      /ytimg\.com\/vi(?:_webp)?\/([0-9A-Za-z_-]{11})\//.exec(s);
+    if (urlMatch) return urlMatch[1];
   }
   return null;
 }
@@ -2800,10 +2827,65 @@ function AppInner() {
     }
     if (off) {
       const { filePath: _fp, syncedFromOtherDevice: _sfod, ...merged } = { ...t, ...off } as Track & { filePath?: string };
-      if (merged.localFileName && downloadsDirRef.current) {
-        return { ...merged, localPath: `${downloadsDirRef.current}/${merged.localFileName}`, isOffline: true };
+      let recoveredYtId = extractYTIdFromTrack(off) || extractYTIdFromTrack(t);
+      if (!recoveredYtId) {
+        const st = stateRef.current;
+        const pools: Track[] = [
+          ...(st.favorites || []),
+          ...(st.recentlyPlayed || []),
+          ...(st.syncedLibraryTracks || []),
+          ...(st.playlists || []).flatMap((p) => (Array.isArray(p?.tracks) ? p.tracks : [])),
+        ];
+        const byIdMatch = pools.find(
+          (p) => (p.id === merged.id || p.id === t.id) && extractYTIdFromTrack(p),
+        );
+        recoveredYtId = byIdMatch ? extractYTIdFromTrack(byIdMatch) : null;
+        if (!recoveredYtId && merged.title) {
+          const mt = normMatchStr(cleanTrackTitle(merged.title));
+          const ma = normMatchStr(merged.artist || '').replace(/\s*\btopic\b$/i, '').trim();
+          const mDur = Number(merged.duration || 0);
+          const metaHit = pools.find((p) => {
+            const pYt = extractYTIdFromTrack(p);
+            if (!pYt || !p.title) return false;
+            const pt = normMatchStr(cleanTrackTitle(p.title));
+            if (pt !== mt) return false;
+            const pDur = Number(p.duration || 0);
+            if (mDur > 20 && pDur > 20 && Math.abs(mDur - pDur) > 15) return false;
+            if (ma && !isGenericArtistName(ma) && p.artist && !isGenericArtistName(normMatchStr(p.artist))) {
+              const pa = normMatchStr(p.artist).replace(/\s*\btopic\b$/i, '').trim();
+              if (pa !== ma && !pa.includes(ma) && !ma.includes(pa)) return false;
+            }
+            return true;
+          });
+          if (metaHit) recoveredYtId = extractYTIdFromTrack(metaHit);
+        }
+        if (!recoveredYtId && merged.title) {
+          const mt = normMatchStr(cleanTrackTitle(merged.title));
+          const lMeta = customLyricsMetaRef.current || {};
+          for (const key of Object.keys(lMeta)) {
+            const entry = lMeta[key];
+            if (!entry || entry.deleted || !entry.youtubeVideoId) continue;
+            const et = normMatchStr(cleanTrackTitle(entry.title || entry.titleNorm || ''));
+            if (et && et === mt) {
+              recoveredYtId = entry.youtubeVideoId;
+              break;
+            }
+          }
+        }
       }
-      return { ...merged, isOffline: Boolean(merged.localPath) };
+      const resolvedExtUrl =
+        off.externalURL ||
+        t.externalURL ||
+        (recoveredYtId ? `https://www.youtube.com/watch?v=${recoveredYtId}` : undefined);
+      const baseMerged: Track = {
+        ...merged,
+        ...(recoveredYtId ? { youtubeVideoId: recoveredYtId } : {}),
+        ...(resolvedExtUrl ? { externalURL: resolvedExtUrl } : {}),
+      };
+      if (baseMerged.localFileName && downloadsDirRef.current) {
+        return { ...baseMerged, localPath: `${downloadsDirRef.current}/${baseMerged.localFileName}`, isOffline: true };
+      }
+      return { ...baseMerged, isOffline: Boolean(baseMerged.localPath) };
     }
     // Not physically downloaded on this device: strip any stale local paths so playback ALWAYS streams online
     const { localPath: _lp, localFileName: _lf, filePath: _fp, ...onlineOnly } = t as Track & { filePath?: string };

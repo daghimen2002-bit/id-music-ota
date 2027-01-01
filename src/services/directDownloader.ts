@@ -540,12 +540,13 @@ export async function startDirectFormatDownload(
       }
 
       const vid = extractTrackYouTubeId(track);
+      const ytUrl = getTrackYouTubeUrl(track);
       const cleanTitle = cleanTrackTitle(track.title);
       const cleanArtist = (track.artist || '').trim();
       const savedTrack: Track = {
         id: `offline-${vid || downloadId}-${fmt.ext}`,
-        youtubeVideoId: vid || undefined,
-        externalURL: getTrackYouTubeUrl(track) || undefined,
+        ...(vid ? { youtubeVideoId: vid } : {}),
+        ...(ytUrl ? { externalURL: ytUrl } : {}),
         title: cleanTitle,
         artist: cleanArtist,
         album: fmt.kind === 'video' ? 'Downloaded Video' : track.album || 'Downloads',

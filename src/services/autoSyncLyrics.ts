@@ -2,7 +2,7 @@ import { AppState } from 'react-native';
 import type { Track } from '../types';
 import { fetchGeminiModels, loadGeminiApiKey } from './geminiLyrics';
 import { cleanLyricsText } from './lyrics';
-import { NativeAudioTools, NativeFileSystem } from './nativeV3';
+import { FastKV, NativeAudioTools, NativeFileSystem } from './nativeV3';
 
 const CHUNK_LEN_SEC = 120; // 2 minutes (120s) for lightweight on-device payloads (4-7s/chunk)
 const CHUNK_OVERLAP_SEC = 3;
@@ -17,54 +17,138 @@ const MAX_NETWORK_RETRIES = 1;
 const PRIMARY_SYNC_MODEL = 'gemini-2.5-flash';
 const FALLBACK_SYNC_MODEL = 'gemini-2.0-flash';
 
+function extractYtIdFromString(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  const prefixed = /^(?:offline|ytm?|youtube)[:_-]([a-zA-Z0-9_-]{11})(?:$|[._-])/.exec(trimmed);
+  if (prefixed) return prefixed[1];
+  const bracketed = /\[([a-zA-Z0-9_-]{11})\]/.exec(trimmed);
+  if (bracketed) return bracketed[1];
+  const urlMatch =
+    /[?&]v=([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
+    /youtu\.be\/([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
+    /youtube\.com\/(?:embed|shorts|live|v)\/([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
+    /ytimg\.com\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//.exec(trimmed);
+  return urlMatch ? urlMatch[1] : null;
+}
+
 export function extractTrackYouTubeId(track: Track): string | null {
   if (!track) return null;
-  const extractFromStr = (val: unknown): string | null => {
-    if (typeof val !== 'string') return null;
-    const trimmed = val.trim();
-    if (!trimmed) return null;
-    if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
-    const ytPrefix = /^yt[-_]([a-zA-Z0-9_-]{11})$/.exec(trimmed);
-    if (ytPrefix) return ytPrefix[1];
-    const urlMatch =
-      /[?&]v=([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
-      /youtu\.be\/([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
-      /youtube\.com\/(?:embed|shorts|live|v)\/([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
-      /ytimg\.com\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//.exec(trimmed);
-    return urlMatch ? urlMatch[1] : null;
-  };
 
   const anyTrack = track as any;
   const directFields = [
-    anyTrack.youtubeId,
     track.youtubeVideoId,
+    anyTrack.youtubeId,
     anyTrack.videoId,
+    anyTrack.ytId,
+    anyTrack.mediaId,
+    anyTrack.sourceUrl,
+    anyTrack.originalUrl,
   ];
   for (const field of directFields) {
-    const id = extractFromStr(field);
+    const id = extractYtIdFromString(field);
     if (id) return id;
   }
 
   if (typeof track.id === 'string') {
     const trimmedId = track.id.trim();
-    const ytPrefix = /^yt[-_]([a-zA-Z0-9_-]{11})$/.exec(trimmedId);
-    if (ytPrefix) return ytPrefix[1];
+    const idPrefix = /^(?:offline|ytm?|youtube)[:_-]([a-zA-Z0-9_-]{11})(?:$|[._-])/.exec(trimmedId);
+    if (idPrefix) return idPrefix[1];
     if (track.source === 'youtube' && /^[a-zA-Z0-9_-]{11}$/.test(trimmedId)) {
       return trimmedId;
     }
   }
 
-  const urlFields = [
+  const urlAndPathFields = [
     track.externalURL,
     track.streamURL,
     track.downloadURL,
     track.artworkURL,
     track.remoteArtworkURL,
+    track.localFileName,
+    track.localPath,
+    track.notes,
   ];
-  for (const url of urlFields) {
-    const id = extractFromStr(url);
+  for (const val of urlAndPathFields) {
+    const id = extractYtIdFromString(val);
     if (id) return id;
   }
+
+  return null;
+}
+
+function normYtMatchStr(raw?: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveTrackYouTubeId(track: Track): string | null {
+  const direct = extractTrackYouTubeId(track);
+  if (direct) return direct;
+
+  // Recover YouTube ID from persisted app library / history / lyrics metadata if the offline copy missed it
+  try {
+    const stateRaw = FastKV.getString('idmusic_state_v2');
+    const sdRaw = FastKV.getString('idmusic_sd_fast_v1');
+    const metaRaw = FastKV.getString('idmusic_custom_lyrics_meta_v1');
+    const lrcRaw = FastKV.getString('idmusic_lrc_cache_v6');
+
+    const candidateTracks: Track[] = [];
+    if (stateRaw) {
+      const st = JSON.parse(stateRaw);
+      if (Array.isArray(st?.offlineTracks)) candidateTracks.push(...st.offlineTracks);
+      if (Array.isArray(st?.favorites)) candidateTracks.push(...st.favorites);
+      if (Array.isArray(st?.recentlyPlayed)) candidateTracks.push(...st.recentlyPlayed);
+      if (Array.isArray(st?.syncedLibraryTracks)) candidateTracks.push(...st.syncedLibraryTracks);
+      if (Array.isArray(st?.playlists)) {
+        for (const pl of st.playlists) {
+          if (Array.isArray(pl?.tracks)) candidateTracks.push(...pl.tracks);
+        }
+      }
+    }
+    if (sdRaw) {
+      const sd = JSON.parse(sdRaw);
+      if (Array.isArray(sd?.tracks)) candidateTracks.push(...sd.tracks);
+    }
+
+    const normTitle = normYtMatchStr(track.title);
+    const trackDur = Number(track.duration || 0);
+
+    for (const c of candidateTracks) {
+      if (!c) continue;
+      const cYt = extractTrackYouTubeId(c);
+      if (!cYt) continue;
+      if (c.id && track.id && c.id === track.id) return cYt;
+      if (c.localFileName && track.localFileName && c.localFileName === track.localFileName) return cYt;
+      if (normTitle && c.title && normYtMatchStr(c.title) === normTitle) {
+        const cDur = Number(c.duration || 0);
+        if (trackDur <= 20 || cDur <= 20 || Math.abs(trackDur - cDur) <= 15) {
+          return cYt;
+        }
+      }
+    }
+
+    for (const raw of [metaRaw, lrcRaw]) {
+      if (!raw) continue;
+      const obj = JSON.parse(raw);
+      if (!obj || typeof obj !== 'object') continue;
+      for (const k of Object.keys(obj)) {
+        const entry = obj[k];
+        if (!entry || entry.deleted) continue;
+        const eYt = extractYtIdFromString(entry.youtubeVideoId);
+        if (!eYt) continue;
+        if (track.id && k === track.id) return eYt;
+        const et = normYtMatchStr(entry.title || entry.titleNorm);
+        if (normTitle && et && et === normTitle) return eYt;
+      }
+    }
+  } catch {}
 
   return null;
 }
@@ -359,15 +443,14 @@ async function alignYouTubeSegmentWithGemini(params: {
     : {
         fileData: { fileUri: params.youtubeUrl },
         videoMetadata: {
-          startOffset: `${Math.floor(params.chunk.startSec)}s`,
-          endOffset: `${Math.ceil(params.chunk.endSec)}s`,
+          startOffset: `${Math.max(0, Math.floor(params.chunk.startSec))}s`,
+          endOffset: `${Math.max(1, Math.ceil(params.chunk.endSec))}s`,
         },
       };
 
-  const makeBody = (useSchema: boolean, useThinking: boolean) => ({
+  const makeBody = (useThinking: boolean) => ({
     contents: [
       {
-        role: 'user',
         parts: [mediaPart, { text: prompt }],
       },
     ],
@@ -377,31 +460,10 @@ async function alignYouTubeSegmentWithGemini(params: {
       ...(useThinking && supportsThinkingConfig
         ? { thinkingConfig: { thinkingBudget: 0 } }
         : {}),
-      ...(useSchema
-        ? {
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                matches: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      lineIndex: { type: 'INTEGER' },
-                      startSec: { type: 'NUMBER' },
-                    },
-                    required: ['lineIndex', 'startSec'],
-                  },
-                },
-              },
-              required: ['matches'],
-            },
-          }
-        : {}),
     },
   });
 
-  const runAttempt = async (useSchema: boolean, useThinking: boolean) => {
+  const runAttempt = async (useThinking: boolean) => {
     if (params.isCancelled?.()) {
       const cancelErr: any = new Error('Cancelled');
       cancelErr.isCancelled = true;
@@ -438,7 +500,7 @@ async function alignYouTubeSegmentWithGemini(params: {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(makeBody(useSchema, useThinking)),
+        body: JSON.stringify(makeBody(useThinking)),
         ...(controller ? { signal: controller.signal } : {}),
       });
       const data: any = await res.json().catch(() => ({}));
@@ -453,7 +515,6 @@ async function alignYouTubeSegmentWithGemini(params: {
     }
   };
 
-  let useSchema = true;
   let useThinking = supportsThinkingConfig;
 
   // Background audio continuity: never block/pause with waitUntilAppActive here
@@ -463,30 +524,21 @@ async function alignYouTubeSegmentWithGemini(params: {
     }
 
     try {
-      let { res, data } = await runAttempt(useSchema, useThinking);
+      let { res, data } = await runAttempt(useThinking);
 
-      for (let compatTry = 0; compatTry < 2 && res.status === 400; compatTry++) {
+      if (res.status === 400 && useThinking) {
         const msg = String(data?.error?.message || '');
-        if (useThinking && /thinkingConfig|thinking_config|thinkingBudget|thinking_budget/i.test(msg)) {
+        if (/thinkingConfig|thinking_config|thinkingBudget|thinking_budget/i.test(msg)) {
           useThinking = false;
-          const retry = await runAttempt(useSchema, useThinking);
+          const retry = await runAttempt(useThinking);
           res = retry.res;
           data = retry.data;
-          continue;
         }
-        if (useSchema && /responseSchema|schema|response_schema/i.test(msg)) {
-          useSchema = false;
-          const retry = await runAttempt(useSchema, useThinking);
-          res = retry.res;
-          data = retry.data;
-          continue;
-        }
-        break;
       }
 
       if (res.status >= 500 && res.status < 600) {
         await new Promise((r) => setTimeout(r, 800));
-        const retry = await runAttempt(useSchema, useThinking);
+        const retry = await runAttempt(useThinking);
         res = retry.res;
         data = retry.data;
       }
@@ -853,10 +905,10 @@ async function autoSyncYouTubeWithGemini(opts: {
   apiKey: string;
   initialModel: string;
   currentPositionSec?: number;
-  onProgress?: (done: number, total: number) => void;
+  onProgress?: (done: number, total: number, mode?: 'youtube' | 'local') => void;
   onPartialResult?: (partial: MergedSyncResult) => void;
   isCancelled?: () => boolean;
-}): Promise<AutoSyncLyricsResponse & { shouldFallbackToLocal?: boolean }> {
+}): Promise<AutoSyncLyricsResponse> {
   const { youtubeId, totalDur, lines, apiKey } = opts;
   const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeId}`;
   const modelResolver = createModelFallbackResolver(apiKey, opts.initialModel);
@@ -895,11 +947,11 @@ async function autoSyncYouTubeWithGemini(opts: {
   const chunkResults: ChunkAlignmentResult[] = [];
   let nextDispatchIdx = 0;
   let completedCount = 0;
-  let fatalError: (AutoSyncLyricsResponse & { shouldFallbackToLocal?: boolean }) | null = null;
+  let fatalError: AutoSyncLyricsResponse | null = null;
 
   const shouldStop = () => Boolean(opts.isCancelled?.() || fatalError);
 
-  opts.onProgress?.(0, orderedChunks.length);
+  opts.onProgress?.(0, orderedChunks.length, 'youtube');
 
   const workerCount = Math.min(YT_MAX_CONCURRENCY, orderedChunks.length);
   const runWorker = async () => {
@@ -918,11 +970,12 @@ async function autoSyncYouTubeWithGemini(opts: {
         isCancelled: shouldStop,
       });
 
-      // Fallback from primary model (e.g. gemini-2.5-flash -> gemini-2.0-flash) on model error or non-fatal failure
+      // Only retry with fallback model when the current model ID itself is unavailable/not found
       for (
         let fbTry = 0;
         fbTry < 2 &&
         !aligned.ok &&
+        aligned.isModelNotFound &&
         !aligned.isQuota &&
         !aligned.isAuthError &&
         !aligned.isYouTubeRejected &&
@@ -947,14 +1000,11 @@ async function autoSyncYouTubeWithGemini(opts: {
       }
 
       if (!aligned.ok) {
-        const shouldFallbackToLocal =
-          !aligned.isQuota && !aligned.isAuthError;
         fatalError = {
           ok: false,
           modelUsed: activeModel,
           errorCode: aligned.isQuota ? 'quota' : 'api_error',
           error: aligned.error || 'Gemini YouTube alignment failed',
-          shouldFallbackToLocal,
         };
         return;
       }
@@ -975,7 +1025,7 @@ async function autoSyncYouTubeWithGemini(opts: {
       });
 
       completedCount += 1;
-      opts.onProgress?.(completedCount, orderedChunks.length);
+      opts.onProgress?.(completedCount, orderedChunks.length, 'youtube');
 
       if (aligned.matches.length > 0 && opts.onPartialResult) {
         const partialMerged = mergeAndFormatSyncedChunks({ lines, chunkResults });
@@ -1006,8 +1056,7 @@ async function autoSyncYouTubeWithGemini(opts: {
       totalLines: merged.totalLines,
       repeatedEvents: merged.repeatedEvents,
       errorCode: 'low_coverage',
-      error: 'Could not match enough vocal lines to sync reliably',
-      shouldFallbackToLocal: true,
+      error: 'Could not match enough vocal lines from YouTube video',
     };
   }
 
@@ -1028,7 +1077,7 @@ export async function autoSyncLyricsWithGemini(opts: {
   apiKey?: string;
   model?: string;
   currentPositionSec?: number;
-  onProgress?: (done: number, total: number) => void;
+  onProgress?: (done: number, total: number, mode?: 'youtube' | 'local') => void;
   onPartialResult?: (partial: MergedSyncResult) => void;
   isCancelled?: () => boolean;
 }): Promise<AutoSyncLyricsResponse> {
@@ -1042,15 +1091,15 @@ export async function autoSyncLyricsWithGemini(opts: {
     return { ok: false, errorCode: 'low_coverage', error: 'No lyrics lines to sync' };
   }
 
-  const youtubeId = extractTrackYouTubeId(opts.track);
+  const youtubeId = resolveTrackYouTubeId(opts.track);
   const localUriRaw =
     opts.track.localPath ||
     (opts.track.streamURL?.startsWith('file://') ? opts.track.streamURL : '');
-  const canRunLocalFallback = Boolean(
+  const canRunLocalSync = Boolean(
     localUriRaw && NativeAudioTools?.trimAudioClip && NativeFileSystem?.readFileBase64,
   );
 
-  if (!youtubeId && !canRunLocalFallback) {
+  if (!youtubeId && !canRunLocalSync) {
     return {
       ok: false,
       errorCode: 'no_local_file',
@@ -1068,12 +1117,12 @@ export async function autoSyncLyricsWithGemini(opts: {
   }
 
   const initialModel = (opts.model || PRIMARY_SYNC_MODEL).trim().replace(/^models\//i, '');
-  let youtubeFailureDetail = '';
 
   // 1. Direct YouTube-URL Gemini Lyrics Sync (<5KB JSON request, ZERO local slicing/Base64/upload)
+  //    Never silently fall back to the slow local 45-chunk slicer on YouTube tracks: surface any Gemini error directly.
   if (youtubeId) {
     try {
-      const ytRes = await autoSyncYouTubeWithGemini({
+      return await autoSyncYouTubeWithGemini({
         youtubeId,
         totalDur: Number.isFinite(totalDur) && totalDur > 0 ? totalDur : 0,
         lines,
@@ -1084,43 +1133,25 @@ export async function autoSyncLyricsWithGemini(opts: {
         onPartialResult: opts.onPartialResult,
         isCancelled: opts.isCancelled,
       });
-
-      if (ytRes.ok || ytRes.errorCode === 'cancelled' || !ytRes.shouldFallbackToLocal) {
-        const { shouldFallbackToLocal: _drop, ...cleanRes } = ytRes;
-        return cleanRes;
-      }
-
-      youtubeFailureDetail = ytRes.error || 'YouTube URL sync unavailable';
-      if (!canRunLocalFallback) {
-        const { shouldFallbackToLocal: _drop, ...cleanRes } = ytRes;
-        return {
-          ...cleanRes,
-          errorCode: cleanRes.errorCode === 'low_coverage' ? 'low_coverage' : 'api_error',
-          error: youtubeFailureDetail,
-        };
-      }
     } catch (ytErr: any) {
       if (opts.isCancelled?.()) {
         return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
       }
-      youtubeFailureDetail = String(ytErr?.message || ytErr || 'YouTube URL sync failed');
-      if (!canRunLocalFallback) {
-        return {
-          ok: false,
-          modelUsed: initialModel,
-          errorCode: 'api_error',
-          error: youtubeFailureDetail,
-        };
-      }
+      return {
+        ok: false,
+        modelUsed: initialModel,
+        errorCode: 'api_error',
+        error: String(ytErr?.message || ytErr || 'YouTube URL sync failed'),
+      };
     }
   }
 
-  // 2. Fallback to existing on-device chunked audio sync (for local tracks or rejected YouTube URLs)
-  if (!canRunLocalFallback) {
+  // 2. Local-only tracks (no YouTube ID) use on-device chunked audio sync
+  if (!canRunLocalSync) {
     return {
       ok: false,
-      errorCode: youtubeFailureDetail ? 'api_error' : 'no_local_file',
-      error: youtubeFailureDetail || 'Download the track first to auto-sync lyrics',
+      errorCode: 'no_local_file',
+      error: 'Download the track first to auto-sync lyrics',
     };
   }
 
@@ -1150,7 +1181,7 @@ export async function autoSyncLyricsWithGemini(opts: {
 
   const shouldStop = () => Boolean(opts.isCancelled?.() || fatalError);
 
-  opts.onProgress?.(0, orderedChunks.length);
+  opts.onProgress?.(0, orderedChunks.length, 'local');
 
   try {
     const workerCount = Math.min(MAX_CONCURRENCY, orderedChunks.length);
@@ -1247,7 +1278,7 @@ export async function autoSyncLyricsWithGemini(opts: {
             ok: false,
             modelUsed: activeModel,
             errorCode: aligned.isQuota ? 'quota' : 'api_error',
-            error: youtubeFailureDetail ? `${localErr} (YouTube: ${youtubeFailureDetail})` : localErr,
+            error: localErr,
           };
           return;
         }
@@ -1259,7 +1290,7 @@ export async function autoSyncLyricsWithGemini(opts: {
         });
 
         completedCount += 1;
-        opts.onProgress?.(completedCount, orderedChunks.length);
+        opts.onProgress?.(completedCount, orderedChunks.length, 'local');
 
         if (aligned.matches.length > 0 && opts.onPartialResult) {
           const partialMerged = mergeAndFormatSyncedChunks({ lines, chunkResults });
@@ -1291,9 +1322,7 @@ export async function autoSyncLyricsWithGemini(opts: {
         totalLines: merged.totalLines,
         repeatedEvents: merged.repeatedEvents,
         errorCode: 'low_coverage',
-        error: youtubeFailureDetail
-          ? `Could not match enough vocal lines (YouTube: ${youtubeFailureDetail})`
-          : 'Could not match enough vocal lines to sync reliably',
+        error: 'Could not match enough vocal lines to sync reliably',
       };
     }
 
@@ -1312,7 +1341,7 @@ export async function autoSyncLyricsWithGemini(opts: {
       ok: false,
       modelUsed: modelResolver.getModelUsed(),
       errorCode: 'api_error',
-      error: youtubeFailureDetail ? `${errText} (YouTube: ${youtubeFailureDetail})` : errText,
+      error: errText,
     };
   } finally {
     for (const p of Array.from(tempClipsToClean)) {

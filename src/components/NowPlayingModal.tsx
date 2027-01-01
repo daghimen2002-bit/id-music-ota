@@ -970,7 +970,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
     setAutoSyncing(true);
     setAutoSyncStatusMsg(null);
     setAutoSyncIsError(false);
-    setAutoSyncProgress(isRTL ? 'جاري تجهيز المقاطع...' : 'Preparing audio...');
+    setAutoSyncProgress(isRTL ? 'جاري التجهيز...' : 'Preparing sync...');
 
     try {
       const res = await autoSyncLyricsWithGemini({
@@ -979,12 +979,16 @@ const NowPlayingModalInner: React.FC<Props> = ({
         apiKey: key,
         currentPositionSec: getPlaybackTime(),
         isCancelled: () => syncRunIdRef.current !== runId,
-        onProgress: (done, total) => {
+        onProgress: (done, total, mode) => {
           if (syncRunIdRef.current === runId) {
             setAutoSyncProgress(
-              isRTL
-                ? `جاري مزامنة الصوت (${done}/${total})...`
-                : `Syncing vocals (${done}/${total})...`,
+              mode === 'youtube'
+                ? isRTL
+                  ? `جاري مزامنة يوتيوب (${done}/${total})...`
+                  : `Syncing YouTube (${done}/${total})...`
+                : isRTL
+                  ? `جاري المزامنة المحلية (${done}/${total})...`
+                  : `Syncing Local (${done}/${total})...`,
             );
           }
         },
