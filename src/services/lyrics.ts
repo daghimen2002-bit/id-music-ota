@@ -99,8 +99,12 @@ function getLyricsCacheKeys(
   const ytId =
     track.youtubeVideoId ||
     (track.externalURL && track.externalURL.match(/(?:v=|youtu\.be\/)([0-9A-Za-z_-]{11})/)?.[1]) ||
+    (track.id && track.id.match(/^(?:offline|yt)[_-]([0-9A-Za-z_-]{11})(?:$|[._-])/)?.[1]) ||
     '';
-  if (ytId) keys.push(`yt:${ytId}`);
+  if (ytId) {
+    keys.push(`yt:${ytId}`);
+    if (!keys.includes(ytId)) keys.push(ytId);
+  }
   if (track.driveAudioFileId) keys.push(`drv:${track.driveAudioFileId}`);
   const cleanA = normText(cleanChannelArtist(track.artist || ''));
   const cleanT = normText(cleanFilenameForLookup(track.title || ''));
@@ -1285,6 +1289,14 @@ export async function fetchSyncedLyrics(
     const cleanedCustom = cleanLyricsText(customText);
     const parsed = parseLRC(cleanedCustom);
     return { synced: parsed, plain: cleanedCustom, source: 'custom' };
+  }
+
+  const recoveredYt =
+    !track.youtubeVideoId && track.id
+      ? track.id.match(/^(?:offline|yt)[_-]([0-9A-Za-z_-]{11})(?:$|[._-])/)?.[1]
+      : undefined;
+  if (recoveredYt) {
+    track = { ...track, youtubeVideoId: recoveredYt };
   }
 
   const cached = await findCachedLyricsForTrack(track);
