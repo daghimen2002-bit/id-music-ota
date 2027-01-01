@@ -8,11 +8,11 @@ const CHUNK_LEN_SEC = 120; // 2 minutes (120s) for lightweight on-device payload
 const CHUNK_OVERLAP_SEC = 3;
 const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 117s
 const MAX_CONCURRENCY = 2;
-const REQUEST_TIMEOUT_MS = 30000; // Strict 30s timeout per on-device Gemini request
+const REQUEST_TIMEOUT_MS = 120000; // Generous 120s timeout per on-device Gemini request
 const YT_SINGLE_SHOT_THRESHOLD_SEC = 360; // <= 6 min: single full YouTube URL request
 const YT_CHUNK_LEN_SEC = 300; // > 6 min: 5-minute (300s) videoMetadata windows
 const YT_MAX_CONCURRENCY = 3;
-const YT_REQUEST_TIMEOUT_MS = 45000; // Strict 45s AbortController timeout per YouTube Gemini request
+const YT_REQUEST_TIMEOUT_MS = 180000; // Generous 180s AbortController timeout per YouTube Gemini request
 const MAX_NETWORK_RETRIES = 1;
 const PRIMARY_SYNC_MODEL = 'gemini-2.5-flash';
 const FALLBACK_SYNC_MODEL = 'gemini-2.0-flash';
@@ -479,7 +479,7 @@ async function alignYouTubeSegmentWithGemini(params: {
     const guardPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         try { controller?.abort(); } catch {}
-        const err: any = new Error('timeout (45s)');
+        const err: any = new Error('timeout (180s)');
         err.name = 'TimeoutError';
         err.isTimeout = true;
         reject(err);
@@ -678,7 +678,7 @@ async function alignSingleClipWithGemini(params: {
     const guardPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         try { controller?.abort(); } catch {}
-        const err: any = new Error('timeout (30s)');
+        const err: any = new Error('timeout (120s)');
         err.name = 'TimeoutError';
         err.isTimeout = true;
         reject(err);
@@ -1078,7 +1078,7 @@ async function autoSyncYouTubeWithGemini(opts: {
 // ─────────────────────────────────────────────────────────────────────────────
 // Local (on-device audio) word-level sync: Binary Upload via Gemini Files API
 // ─────────────────────────────────────────────────────────────────────────────
-const LOCAL_FILES_TIMEOUT_MS = 45000;
+const LOCAL_FILES_TIMEOUT_MS = 300000;
 const LOCAL_MIN_COVERAGE = 0.6;
 const LOCAL_MAX_OUTPUT_TOKENS = 32768;
 
@@ -1241,7 +1241,7 @@ async function uploadLocalAudioToGeminiFiles(params: {
   const guard = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       try { controller?.abort(); } catch {}
-      const err: any = new Error('Upload timeout (45s)');
+      const err: any = new Error('Upload timeout (300s)');
       err.isTimeout = true;
       reject(err);
     }, LOCAL_FILES_TIMEOUT_MS);
@@ -1394,7 +1394,7 @@ async function alignFileUriWithGemini(params: {
     const guard = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         try { controller?.abort(); } catch {}
-        const err: any = new Error('timeout (45s)');
+        const err: any = new Error('timeout (300s)');
         err.isTimeout = true;
         reject(err);
       }, LOCAL_FILES_TIMEOUT_MS);
