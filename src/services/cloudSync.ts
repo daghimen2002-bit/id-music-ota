@@ -185,6 +185,27 @@ export function isInternalSyncPlaylist(id?: string): boolean {
   );
 }
 
+function sanitizeRecord<T>(rec?: Record<string, T>): Record<string, T> {
+  if (!rec || typeof rec !== 'object') return {};
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (!k || k.length > 512 || v === undefined || v === null) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function capRecordEntries<T>(rec: Record<string, T>, maxEntries: number): Record<string, T> {
+  const entries = Object.entries(rec);
+  if (entries.length <= maxEntries) return rec;
+  const sorted = entries.sort((a: any, b: any) => {
+    const ta = Number(a?.[1]?.updatedAt || 0);
+    const tb = Number(b?.[1]?.updatedAt || 0);
+    return tb - ta;
+  });
+  return Object.fromEntries(sorted.slice(0, maxEntries));
+}
+
 export async function pushLibraryToCloud(
   session: CloudSession,
   state: PersistedState,
@@ -209,6 +230,11 @@ export async function pushLibraryToCloud(
   const normalizedExtras: CloudSyncV2Extras | undefined = v2Extras
     ? {
         ...v2Extras,
+        ...(v2Extras.customLyricsMeta ? { customLyricsMeta: sanitizeRecord(v2Extras.customLyricsMeta) } : {}),
+        ...(v2Extras.lrcCacheEntries ? { lrcCacheEntries: sanitizeRecord(v2Extras.lrcCacheEntries) } : {}),
+        ...(v2Extras.lyricOffsets ? { lyricOffsets: sanitizeRecord(v2Extras.lyricOffsets) } : {}),
+        ...(v2Extras.removedRecentlyPlayed ? { removedRecentlyPlayed: sanitizeRecord(v2Extras.removedRecentlyPlayed) } : {}),
+        ...(v2Extras.deletedTracks ? { deletedTracks: sanitizeRecord(v2Extras.deletedTracks) } : {}),
         ...(v2Extras.pinnedSpeedDial
           ? {
               pinnedSpeedDial: {
@@ -220,64 +246,100 @@ export async function pushLibraryToCloud(
       }
     : undefined;
 
-  const playlistsWithSync = [
-    ...userPlaylists,
-    {
-      id: SYNC_OFFLINE_ID,
-      name: '__sync_offline__',
-      description: '',
-      tracks: cloudOffline,
-    },
-    {
-      id: SYNC_FOLDERS_ID,
-      name: '__sync_folders__',
-      description: JSON.stringify((state.fileFolders || []).slice(0, 40)),
-      tracks: [],
-    },
-    ...(normalizedExtras
-      ? [
-          {
-            id: SYNC_V2_META_ID,
-            name: '__sync_v2_meta__',
-            description: JSON.stringify(normalizedExtras),
-            tracks: [],
-          },
-        ]
-      : []),
-  ];
+  const buildPayload = (compactMode: boolean, lrcCap = 140, metaCap = 160): Record<string, any> => {
+    const trimmedExtras: CloudSyncV2Extras | undefined = normalizedExtras
+      ? {
+          ...normalizedExtras,
+          ...(normalizedExtras.lrcCacheEntries
+            ? { lrcCacheEntries: capRecordEntries(normalizedExtras.lrcCacheEntries, compactMode ? 24 : lrcCap) }
+            : {}),
+          ...(normalizedExtras.customLyricsMeta
+            ? { customLyricsMeta: capRecordEntries(normalizedExtras.customLyricsMeta, compactMode ? 40 : metaCap) }
+            : {}),
+        }
+      : undefined;
 
-  const payload: Record<string, any> = {
-    syncSchemaVersion: 2,
-    favorites: (state.favorites || []).slice(0, 300).map(stripDeviceLocalTrackForCloud),
-    playlists: playlistsWithSync,
-    fileFolders: (state.fileFolders || []).slice(0, 40),
-    offlineTracks: cloudOffline,
-    syncedLibraryTracks: (state.syncedLibraryTracks || []).slice(0, 120).map(stripDeviceLocalTrackForCloud),
-    recentlyPlayed: (state.recentlyPlayed || []).slice(0, 100).map(stripDeviceLocalTrackForCloud),
-    recentSearches: (state.recentSearches || []).slice(0, 30),
-    customLyrics: state.customLyrics || {},
-    themeStyle: state.themeStyle,
-    language: state.language,
-    hapticsEnabled: state.hapticsEnabled,
-    hapticsIntensity: state.hapticsIntensity,
+    const compactMetaForPlaylist = trimmedExtras
+      ? {
+          syncSchemaVersion: 2,
+          pinnedSpeedDial: trimmedExtras.pinnedSpeedDial,
+          libraryTabOrder: trimmedExtras.libraryTabOrder,
+          favoritesUpdatedAt: trimmedExtras.favoritesUpdatedAt,
+          playlistsUpdatedAt: trimmedExtras.playlistsUpdatedAt,
+          removedRecentlyPlayed: trimmedExtras.removedRecentlyPlayed,
+          deletedTracks: trimmedExtras.deletedTracks,
+          hiddenHomeIds: trimmedExtras.hiddenHomeIds,
+          lyricOffsets: trimmedExtras.lyricOffsets,
+        }
+      : undefined;
+
+    const playlistsWithSync = [
+      ...userPlaylists,
+      {
+        id: SYNC_OFFLINE_ID,
+        name: '__sync_offline__',
+        description: '',
+        tracks: compactMode ? cloudOffline.slice(0, 60) : cloudOffline,
+      },
+      {
+        id: SYNC_FOLDERS_ID,
+        name: '__sync_folders__',
+        description: JSON.stringify((state.fileFolders || []).slice(0, 40)),
+        tracks: [],
+      },
+      ...(compactMetaForPlaylist
+        ? [
+            {
+              id: SYNC_V2_META_ID,
+              name: '__sync_v2_meta__',
+              description: JSON.stringify(compactMetaForPlaylist),
+              tracks: [],
+            },
+          ]
+        : []),
+    ];
+
+    const p: Record<string, any> = {
+      syncSchemaVersion: 2,
+      favorites: (state.favorites || []).slice(0, compactMode ? 150 : 300).map(stripDeviceLocalTrackForCloud),
+      playlists: playlistsWithSync,
+      fileFolders: (state.fileFolders || []).slice(0, 40),
+      offlineTracks: compactMode ? cloudOffline.slice(0, 60) : cloudOffline,
+      syncedLibraryTracks: (state.syncedLibraryTracks || []).slice(0, compactMode ? 60 : 120).map(stripDeviceLocalTrackForCloud),
+      recentlyPlayed: (state.recentlyPlayed || []).slice(0, compactMode ? 40 : 100).map(stripDeviceLocalTrackForCloud),
+      recentSearches: (state.recentSearches || []).slice(0, 30),
+      customLyrics: sanitizeRecord(state.customLyrics || {}),
+      themeStyle: state.themeStyle,
+      language: state.language,
+      hapticsEnabled: state.hapticsEnabled,
+      hapticsIntensity: state.hapticsIntensity,
+    };
+
+    if (trimmedExtras && !compactMode) {
+      if (trimmedExtras.customLyricsMeta) p.customLyricsMeta = trimmedExtras.customLyricsMeta;
+      if (trimmedExtras.lrcCacheEntries) p.lrcCacheEntries = trimmedExtras.lrcCacheEntries;
+      if (trimmedExtras.lyricOffsets) p.lyricOffsets = trimmedExtras.lyricOffsets;
+      if (trimmedExtras.pinnedSpeedDial) p.pinnedSpeedDial = trimmedExtras.pinnedSpeedDial;
+      if (trimmedExtras.libraryTabOrder) p.libraryTabOrder = trimmedExtras.libraryTabOrder;
+      if (typeof trimmedExtras.favoritesUpdatedAt === 'number') p.favoritesUpdatedAt = trimmedExtras.favoritesUpdatedAt;
+      if (typeof trimmedExtras.playlistsUpdatedAt === 'number') p.playlistsUpdatedAt = trimmedExtras.playlistsUpdatedAt;
+      if (trimmedExtras.removedRecentlyPlayed) p.removedRecentlyPlayed = trimmedExtras.removedRecentlyPlayed;
+      if (trimmedExtras.deletedTracks) p.deletedTracks = trimmedExtras.deletedTracks;
+      if (trimmedExtras.hiddenHomeIds) p.hiddenHomeIds = trimmedExtras.hiddenHomeIds;
+    } else if (trimmedExtras && compactMode) {
+      if (trimmedExtras.pinnedSpeedDial) p.pinnedSpeedDial = trimmedExtras.pinnedSpeedDial;
+      if (trimmedExtras.libraryTabOrder) p.libraryTabOrder = trimmedExtras.libraryTabOrder;
+      if (trimmedExtras.lyricOffsets) p.lyricOffsets = trimmedExtras.lyricOffsets;
+    }
+    return p;
   };
 
-  if (v2Extras) {
-    if (v2Extras.customLyricsMeta) payload.customLyricsMeta = v2Extras.customLyricsMeta;
-    if (v2Extras.lrcCacheEntries) payload.lrcCacheEntries = v2Extras.lrcCacheEntries;
-    if (v2Extras.lyricOffsets) payload.lyricOffsets = v2Extras.lyricOffsets;
-    if (v2Extras.pinnedSpeedDial) {
-      payload.pinnedSpeedDial = {
-        updatedAt: v2Extras.pinnedSpeedDial.updatedAt,
-        tracks: (v2Extras.pinnedSpeedDial.tracks || []).slice(0, 27).map(stripDeviceLocalTrackForCloud),
-      };
-    }
-    if (v2Extras.libraryTabOrder) payload.libraryTabOrder = v2Extras.libraryTabOrder;
-    if (typeof v2Extras.favoritesUpdatedAt === 'number') payload.favoritesUpdatedAt = v2Extras.favoritesUpdatedAt;
-    if (typeof v2Extras.playlistsUpdatedAt === 'number') payload.playlistsUpdatedAt = v2Extras.playlistsUpdatedAt;
-    if (v2Extras.removedRecentlyPlayed) payload.removedRecentlyPlayed = v2Extras.removedRecentlyPlayed;
-    if (v2Extras.deletedTracks) payload.deletedTracks = v2Extras.deletedTracks;
-    if (v2Extras.hiddenHomeIds) payload.hiddenHomeIds = v2Extras.hiddenHomeIds;
+  let bodyStr = JSON.stringify(buildPayload(false));
+  if (bodyStr.length > 720_000) {
+    bodyStr = JSON.stringify(buildPayload(false, 45, 60));
+  }
+  if (bodyStr.length > 720_000) {
+    bodyStr = JSON.stringify(buildPayload(true));
   }
 
   let cur = session;
@@ -287,7 +349,7 @@ export async function pushLibraryToCloud(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${cur.idToken}`,
     },
-    body: JSON.stringify(payload),
+    body: bodyStr,
   });
   if (res.status === 401) {
     const refreshed = await refreshSession(cur);
@@ -301,7 +363,18 @@ export async function pushLibraryToCloud(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${cur.idToken}`,
       },
-      body: JSON.stringify(payload),
+      body: bodyStr,
+    });
+  }
+  if (res.status === 500) {
+    const compactBody = JSON.stringify(buildPayload(true));
+    res = await fetch(`${SYNC_BASE_URL}/api/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cur.idToken}`,
+      },
+      body: compactBody,
     });
   }
   if (!res.ok) {

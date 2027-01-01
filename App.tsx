@@ -7599,7 +7599,7 @@ function AppInner() {
             </Text>
           </Animated.View>
 
-          <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }}>
             {tab !== 'settings' ? (
               <TouchableOpacity
                 onPress={() => {
@@ -7610,9 +7610,9 @@ function AppInner() {
                 accessibilityLabel={s.settings}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
+                  width: 44,
+                  height: 44,
+                  borderRadius: 22,
                   alignItems: 'center',
                   justifyContent: 'center',
                   overflow: 'hidden',
@@ -7621,9 +7621,9 @@ function AppInner() {
                   shadowRadius: 8,
                   shadowOffset: { width: 0, height: 2 },
                 }}>
-                <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
                 <TabSettingsIcon
-                  size={19}
+                  size={23}
                   color={colors.text}
                   active={false}
                   bgColor={isDark ? '#24252B' : '#F4F6F9'}
@@ -7640,9 +7640,9 @@ function AppInner() {
                 accessibilityLabel={isRTL ? 'رجوع' : 'Back'}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
+                  width: 44,
+                  height: 44,
+                  borderRadius: 22,
                   alignItems: 'center',
                   justifyContent: 'center',
                   overflow: 'hidden',
@@ -7651,8 +7651,8 @@ function AppInner() {
                   shadowRadius: 8,
                   shadowOffset: { width: 0, height: 2 },
                 }}>
-                <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
-                <BackChevronIcon size={17} color={colors.text} isRTL={isRTL} />
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
+                <BackChevronIcon size={20} color={colors.text} isRTL={isRTL} />
               </TouchableOpacity>
             )}
             <TouchableOpacity
@@ -7665,9 +7665,9 @@ function AppInner() {
               accessibilityLabel={isRTL ? 'الإشعارات' : 'Notifications'}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               style={{
-                width: 36,
-                height: 36,
-                borderRadius: 18,
+                width: 44,
+                height: 44,
+                borderRadius: 22,
                 alignItems: 'center',
                 justifyContent: 'center',
                 shadowColor: '#000000',
@@ -7675,10 +7675,10 @@ function AppInner() {
                 shadowRadius: 8,
                 shadowOffset: { width: 0, height: 2 },
               }}>
-              <View style={[StyleSheet.absoluteFillObject, { borderRadius: 18, overflow: 'hidden' }]}>
-                <LiquidGlassLayer isDark={isDark} radius={18} variant="pill" />
+              <View style={[StyleSheet.absoluteFillObject, { borderRadius: 22, overflow: 'hidden' }]}>
+                <LiquidGlassLayer isDark={isDark} radius={22} variant="pill" />
               </View>
-              <NotificationBellIcon size={19} color={colors.text} />
+              <NotificationBellIcon size={23} color={colors.text} />
               {unreadCount > 0 && (
                 <View
                   style={{
