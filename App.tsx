@@ -1803,6 +1803,8 @@ function AppInner() {
   const isPlayingRef = useRef(isPlaying);
   const isBufferingRef = useRef(isBuffering);
   const durationRef = useRef(duration);
+  const trueDurRef = useRef(0);
+  const endAdvancedRef = useRef('');
   const hapticsStateRef = useRef(hapticsState);
   const outputLatencyRef = useRef(0);
   const nowPlayingOpenRef = useRef(showNowPlaying);
@@ -1834,7 +1836,7 @@ function AppInner() {
       );
     } catch {}
   }, []);
-  const playTrackRef = useRef<((t: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string; resolvedStreamUrl?: string; resolvedHeaders?: Record<string, string>; seekSec?: number }) => void) | null>(null);
+  const playTrackRef = useRef<((t: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string; resolvedStreamUrl?: string; resolvedHeaders?: Record<string, string>; seekSec?: number; trueDurationSec?: number }) => void) | null>(null);
   const enrichLocalBatchRef = useRef<((tracks: Track[]) => Promise<void>) | null>(null);
   const playNextRef = useRef<(() => void) | null>(null);
   const playPrevRef = useRef<(() => void) | null>(null);
@@ -3086,7 +3088,7 @@ function AppInner() {
 
   const isTrackDownloadedRef = useRef<(t: Track | null | undefined) => boolean>(() => false);
 
-  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string; resolvedStreamUrl?: string; resolvedHeaders?: Record<string, string>; seekSec?: number }) => {
+  const playTrack = useCallback((track: Track, list?: Track[], options?: { silent?: boolean; forceOriginal?: boolean; directOnlinePlay?: boolean; resolvedTempLocalPath?: string; resolvedStreamUrl?: string; resolvedHeaders?: Record<string, string>; seekSec?: number; trueDurationSec?: number }) => {
     const seq = ++ytResolveSeqRef.current;
     const baseResolved = resolveTrack(track);
     const recoveredYtId = baseResolved.youtubeVideoId || extractYTIdFromTrack(baseResolved) || undefined;
@@ -3195,7 +3197,7 @@ function AppInner() {
             };
             // If user already exited the app while pre-cache was finishing, hand off immediately
             if (
-              AppState.currentState !== 'active' &&
+              AppState.currentState === 'background' &&
               activeYTTrackRef.current?.youtubeVideoId === vid &&
               ytPlaybackPosRef.current.isPlaying
             ) {
@@ -3207,7 +3209,7 @@ function AppInner() {
                 playTrackRef.current?.(
                   { ...fresh, streamURL: resolvedPlayable.uri, isOffline: false },
                   list,
-                  { ...options, silent: true, resolvedStreamUrl: resolvedPlayable.uri, resolvedHeaders: resolvedPlayable.headers, seekSec: resumeSec },
+                  { ...options, silent: true, resolvedStreamUrl: resolvedPlayable.uri, resolvedHeaders: resolvedPlayable.headers, seekSec: resumeSec, trueDurationSec: resolvedPlayable.durationSec || fresh.duration || 0 },
                 );
               } else {
                 playTrackRef.current?.(
@@ -3341,13 +3343,15 @@ function AppInner() {
     lastTimeValRef.current = 0;
     lastTimeEmitRef.current = Date.now();
     seekGuardUntilRef.current = 0;
-    durationRef.current = fresh.duration || 0;
+    trueDurRef.current = options?.resolvedStreamUrl ? Number(options.trueDurationSec || fresh.duration || 0) : 0;
+    endAdvancedRef.current = '';
+    durationRef.current = trueDurRef.current > 0 ? trueDurRef.current : (fresh.duration || 0);
     currentTrackRef.current = fresh;
     isPlayingRef.current = true;
     setAudioDebug('');
     setCurrentTrack(fresh);
     emitPlaybackTime(0);
-    setDuration(fresh.duration || 0);
+    setDuration(durationRef.current);
     setIsPlaying(true);
     if (!silent) {
       dismissAllInputs();
@@ -3863,7 +3867,7 @@ function AppInner() {
   // Auto-pull & merge across devices when app comes to foreground (throttled to once per 30s)
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState !== 'active') {
+      if (nextState === 'background') {
         const activeYt = activeYTTrackRef.current;
         const ready = ytBgReadyRef.current;
         if (
@@ -3888,6 +3892,7 @@ function AppInner() {
                 silent: true,
                 resolvedStreamUrl: ready.playable.uri,
                 resolvedHeaders: ready.playable.headers,
+                trueDurationSec: ready.playable.durationSec || ready.track.duration || 0,
                 seekSec: resumeSec,
               },
             );
@@ -4561,7 +4566,7 @@ function AppInner() {
             isBufferingRef.current = buff;
             setIsBuffering(buff);
           }
-          if (typeof ev.duration === 'number' && ev.duration > 0 && Math.abs(ev.duration - durationRef.current) >= 0.5) {
+          if (typeof ev.duration === 'number' && ev.duration > 0 && !(trueDurRef.current > 0 && ev.duration > trueDurRef.current + 2) && Math.abs(ev.duration - durationRef.current) >= 0.5) {
             durationRef.current = ev.duration;
             setDuration(ev.duration);
           }
@@ -4605,6 +4610,16 @@ function AppInner() {
             if (isPlayingRef.current && now - lastResumeSaveAtRef.current >= 3000) {
               lastResumeSaveAtRef.current = now;
               savePlaybackResumeSnapshot(ev.currentTime);
+            }
+            // Doubled-duration guard: advance at the real song end so no silent tail plays.
+            const realDur = trueDurRef.current;
+            const ctId = currentTrackRef.current?.id || '';
+            if (realDur > 15 && ev.currentTime >= realDur - 0.4 && isPlayingRef.current && endAdvancedRef.current !== ctId && repeatRef.current !== 'one') {
+              endAdvancedRef.current = ctId;
+              lastTrackEndRef.current = Date.now();
+              isAutoTransitionRef.current = true;
+              playNextRef.current?.();
+              return;
             }
             // Smart Fade — smooth fade-out near track end & fade-in ONLY on song-to-song auto-transition
             const fadeSec = crossfadeSecRef.current;

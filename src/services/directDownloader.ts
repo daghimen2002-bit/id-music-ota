@@ -502,7 +502,12 @@ export interface BackgroundPlayableResult {
   uri: string;
   headers?: Record<string, string>;
   isStream: boolean;
+  durationSec?: number;
 }
+
+const BG_PLAYABLE_TTL_MS = 20 * 60 * 1000;
+const bgPlayableCache = new Map<string, { at: number; res: BackgroundPlayableResult }>();
+const bgPlayableInflight = new Map<string, Promise<BackgroundPlayableResult | null>>();
 
 async function resolveHlsAudioStream(
   hlsManifestUrl: string,
@@ -522,7 +527,25 @@ async function resolveHlsAudioStream(
     if (isCancelled?.() || !res.ok) return null;
     const text = await res.text();
     if (!text.includes('#EXTM3U')) return null;
-    const audioLine = text.split('\n').find((l) => l.includes('TYPE=AUDIO') && l.includes('URI='));
+    const lines = text.split('\n');
+    // Prefer AAC-LC (mp4a.40.2) over HE-AAC (mp4a.40.5/29): HE-AAC causes doubled duration + trailing silence.
+    const groupCodec = new Map<string, string>();
+    for (const l of lines) {
+      if (!l.startsWith('#EXT-X-STREAM-INF')) continue;
+      const g = l.match(/AUDIO="([^"]+)"/)?.[1];
+      const c = l.match(/CODECS="([^"]+)"/)?.[1] || '';
+      const ac = c.split(',').map((x) => x.trim()).find((x) => x.startsWith('mp4a')) || '';
+      if (g && !groupCodec.has(g)) groupCodec.set(g, ac);
+    }
+    const audioLines = lines.filter((l) => l.includes('TYPE=AUDIO') && l.includes('URI='));
+    const rank = (l: string) => {
+      const g = l.match(/GROUP-ID="([^"]+)"/)?.[1] || '';
+      const c = groupCodec.get(g) || l.match(/CODECS="([^"]+)"/)?.[1] || '';
+      if (c.includes('mp4a.40.2')) return 0;
+      if (c.includes('mp4a.40.5') || c.includes('mp4a.40.29')) return 2;
+      return 1;
+    };
+    const audioLine = [...audioLines].sort((x, y) => rank(x) - rank(y))[0];
     const uriMatch = audioLine?.match(/URI="([^"]+)"/);
     const audioPlUrl = uriMatch?.[1] || hlsManifestUrl;
     if (audioPlUrl !== hlsManifestUrl) {
@@ -549,6 +572,39 @@ export async function resolveYouTubeBackgroundPlayable(
 ): Promise<BackgroundPlayableResult | null> {
   const vid = extractTrackYouTubeId(track);
   if (!vid) return null;
+  const hit = bgPlayableCache.get(vid);
+  if (hit) {
+    if (Date.now() - hit.at < BG_PLAYABLE_TTL_MS) {
+      if (hit.res.isStream) return hit.res;
+      try {
+        const ok = NativeFileSystem?.exists
+          ? await NativeFileSystem.exists(hit.res.uri.replace(/^file:\/\//i, ''))
+          : true;
+        if (ok) return hit.res;
+      } catch {}
+    }
+    bgPlayableCache.delete(vid);
+  }
+  // Share one in-flight resolve per video (so leaving the app mid-prep just waits for it).
+  let p = bgPlayableInflight.get(vid);
+  if (!p) {
+    p = resolveYouTubeBackgroundPlayableInner(track, vid, undefined)
+      .then((r) => {
+        if (r) bgPlayableCache.set(vid, { at: Date.now(), res: r });
+        return r;
+      })
+      .finally(() => { bgPlayableInflight.delete(vid); });
+    bgPlayableInflight.set(vid, p);
+  }
+  const res = await p;
+  return isCancelled?.() ? null : res;
+}
+
+async function resolveYouTubeBackgroundPlayableInner(
+  track: Track,
+  vid: string,
+  isCancelled?: () => boolean,
+): Promise<BackgroundPlayableResult | null> {
 
   const existing = tempYtAudioCache.get(vid);
   if (existing) {
@@ -709,7 +765,7 @@ export async function resolveYouTubeBackgroundPlayable(
               }
             }
           }
-          return { uri: fileUri, isStream: false };
+          return { uri: fileUri, isStream: false, durationSec: resolved.durationSec || track.duration || undefined };
         }
       }
     }
@@ -720,22 +776,23 @@ export async function resolveYouTubeBackgroundPlayable(
       if (!resolved.hlsManifestUrl) continue;
       const audioHls = await resolveHlsAudioStream(resolved.hlsManifestUrl, resolved.headers || {}, isCancelled);
       if (audioHls) {
-        return { uri: audioHls, headers: resolved.headers, isStream: true };
+        return { uri: audioHls, headers: resolved.headers, isStream: true, durationSec: resolved.durationSec || track.duration || undefined };
       }
     }
 
-    // YouTube IOS player returns hlsManifestUrl intermittently per visitorData session; retry up to 2x if missing
+    // YouTube IOS player returns hlsManifestUrl intermittently per visitorData session; retry up to 4x if missing
     const iosSpec = CLIENT_SPECS.find((s) => s.name === 'IOS');
     if (iosSpec) {
-      for (let retry = 0; retry < 2; retry++) {
+      for (let retry = 0; retry < 4; retry++) {
         if (isCancelled?.()) return null;
+        if (retry > 0) await new Promise<void>((r) => setTimeout(r, 350));
         const freshVd = await getYouTubeVisitorData(true);
         if (isCancelled?.()) return null;
         const r = await fetchSpecFormats(iosSpec, vid, freshVd);
         if (r.ok && r.res?.hlsManifestUrl) {
           const audioHls = await resolveHlsAudioStream(r.res.hlsManifestUrl, r.res.headers || {}, isCancelled);
           if (audioHls) {
-            return { uri: audioHls, headers: r.res.headers, isStream: true };
+            return { uri: audioHls, headers: r.res.headers, isStream: true, durationSec: r.res.durationSec || track.duration || undefined };
           }
         }
       }
