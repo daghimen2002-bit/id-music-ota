@@ -393,15 +393,20 @@ const ActiveLyricRow: React.FC<ActiveLyricRowProps> = React.memo(({
     if (!isPlaying || isBuffering || propCurrentTime !== undefined) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
-      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.35)) * playbackSpeed);
-    }, 65);
+      const next = anchorRef.current.base + Math.max(0, Math.min(dt, 0.35)) * playbackSpeed;
+      setSmoothTime((prev) => (Math.abs(next - prev) < 0.03 ? prev : next));
+    }, 80);
     return () => clearInterval(iv);
   }, [isPlaying, isBuffering, playbackSpeed, propCurrentTime]);
 
   const effectiveLyricTime = Math.max(0, smoothTime - outputLatency + lyricOffsetSec);
 
   return (
-    <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+    <Animated.View
+      style={{
+        opacity: scaleAnim.interpolate({ inputRange: [1, 1.03], outputRange: [0.82, 1], extrapolate: 'clamp' }),
+        transform: [{ scale: scaleAnim }],
+      }}>
       <GlowingLyricLine
         text={text}
         startSec={startSec}
@@ -415,6 +420,84 @@ const ActiveLyricRow: React.FC<ActiveLyricRowProps> = React.memo(({
     </Animated.View>
   );
 });
+
+interface LyricRowProps {
+  line: LyricLine;
+  index: number;
+  isActive: boolean;
+  isNear: boolean;
+  endSec: number;
+  propCurrentTime?: number;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  playbackSpeed: number;
+  outputLatency: number;
+  lyricOffsetSec: number;
+  scaleAnim: Animated.Value;
+  onPressRow: (i: number, timeSec: number) => void;
+  onRowLayout: (i: number, h: number) => void;
+}
+
+// Memoised row: only re-renders when its own active/near state or line data changes
+const LyricRow: React.FC<LyricRowProps> = React.memo(
+  ({
+    line, index, isActive, isNear, endSec, propCurrentTime, isPlaying, isBuffering,
+    playbackSpeed, outputLatency, lyricOffsetSec, scaleAnim, onPressRow, onRowLayout,
+  }) => {
+    const rtlLine = isArabicLine(line.text);
+    return (
+      <TouchableOpacity
+        activeOpacity={0.75}
+        hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+        onLayout={(e) => onRowLayout(index, e.nativeEvent.layout.height)}
+        onPress={() => onPressRow(index, line.timeSec)}
+        style={styles.lyricRow}>
+        {isActive ? (
+          <ActiveLyricRow
+            text={line.text}
+            startSec={line.timeSec}
+            endSec={endSec}
+            propCurrentTime={propCurrentTime}
+            isPlaying={isPlaying}
+            isBuffering={isBuffering}
+            playbackSpeed={playbackSpeed}
+            outputLatency={outputLatency}
+            lyricOffsetSec={lyricOffsetSec}
+            isRTL={rtlLine}
+            words={line.words}
+            scaleAnim={scaleAnim}
+          />
+        ) : (
+          <Text
+            style={[
+              styles.syncedLine,
+              {
+                textAlign: rtlLine ? 'right' : 'left',
+                fontSize: isNear ? 21 : 20,
+                fontWeight: '800',
+                color: isNear ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.36)',
+              },
+            ]}>
+            {line.text}
+          </Text>
+        )}
+      </TouchableOpacity>
+    );
+  },
+  (p, n) =>
+    p.line === n.line &&
+    p.index === n.index &&
+    p.isActive === n.isActive &&
+    p.isNear === n.isNear &&
+    p.endSec === n.endSec &&
+    p.propCurrentTime === n.propCurrentTime &&
+    p.isPlaying === n.isPlaying &&
+    p.isBuffering === n.isBuffering &&
+    p.playbackSpeed === n.playbackSpeed &&
+    p.outputLatency === n.outputLatency &&
+    p.lyricOffsetSec === n.lyricOffsetSec &&
+    p.onPressRow === n.onPressRow,
+);
 
 interface SyncedLyricsListProps {
   syncedLines: LyricLine[];
@@ -512,9 +595,9 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     if (editingLyrics) return;
     if (activeIdx < 0 || activeIdx === lastScrolledIdx.current) return;
     const isInitialScroll = lastScrolledIdx.current === -1;
-    activeLyricScale.setValue(0.95);
+    activeLyricScale.setValue(1);
     Animated.spring(activeLyricScale, {
-      toValue: 1,
+      toValue: 1.03,
       damping: 14,
       stiffness: 280,
       mass: 0.65,
@@ -551,8 +634,18 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     }, 3500);
   }, []);
 
+  const rowHeightsRef = useRef<Record<number, number>>({});
+  useEffect(() => {
+    rowHeightsRef.current = {};
+  }, [trackId, syncedLines]);
+
   const handleScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
-    const estOffset = Math.max(0, info.averageItemLength * info.index - 140);
+    // Use measured row heights (variable-height Arabic lines) and fall back to the average for unmeasured rows
+    let off = 28;
+    for (let k = 0; k < info.index; k++) {
+      off += (rowHeightsRef.current[k] ?? info.averageItemLength) + 16;
+    }
+    const estOffset = Math.max(0, off - 140);
     flatListRef.current?.scrollToOffset({ offset: estOffset, animated: false });
     if (retryScrollTimer.current) clearTimeout(retryScrollTimer.current);
     retryScrollTimer.current = setTimeout(() => {
@@ -560,65 +653,55 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     }, 60);
   }, [scrollToActive]);
 
+  const latestRef = useRef({ outputLatency, lyricOffsetSec, onSeek, onHapticTap });
+  latestRef.current = { outputLatency, lyricOffsetSec, onSeek, onHapticTap };
+
+  const handleRowPress = useCallback((i: number, timeSec: number) => {
+    const L = latestRef.current;
+    L.onHapticTap('selection');
+    const targetSec = Math.max(0, timeSec + L.outputLatency - L.lyricOffsetSec);
+    userScrolling.current = false;
+    lastScrolledIdx.current = i;
+    anchorRef.current = { base: targetSec, at: Date.now() };
+    setActiveIdx(i);
+    L.onSeek(targetSec, true);
+  }, []);
+
+  const handleRowLayout = useCallback((i: number, h: number) => {
+    rowHeightsRef.current[i] = h;
+  }, []);
+
   const renderItem = useCallback(
     ({ item: line, index: i }: { item: LyricLine; index: number }) => {
       const isActive = i === activeIdx;
       const isNear = activeIdx >= 0 && Math.abs(i - activeIdx) === 1;
-      const rtlLine = isArabicLine(line.text);
       return (
-        <TouchableOpacity
-          activeOpacity={0.75}
-          hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
-          onPress={() => {
-            onHapticTap('selection');
-            const targetSec = Math.max(0, line.timeSec + outputLatency - lyricOffsetSec);
-            userScrolling.current = false;
-            lastScrolledIdx.current = i;
-            anchorRef.current = { base: targetSec, at: Date.now() };
-            setActiveIdx(i);
-            onSeek(targetSec, true);
-          }}
-          style={styles.lyricRow}>
-          {isActive ? (
-            <ActiveLyricRow
-              text={line.text}
-              startSec={line.timeSec}
-              endSec={syncedLines[i + 1]?.timeSec ?? total}
-              propCurrentTime={propCurrentTime}
-              isPlaying={isPlaying}
-              isBuffering={isBuffering}
-              playbackSpeed={playbackSpeed}
-              outputLatency={outputLatency}
-              lyricOffsetSec={lyricOffsetSec}
-              isRTL={rtlLine}
-              words={line.words}
-              scaleAnim={activeLyricScale}
-            />
-          ) : (
-            <Text
-              style={[
-                styles.syncedLine,
-                {
-                  textAlign: rtlLine ? 'right' : 'left',
-                  fontSize: isNear ? 21 : 20,
-                  fontWeight: '800',
-                  color: isNear ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.36)',
-                },
-              ]}>
-              {line.text}
-            </Text>
-          )}
-        </TouchableOpacity>
+        <LyricRow
+          line={line}
+          index={i}
+          isActive={isActive}
+          isNear={isNear}
+          endSec={syncedLines[i + 1]?.timeSec ?? total}
+          propCurrentTime={isActive ? propCurrentTime : undefined}
+          isPlaying={isActive ? isPlaying : false}
+          isBuffering={isActive ? isBuffering : false}
+          playbackSpeed={playbackSpeed}
+          outputLatency={outputLatency}
+          lyricOffsetSec={lyricOffsetSec}
+          scaleAnim={activeLyricScale}
+          onPressRow={handleRowPress}
+          onRowLayout={handleRowLayout}
+        />
       );
     },
     [
       activeIdx,
       activeLyricScale,
+      handleRowLayout,
+      handleRowPress,
       isBuffering,
       isPlaying,
       lyricOffsetSec,
-      onHapticTap,
-      onSeek,
       outputLatency,
       playbackSpeed,
       propCurrentTime,
@@ -793,9 +876,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
   useEffect(() => {
     Animated.spring(artScale, {
       toValue: isPlaying ? 1 : 0.86,
-      damping: 18,
-      stiffness: 220,
-      mass: 0.78,
+      damping: 22,
+      stiffness: 240,
+      mass: 0.9,
       useNativeDriver: true,
     }).start();
   }, [isPlaying, artScale]);
@@ -1426,7 +1509,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
 
   // #12 Living Ambient Glow — slow organic breathing/drifting color orbs
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !isPlaying) return;
     const loop1 = Animated.loop(
       Animated.sequence([
         Animated.timing(ambientDrift1, {
@@ -1469,7 +1552,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
       loop1.stop();
       loop2.stop();
     };
-  }, [visible, ambientDrift1, ambientDrift2]);
+  }, [visible, isPlaying, ambientDrift1, ambientDrift2]);
 
   // #16 Play/Pause smooth 150ms crossfade + scale morph
   useEffect(() => {
@@ -2731,7 +2814,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
           <View style={[styles.transport, { direction: 'ltr', flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center' }]}>
             <TouchableOpacity
               activeOpacity={1}
-              onPressIn={() => pressSpringIn(prevScale)}
+              onPressIn={() => pressSpringIn(prevScale, 0.92)}
               onPressOut={() => pressSpringOut(prevScale)}
               onPress={() => { lastSwipeDirRef.current = -1; hapticTap('light'); onPrev(); }}
               hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
@@ -2743,7 +2826,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
             </TouchableOpacity>
             <TouchableOpacity
               activeOpacity={1}
-              onPressIn={() => pressSpringIn(playScale)}
+              onPressIn={() => pressSpringIn(playScale, 0.92)}
               onPressOut={() => pressSpringOut(playScale)}
               onPress={() => { hapticTap('light'); onTogglePlay(); }}
               hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
@@ -2789,7 +2872,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
             </TouchableOpacity>
             <TouchableOpacity
               activeOpacity={1}
-              onPressIn={() => pressSpringIn(nextScale)}
+              onPressIn={() => pressSpringIn(nextScale, 0.92)}
               onPressOut={() => pressSpringOut(nextScale)}
               onPress={() => { lastSwipeDirRef.current = 1; hapticTap('light'); onNext(); }}
               hitSlop={{ top: 14, bottom: 14, left: 16, right: 16 }}
