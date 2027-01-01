@@ -414,6 +414,34 @@ export async function fetchDownloadFormats(track: Track): Promise<ResolveFormats
   };
 }
 
+/**
+ * Fast-path resolver for playing YouTube / YouTube Music tracks natively via
+ * AVPlayer (background audio, Lock Screen, Control Center, lyrics & haptics).
+ * Returns null within <= 3s if unavailable so caller can fall back to WKWebView.
+ */
+export async function resolveYouTubeDirectAudioUrl(track: Track): Promise<string | null> {
+  const vid = extractTrackYouTubeId(track);
+  if (!vid) return null;
+  const cached = formatCache.get(vid);
+  if (cached && Date.now() - cached.at < FORMAT_CACHE_TTL_MS && cached.res.ok) {
+    const audio = cached.res.formats.find((f) => f.kind === 'audio' && /^https?:\/\//i.test(f.url));
+    if (audio?.url) return audio.url;
+  }
+  try {
+    const res = await Promise.race<ResolveFormatsResult | null>([
+      fetchDownloadFormats(track),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+    ]);
+    if (!res || !res.ok) return null;
+    const audio =
+      res.formats.find((f) => f.kind === 'audio' && f.ext === 'm4a' && /^https?:\/\//i.test(f.url)) ||
+      res.formats.find((f) => f.kind === 'audio' && /^https?:\/\//i.test(f.url));
+    return audio?.url || null;
+  } catch {
+    return null;
+  }
+}
+
 export interface DirectDownloadCallbacks {
   onProgress: (pct: number, writtenBytes?: number, totalBytes?: number, speedMBs?: number) => void;
   onComplete: (savedTrack: Track) => void;

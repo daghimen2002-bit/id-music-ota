@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   Easing,
   InteractionManager,
   PanResponder,
@@ -57,6 +58,13 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = React.memo(({
   const [muted, setMuted] = useState(false);
   const [loop, setLoop] = useState(false);
   const [pip, setPip] = useState(false);
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
   const [resizeMode, setResizeMode] = useState<'contain' | 'cover'>('contain');
   const [controlsVisible, setControlsVisible] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -429,7 +437,7 @@ export const LocalVideoPlayerOverlay: React.FC<Props> = React.memo(({
         {VideoView ? (
           <VideoView
             source={{ uri: videoUri }}
-            paused={paused}
+            paused={paused || (!isAppActive && !pip)}
             muted={true}
             loop={loop}
             rate={1}
