@@ -1075,6 +1075,7 @@ async function autoSyncYouTubeWithGemini(opts: {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
 // Local (on-device audio) word-level sync: Binary Upload via Gemini Files API
 // ─────────────────────────────────────────────────────────────────────────────
 const LOCAL_FILES_TIMEOUT_MS = 45000;
@@ -1107,13 +1108,13 @@ function buildCompactWordStartPrompt(lines: string[], totalDur: number): string 
     .join('\n');
   return [
     `Listen carefully to the SUNG VOCALS / SPOKEN WORDS in this audio track (duration: 0.0s to ${totalDur.toFixed(2)}s).`,
-    'Below are the numbered lyric lines (0-indexed) with their exact word count in brackets:',
+    'Below are the numbered lyric lines (0-based indices 0..' + Math.max(0, lines.length - 1) + ') with their exact word count in brackets:',
     '',
     numbered,
     '',
     'Instructions:',
-    '- Return ONLY compact JSON: { "lines": { "0": [12.34, 12.80], "1": [14.02, 14.50] } }.',
-    '- Each key is the 0-indexed lineIndex; its array MUST contain ONLY the word start timestamps (in decimal seconds, at least 0.01s precision) for every word of that line in reading order.',
+    '- Return ONLY JSON matching: { "lines": [ { "i": 0, "t": [12.34, 12.80] } ] }.',
+    '- "i" is the 0-based lineIndex; "t" is an array of word start timestamps (in decimal seconds, at least 0.01s precision) for every word of that line in reading order.',
     '- Do NOT include word end times, and do NOT repeat lyric text.',
     `- Times must be between 0 and ${totalDur.toFixed(2)}, strictly chronological and non-overlapping (every word starts after the previous word).`,
     '- Omit any lineIndex that is NOT heard in the audio. Do NOT guess or spread lines over silence/instrumentals.',
@@ -1121,7 +1122,30 @@ function buildCompactWordStartPrompt(lines: string[], totalDur: number): string 
   ].join('\n');
 }
 
-function parseCompactWordStartsJson(rawText: string): Array<{ i: number; w: any }> {
+function parseTimestampValue(val: unknown): number | null {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const mmss = /^(\d{1,2}):(\d{2}(?:\.\d+)?)$/.exec(trimmed);
+    if (mmss) {
+      const sec = Number(mmss[1]) * 60 + Number(mmss[2]);
+      return Number.isFinite(sec) && sec >= 0 ? sec : null;
+    }
+    const num = Number(trimmed);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  }
+  if (Array.isArray(val)) return parseTimestampValue(val[0]);
+  if (val && typeof val === 'object') {
+    const obj = val as any;
+    return parseTimestampValue(obj.start ?? obj.time ?? obj.t ?? obj.startSec);
+  }
+  return null;
+}
+
+function parseCompactWordStartsJson(rawText: string): Array<{ i: number; t: any }> {
   const cleaned = (rawText || '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -1129,20 +1153,20 @@ function parseCompactWordStartsJson(rawText: string): Array<{ i: number; w: any 
     .trim();
   if (!cleaned) return [];
 
-  const extract = (parsed: any): Array<{ i: number; w: any }> | null => {
+  const extract = (parsed: any): Array<{ i: number; t: any }> | null => {
     const target = parsed?.lines !== undefined ? parsed.lines : parsed;
     if (!target) return null;
     if (Array.isArray(target)) {
       if (target.length > 0 && Array.isArray(target[0])) {
-        return target.map((arr, idx) => ({ i: idx, w: arr }));
+        return target.map((arr, idx) => ({ i: idx, t: arr }));
       }
       return target.map((item: any, idx: number) => ({
-        i: item?.i !== undefined ? Number(item.i) : idx,
-        w: item?.w ?? item?.starts ?? item,
+        i: item?.i !== undefined ? Number(item.i) : item?.lineIndex !== undefined ? Number(item.lineIndex) : idx,
+        t: item?.t ?? item?.w ?? item?.starts ?? item,
       }));
     }
     if (typeof target === 'object') {
-      return Object.entries(target).map(([k, v]) => ({ i: Number(k), w: v }));
+      return Object.entries(target).map(([k, v]) => ({ i: Number(k), t: v }));
     }
     return null;
   };
@@ -1165,8 +1189,8 @@ function parseCompactWordStartsJson(rawText: string): Array<{ i: number; w: any 
 function normalizeWordStartTimes(rawStarts: any, tokens: string[], dur: number): number[] | null {
   const valid: number[] = [];
   for (const item of Array.isArray(rawStarts) ? rawStarts : []) {
-    const t = Number(Array.isArray(item) ? item[0] : typeof item === 'object' && item !== null ? item.start : item);
-    if (Number.isFinite(t) && t >= 0) valid.push(t);
+    const t = parseTimestampValue(item);
+    if (t !== null) valid.push(t);
   }
   if (valid.length === 0 || tokens.length === 0) return null;
 
@@ -1199,8 +1223,17 @@ async function uploadLocalAudioToGeminiFiles(params: {
   fileUri: string;
   mimeType: string;
   isCancelled?: () => boolean;
-}): Promise<{ ok: boolean; fileUri?: string; fileName?: string; mimeType?: string; isQuota?: boolean; isCancelled?: boolean; error?: string }> {
-  const uploadUrl = `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(params.apiKey)}`;
+}): Promise<{
+  ok: boolean;
+  fileUri?: string;
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  isQuota?: boolean;
+  isCancelled?: boolean;
+  error?: string;
+}> {
+  const uploadUrl = `https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media&key=${encodeURIComponent(params.apiKey)}`;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let cancelPoll: ReturnType<typeof setInterval> | null = null;
@@ -1224,18 +1257,18 @@ async function uploadLocalAudioToGeminiFiles(params: {
     }
   });
 
-  const form = new FormData();
-  const ext = params.mimeType === 'audio/mpeg' ? 'mp3' : params.mimeType === 'audio/wav' ? 'wav' : 'm4a';
-  form.append('file', {
-    uri: params.fileUri,
-    type: params.mimeType,
-    name: `audio.${ext}`,
-  } as any);
-
   const req = (async () => {
+    const localRes = await fetch(params.fileUri);
+    const blob = await localRes.blob();
+    if (!blob || blob.size <= 10000) {
+      throw new Error(`Local audio blob too small (${blob?.size ?? 0} bytes)`);
+    }
     const res = await fetch(uploadUrl, {
       method: 'POST',
-      body: form,
+      headers: {
+        'Content-Type': params.mimeType,
+      },
+      body: blob,
       ...(controller ? { signal: controller.signal } : {}),
     });
     const data: any = await res.json().catch(() => ({}));
@@ -1254,11 +1287,21 @@ async function uploadLocalAudioToGeminiFiles(params: {
     const uploadedUri = String(fileObj?.uri || '');
     const uploadedName = String(fileObj?.name || '');
     const uploadedMime = String(fileObj?.mimeType || params.mimeType);
+    const sizeBytes = Number(fileObj?.sizeBytes || 0);
     if (!uploadedUri) {
       return { ok: false, error: 'Gemini Files API did not return a fileUri' };
     }
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 10000) {
+      return {
+        ok: false,
+        fileName: uploadedName,
+        sizeBytes,
+        mimeType: uploadedMime,
+        error: `Uploaded audio too small (${sizeBytes} bytes, mime=${uploadedMime})`,
+      };
+    }
 
-    // Brief poll if Gemini is still processing the uploaded audio
+    // Poll until state === "ACTIVE"
     let state = String(fileObj?.state || 'ACTIVE').toUpperCase();
     for (let poll = 0; poll < 15 && state === 'PROCESSING'; poll++) {
       if (params.isCancelled?.()) return { ok: false, isCancelled: true, error: 'Cancelled' };
@@ -1271,12 +1314,12 @@ async function uploadLocalAudioToGeminiFiles(params: {
         const checkData: any = await checkRes.json().catch(() => ({}));
         state = String(checkData?.state || checkData?.file?.state || 'ACTIVE').toUpperCase();
         if (state === 'FAILED') {
-          return { ok: false, error: 'Gemini file processing failed' };
+          return { ok: false, fileName: uploadedName, error: 'Gemini file processing failed' };
         }
       }
     }
 
-    return { ok: true, fileUri: uploadedUri, fileName: uploadedName, mimeType: uploadedMime };
+    return { ok: true, fileUri: uploadedUri, fileName: uploadedName, mimeType: uploadedMime, sizeBytes };
   } catch (err: any) {
     if (err?.isCancelled || params.isCancelled?.()) {
       return { ok: false, isCancelled: true, error: 'Cancelled' };
@@ -1296,7 +1339,15 @@ async function alignFileUriWithGemini(params: {
   totalDur: number;
   lines: string[];
   isCancelled?: () => boolean;
-}): Promise<{ ok: boolean; events: LineWordStarts[]; isQuota?: boolean; isModelNotFound?: boolean; isCancelled?: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  events: LineWordStarts[];
+  rawSnippet?: string;
+  isQuota?: boolean;
+  isModelNotFound?: boolean;
+  isCancelled?: boolean;
+  error?: string;
+}> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
   const prompt = buildCompactWordStartPrompt(params.lines, params.totalDur);
   const supportsThinkingConfig = /^gemini-2\.5-/i.test(params.model);
@@ -1315,6 +1366,23 @@ async function alignFileUriWithGemini(params: {
       temperature: 0,
       responseMimeType: 'application/json',
       maxOutputTokens: LOCAL_MAX_OUTPUT_TOKENS,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          lines: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                i: { type: 'INTEGER' },
+                t: { type: 'ARRAY', items: { type: 'NUMBER' } },
+              },
+              required: ['i', 't'],
+            },
+          },
+        },
+        required: ['lines'],
+      },
       ...(useThinking && supportsThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
     },
   });
@@ -1383,14 +1451,15 @@ async function alignFileUriWithGemini(params: {
       }
       const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : [];
       const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
+      const rawSnippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 100);
       const events: LineWordStarts[] = [];
       for (const item of parseCompactWordStartsJson(rawText)) {
         const idx = Math.round(Number(item?.i));
         if (!Number.isFinite(idx) || idx < 0 || idx >= params.lines.length) continue;
-        const starts = normalizeWordStartTimes(item?.w, tokenizeLyricLine(params.lines[idx]), params.totalDur);
+        const starts = normalizeWordStartTimes(item?.t, tokenizeLyricLine(params.lines[idx]), params.totalDur);
         if (starts) events.push({ lineIndex: idx, starts });
       }
-      return { ok: true, events };
+      return { ok: true, events, rawSnippet };
     } catch (err: any) {
       if (err?.isCancelled || params.isCancelled?.()) return { ok: false, events: [], isCancelled: true, error: 'Cancelled' };
       const errMsg = String(err?.message || err || 'Network request failed');
@@ -1449,7 +1518,6 @@ function buildEnhancedLrcFromWordStarts(
 
   deduped.sort((a, b) => a.starts[0] - b.starts[0] || a.lineIndex - b.lineIndex);
 
-  // Strictly monotonic, non-overlapping across lines
   let prevTime = -0.01;
   for (const ev of deduped) {
     ev.starts = ev.starts.map((s) => {
@@ -1506,6 +1574,7 @@ async function autoSyncLocalFilesApi(opts: {
       mimeType,
       isCancelled: opts.isCancelled,
     });
+    if (upload.fileName) uploadedFileName = upload.fileName;
     if (upload.isCancelled || opts.isCancelled?.()) {
       return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
     }
@@ -1517,14 +1586,14 @@ async function autoSyncLocalFilesApi(opts: {
         error: upload.error || 'Failed to upload local audio to Gemini Files API',
       };
     }
-    uploadedFileName = upload.fileName || '';
 
+    const usedMime = upload.mimeType || mimeType;
     let activeModel = modelResolver.getModelUsed();
     let aligned = await alignFileUriWithGemini({
       apiKey,
       model: activeModel,
       fileUri: upload.fileUri,
-      mimeType: upload.mimeType || mimeType,
+      mimeType: usedMime,
       totalDur,
       lines,
       isCancelled: opts.isCancelled,
@@ -1537,7 +1606,7 @@ async function autoSyncLocalFilesApi(opts: {
         apiKey,
         model: activeModel,
         fileUri: upload.fileUri,
-        mimeType: upload.mimeType || mimeType,
+        mimeType: usedMime,
         totalDur,
         lines,
         isCancelled: opts.isCancelled,
@@ -1567,7 +1636,7 @@ async function autoSyncLocalFilesApi(opts: {
         totalLines: merged.totalLines,
         repeatedEvents: merged.repeatedEvents,
         errorCode: 'low_coverage',
-        error: `Only ${Math.round(merged.realCoverage * 100)}% of lyric lines could be matched to the audio (need ${Math.round(LOCAL_MIN_COVERAGE * 100)}%); previous lyrics kept`,
+        error: `Only ${Math.round(merged.realCoverage * 100)}% matched (sizeBytes=${upload.sizeBytes ?? 0}, mime=${usedMime}, raw="${aligned.rawSnippet || ''}")`,
       };
     }
 
