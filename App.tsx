@@ -138,7 +138,6 @@ import {
   startBackgroundLyricsIndexer,
   subscribeLyricsChanged,
 } from './src/services/lyrics';
-import { resolveYouTubeDirectAudioUrl } from './src/services/directDownloader';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -3105,71 +3104,7 @@ function AppInner() {
       return;
     }
 
-    const hasDirectNonYtStream = Boolean(
-      fresh.streamURL &&
-      /^https?:\/\//i.test(fresh.streamURL) &&
-      !/youtube\.com|youtu\.be/i.test(fresh.streamURL),
-    );
-    if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath && !hasDirectNonYtStream) {
-      if (!options?.forceOriginal) {
-        resolveYouTubeDirectAudioUrl(fresh)
-          .then((directAudioUrl) => {
-            if (ytResolveSeqRef.current !== seq) return;
-            if (directAudioUrl) {
-              playTrackRef.current?.({ ...fresh, streamURL: directAudioUrl }, list, options);
-              return;
-            }
-            if (list && list.length > 0) {
-              const i = list.findIndex((x) => x.id === fresh.id || x.id === track.id);
-              const resolvedIdx = i >= 0 ? i : 0;
-              const immediateQueue = i >= 0 ? [...list.slice(0, i), fresh, ...list.slice(i + 1)] : [fresh, ...list];
-              queueRef.current = immediateQueue;
-              idxRef.current = resolvedIdx;
-              setQueue(immediateQueue);
-              setCurrentIndex(resolvedIdx);
-            } else if (!queueRef.current.some((x) => x.id === fresh.id)) {
-              queueRef.current = [fresh];
-              idxRef.current = 0;
-              setQueue([fresh]);
-              setCurrentIndex(0);
-            }
-            NativeAudio.pause();
-            toggleGuardUntilRef.current = Date.now() + 550;
-            durationRef.current = 0;
-            currentTrackRef.current = null;
-            isPlayingRef.current = false;
-            setAudioDebug('');
-            setShowNowPlaying(false);
-            setCurrentTrack(null);
-            emitPlaybackTime(0);
-            setDuration(0);
-            setIsBuffering(false);
-            setIsPlaying(false);
-            setHapticsState('idle');
-            hapticsStateRef.current = 'idle';
-            setActiveYTTrack(fresh);
-            if (!silent) setYtExpanded(true);
-            InteractionManager.runAfterInteractions(() => {
-              if (list && list.length > 0 && ytResolveSeqRef.current === seq) {
-                const mapped = list.map(resolveTrack);
-                const mi = mapped.findIndex((x) => x.id === fresh.id);
-                const mIdx = mi >= 0 ? mi : 0;
-                queueRef.current = mapped;
-                idxRef.current = mIdx;
-                setQueue(mapped);
-                setCurrentIndex(mIdx);
-              }
-              schedulePlayCount(fresh);
-              persist((prev) => ({
-                ...prev,
-                recentlyPlayed: prependRecentlyPlayedFast(prev.recentlyPlayed, fresh),
-              }));
-            });
-          })
-          .catch(() => {});
-        return;
-      }
-
+    if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
       if (list && list.length > 0) {
         const i = list.findIndex((x) => x.id === fresh.id || x.id === track.id);
         const resolvedIdx = i >= 0 ? i : 0;
