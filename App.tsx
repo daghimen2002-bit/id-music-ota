@@ -792,13 +792,14 @@ const MiniProgressBar: React.FC<{ duration: number; accent: string }> = React.me
   return <View style={{ height: 2.5, backgroundColor: accent, width: `${pct}%` }} />;
 });
 
-const MemoTabPane: React.FC<{ active: boolean; children: React.ReactNode }> = React.memo(
-  ({ active, children }) => (
-    <View style={{ flex: 1, display: active ? 'flex' : 'none' }}>{children}</View>
-  ),
+const MemoTabPane: React.FC<{ active: boolean; mounted?: boolean; children: React.ReactNode }> = React.memo(
+  ({ active, mounted = true, children }) => {
+    if (!active && !mounted) return null;
+    return <View style={{ flex: 1, display: active ? 'flex' : 'none' }}>{children}</View>;
+  },
   (prev, next) => {
     // Never re-render inactive tabs when state changes elsewhere in AppInner
-    if (!prev.active && !next.active) return true;
+    if (!prev.active && !next.active && Boolean(prev.mounted) === Boolean(next.mounted)) return true;
     return false;
   },
 );
@@ -827,6 +828,10 @@ function AppInner() {
   const [tab, setTab] = useState<'home' | 'browse' | 'library' | 'search' | 'settings'>('home');
   const tabRef = useRef(tab);
   tabRef.current = tab;
+  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>(() => ({ home: true }));
+  const visitedTabsRef = useRef(visitedTabs);
+  visitedTabsRef.current = visitedTabs;
+  const tabCleanupTaskRef = useRef<ReturnType<typeof InteractionManager.runAfterInteractions> | null>(null);
 
   // Playback state
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
@@ -1096,13 +1101,21 @@ function AppInner() {
         const dir = (toIdx >= fromIdx ? 1 : -1) * (rtlNow ? -1 : 1);
         tabFadeAnim.setValue(0.92);
         tabSlideAnim.setValue(dir * 12);
+        if (!visitedTabsRef.current[targetTab]) {
+          setVisitedTabs((prev) => (prev[targetTab] ? prev : { ...prev, [targetTab]: true }));
+        }
         setTab(targetTab);
         Animated.parallel([
           iosSpring(tabFadeAnim, 1, IOS_SCREEN_SPRING),
           iosSpring(tabSlideAnim, 0, IOS_SCREEN_SPRING),
         ]).start();
 
-        requestAnimationFrame(() => {
+        if (tabCleanupTaskRef.current) {
+          tabCleanupTaskRef.current.cancel();
+          tabCleanupTaskRef.current = null;
+        }
+        tabCleanupTaskRef.current = InteractionManager.runAfterInteractions(() => {
+          tabCleanupTaskRef.current = null;
           lastScrollYRef.current = 0;
           if (tabBarCollapsedRef.current) setBottomBarCollapsed(false);
           if (headerCollapsedRef.current) setHeaderCollapsed(false);
@@ -1986,28 +1999,35 @@ function AppInner() {
     });
   }, [scheduleCloudPush]);
 
+  const lyricsDirtyRef = useRef(false);
   const persist = useCallback((updater: (prev: PersistedState) => PersistedState) => {
     setState((prev) => {
       const next = updater(prev);
+      if (next === prev) return prev;
       stateRef.current = next;
-      const { customLyrics: nextLyrics, ...rest } = next;
-      const rawFast = JSON.stringify(rest);
-      try { FastKV.set(STORE_KEY, rawFast); } catch {}
-      const lyricsChanged = nextLyrics !== prev.customLyrics;
-      if (lyricsChanged) {
-        try { FastKV.set(CUSTOM_LYRICS_KEY, JSON.stringify(nextLyrics || {})); } catch {}
+      if (next.customLyrics !== prev.customLyrics) {
+        lyricsDirtyRef.current = true;
       }
       if (kvWriteTimerRef.current) clearTimeout(kvWriteTimerRef.current);
       kvWriteTimerRef.current = setTimeout(() => {
         kvWriteTimerRef.current = null;
         InteractionManager.runAfterInteractions(() => {
           const { customLyrics: curLyrics, ...curRest } = stateRef.current;
-          NativeStorage.setItem(STORE_KEY, JSON.stringify(curRest));
-          if (lyricsChanged) {
-            NativeStorage.setItem(CUSTOM_LYRICS_KEY, JSON.stringify(curLyrics || {}));
+          try {
+            const rawFast = JSON.stringify(curRest);
+            try { FastKV.set(STORE_KEY, rawFast); } catch {}
+            NativeStorage.setItem(STORE_KEY, rawFast);
+          } catch {}
+          if (lyricsDirtyRef.current) {
+            lyricsDirtyRef.current = false;
+            try {
+              const rawLyrics = JSON.stringify(curLyrics || {});
+              try { FastKV.set(CUSTOM_LYRICS_KEY, rawLyrics); } catch {}
+              NativeStorage.setItem(CUSTOM_LYRICS_KEY, rawLyrics);
+            } catch {}
           }
         });
-      }, 600);
+      }, 180);
       if (cloudSessionRef.current) {
         scheduleCloudPush(next);
       }
@@ -3113,19 +3133,21 @@ function AppInner() {
       return;
     }
 
+    let deferredQueue: Track[] | null = null;
+    let deferredIdx = 0;
     if (list && list.length > 0) {
       const i = list.findIndex((x) => x.id === fresh.id || x.id === track.id);
       const resolvedIdx = i >= 0 ? i : 0;
       const immediateQueue = i >= 0 ? [...list.slice(0, i), fresh, ...list.slice(i + 1)] : [fresh, ...list];
       queueRef.current = immediateQueue;
       idxRef.current = resolvedIdx;
-      setQueue(immediateQueue);
-      setCurrentIndex(resolvedIdx);
+      deferredQueue = immediateQueue;
+      deferredIdx = resolvedIdx;
     } else if (!queueRef.current.some((x) => x.id === fresh.id)) {
       queueRef.current = [fresh];
       idxRef.current = 0;
-      setQueue([fresh]);
-      setCurrentIndex(0);
+      deferredQueue = [fresh];
+      deferredIdx = 0;
     }
 
     trackStartedAtRef.current = Date.now();
@@ -3157,14 +3179,19 @@ function AppInner() {
     });
 
     InteractionManager.runAfterInteractions(() => {
-      if (list && list.length > 0 && ytResolveSeqRef.current === seq) {
-        const mapped = list.map(resolveTrack);
-        const mi = mapped.findIndex((x) => x.id === fresh.id);
-        const mIdx = mi >= 0 ? mi : 0;
-        queueRef.current = mapped;
-        idxRef.current = mIdx;
-        setQueue(mapped);
-        setCurrentIndex(mIdx);
+      if (ytResolveSeqRef.current === seq) {
+        if (list && list.length > 0) {
+          const mapped = list.map(resolveTrack);
+          const mi = mapped.findIndex((x) => x.id === fresh.id);
+          const mIdx = mi >= 0 ? mi : 0;
+          queueRef.current = mapped;
+          idxRef.current = mIdx;
+          setQueue(mapped);
+          setCurrentIndex(mIdx);
+        } else if (deferredQueue) {
+          setQueue(deferredQueue);
+          setCurrentIndex(deferredIdx);
+        }
       }
       schedulePlayCount(fresh);
       persist((prev) => ({
@@ -6464,27 +6491,29 @@ function AppInner() {
   useEffect(() => {
     if (!hydrated) return;
     const t = setTimeout(() => {
-      try {
-        const snap = {
-          speedDial: speedDialTracks.slice(0, 27).map(compactTrackForSnapshot),
-          pins: pinnedTracks.map(compactTrackForSnapshot),
-          trendingTracks: trendingTracks.slice(0, 12).map(compactTrackForSnapshot),
-          trendingPlaylists: trendingPlaylists.slice(0, 8),
-          focusTracks: focusTracks.slice(0, 10).map(compactTrackForSnapshot),
-          artCache: exportArtworkCacheSnapshot(),
-        };
-        NativeStorage.setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snap)).catch(() => {});
+      InteractionManager.runAfterInteractions(() => {
+        try {
+          const snap = {
+            speedDial: speedDialTracks.slice(0, 27).map(compactTrackForSnapshot),
+            pins: pinnedTracks.map(compactTrackForSnapshot),
+            trendingTracks: trendingTracks.slice(0, 12).map(compactTrackForSnapshot),
+            trendingPlaylists: trendingPlaylists.slice(0, 8),
+            focusTracks: focusTracks.slice(0, 10).map(compactTrackForSnapshot),
+            artCache: exportArtworkCacheSnapshot(),
+          };
+          NativeStorage.setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snap)).catch(() => {});
 
-        const compactSD = speedDialTracks.slice(0, 27).map(compactTrackForSnapshot);
-        try { FastKV.set(FAST_SPEED_DIAL_KEY, JSON.stringify(compactSD)); } catch {}
-        const startupSnap = {
-          speedDial: compactSD,
-          recentlyPlayed: state.recentlyPlayed.slice(0, 30).map(compactTrackForSnapshot),
-          favorites: state.favorites.slice(0, 60).map(compactTrackForSnapshot),
-          offlineTracks: state.offlineTracks.slice(0, 120).map(compactTrackForSnapshot),
-        };
-        NativeStorage.setItem(STARTUP_SNAPSHOT_KEY, JSON.stringify(startupSnap)).catch(() => {});
-      } catch {}
+          const compactSD = speedDialTracks.slice(0, 27).map(compactTrackForSnapshot);
+          try { FastKV.set(FAST_SPEED_DIAL_KEY, JSON.stringify(compactSD)); } catch {}
+          const startupSnap = {
+            speedDial: compactSD,
+            recentlyPlayed: state.recentlyPlayed.slice(0, 30).map(compactTrackForSnapshot),
+            favorites: state.favorites.slice(0, 60).map(compactTrackForSnapshot),
+            offlineTracks: state.offlineTracks.slice(0, 120).map(compactTrackForSnapshot),
+          };
+          NativeStorage.setItem(STARTUP_SNAPSHOT_KEY, JSON.stringify(startupSnap)).catch(() => {});
+        } catch {}
+      });
     }, 1200);
     return () => clearTimeout(t);
   }, [hydrated, speedDialTracks, pinnedTracks, trendingTracks, trendingPlaylists, focusTracks, state.recentlyPlayed, state.favorites, state.offlineTracks]);
@@ -7716,7 +7745,7 @@ function AppInner() {
           </Animated.ScrollView>
         </MemoTabPane>
 
-        <MemoTabPane active={tab === 'browse'}>
+        <MemoTabPane active={tab === 'browse'} mounted={Boolean(visitedTabs.browse)}>
           <VideosTab
             isRTL={isRTL}
             accent={theme.accent}
@@ -7767,7 +7796,7 @@ function AppInner() {
           />
         </MemoTabPane>
 
-        <MemoTabPane active={tab === 'library'}>
+        <MemoTabPane active={tab === 'library'} mounted={Boolean(visitedTabs.library)}>
           <View
             {...libEdgePan.panHandlers}
             onLayout={(e) => { libEdgeWidthRef.current = e.nativeEvent.layout.width || 390; }}
@@ -8193,7 +8222,7 @@ function AppInner() {
           </View>
         </MemoTabPane>
 
-        <MemoTabPane active={tab === 'search'}>
+        <MemoTabPane active={tab === 'search'} mounted={Boolean(visitedTabs.search)}>
           <SafeAreaView style={{ flex: 1, paddingTop: Platform.OS === 'ios' ? 4 : 12 }}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
               {/* iOS 26 Morphing Liquid Glass Search Pill Bar */}
@@ -8699,7 +8728,7 @@ function AppInner() {
           </SafeAreaView>
         </MemoTabPane>
 
-        <MemoTabPane active={tab === 'settings'}>
+        <MemoTabPane active={tab === 'settings'} mounted={Boolean(visitedTabs.settings)}>
           <Animated.ScrollView
             ref={settingsScrollRef as any}
             onScroll={onNativeMainScroll}

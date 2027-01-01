@@ -997,8 +997,8 @@ export const MediaFetcherSection: React.FC<Props> = ({
             Alert.alert(
               'iD Music',
               isRTL
-                ? 'يتطلب المتصفح المدمج تثبيت نسخة التطبيق v2.5.6.'
-                : 'The built-in browser requires app version v2.5.6.',
+                ? 'يتطلب المتصفح المدمج تثبيت نسخة التطبيق v3.0.0.'
+                : 'The built-in browser requires app version v3.0.0.',
             );
           }
         }}

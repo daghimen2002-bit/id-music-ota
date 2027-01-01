@@ -37,8 +37,6 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     const { colors } = useAppTheme();
     const [rowW, setRowW] = useState(0);
     const [dragTab, setDragTab] = useState<TabId | null>(null);
-    const [optimisticTab, setOptimisticTab] = useState<TabId | null>(null);
-    const optimisticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const rowRef = useRef<View | null>(null);
     const rowWRef = useRef(0);
     const rowPageXRef = useRef<number | null>(null);
@@ -52,16 +50,6 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     isRTLRef.current = isRTL;
     activeTabRef.current = activeTab;
     onSelectRef.current = onSelectTab;
-
-    useEffect(() => {
-      if (optimisticTab && activeTab === optimisticTab) {
-        setOptimisticTab(null);
-        if (optimisticTimerRef.current) {
-          clearTimeout(optimisticTimerRef.current);
-          optimisticTimerRef.current = null;
-        }
-      }
-    }, [activeTab, optimisticTab]);
 
     const dropletX = useRef(new Animated.Value(0)).current;
     const dropletScaleX = useRef(new Animated.Value(1)).current;
@@ -77,7 +65,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
     }).current;
     const settingsRot = useRef(new Animated.Value(0)).current;
     const prevTabAnimRef = useRef<TabId>(activeTab);
-    const effectiveTab = optimisticTab || activeTab;
+    const effectiveTab = activeTab;
 
     useEffect(() => {
       if (prevTabAnimRef.current === effectiveTab) return;
@@ -285,7 +273,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
       }),
     ).current;
 
-    const highlightedTab = dragTab || optimisticTab || activeTab;
+    const highlightedTab = dragTab || activeTab;
     const { itemW } = getInnerMetrics(rowW);
 
     return (
@@ -382,9 +370,8 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
               onPressIn={() => triggerTapHaptic()}
               onPress={() => {
                 if (id !== activeTabRef.current) {
-                  setOptimisticTab(id);
-                  if (optimisticTimerRef.current) clearTimeout(optimisticTimerRef.current);
-                  optimisticTimerRef.current = setTimeout(() => setOptimisticTab(null), 500);
+                  lastDropletTabRef.current = id;
+                  animateDropletTo(id, true);
                 }
                 onSelectRef.current(id);
               }}
