@@ -742,8 +742,15 @@ function findMatchingOfflineTrack(t: Track, offlineTracks: Track[]): Track | und
   });
 }
 
+function isEphemeralYtTempPath(p?: string): boolean {
+  return typeof p === 'string' && /\/yt_tmp_[^/]+$/i.test(p);
+}
+
 function prependRecentlyPlayedFast(prevList: Track[], item: Track): Track[] {
-  const entry: Track = { ...item, playedAt: Date.now() } as Track;
+  const cleanItem = isEphemeralYtTempPath(item.localPath)
+    ? { ...item, localPath: undefined, isOffline: false }
+    : item;
+  const entry: Track = { ...cleanItem, playedAt: Date.now() } as Track;
   const itemId = item.id;
   const itemYtId = item.youtubeVideoId;
   const filtered = prevList.filter((x) => {
@@ -761,6 +768,7 @@ const PLAYBACK_RESUME_KEY = 'idmusic_playback_resume_v1';
 
 function compactTrackForSnapshot(t: Track): Track {
   const safeArt = t.artworkURL && !/^data:/i.test(t.artworkURL) ? t.artworkURL : undefined;
+  const safeLocalPath = isEphemeralYtTempPath(t.localPath) ? undefined : t.localPath;
   return {
     id: t.id,
     title: t.title,
@@ -774,10 +782,10 @@ function compactTrackForSnapshot(t: Track): Track {
     youtubeVideoId: t.youtubeVideoId,
     externalURL: t.externalURL,
     localFileName: t.localFileName,
-    localPath: t.localPath,
+    localPath: safeLocalPath,
     folderId: t.folderId,
     addedAt: t.addedAt,
-    isOffline: t.isOffline,
+    isOffline: safeLocalPath ? t.isOffline : false,
   };
 }
 
@@ -3002,15 +3010,9 @@ function AppInner() {
       }
       return { ...baseMerged, isOffline: Boolean(baseMerged.localPath) };
     }
-    // Not physically downloaded on this device: strip any stale local paths so playback ALWAYS streams online
-    // (except freshly created session temp audio cache files yt_tmp_<id>.m4a used for background playback)
-    const { localPath: rawLocalPath, localFileName: _lf, filePath: _fp, ...onlineOnly } = t as Track & { filePath?: string };
-    const isSessionTempYt = typeof rawLocalPath === 'string' && /\/yt_tmp_[^/]+$/i.test(rawLocalPath);
-    return {
-      ...onlineOnly,
-      ...(isSessionTempYt ? { localPath: rawLocalPath } : {}),
-      isOffline: false,
-    };
+    // Not physically downloaded on this device: strip any stale local paths so playback ALWAYS resolves cleanly
+    const { localPath: _lp, localFileName: _lf, filePath: _fp, ...onlineOnly } = t as Track & { filePath?: string };
+    return { ...onlineOnly, isOffline: false };
   }, []);
 
   const openExternalDownloaderForTrack = useCallback((tr: Track, deferForModalDismiss = false) => {
@@ -3116,7 +3118,7 @@ function AppInner() {
       return;
     }
 
-    if (fresh.source === 'youtube' && fresh.youtubeVideoId && !fresh.localPath) {
+    if (!fresh.localPath && fresh.youtubeVideoId && (fresh.source === 'youtube' || (!fresh.streamURL && !fresh.downloadURL))) {
       if (!options?.forceOriginal) {
         NativeAudio.pause();
         setActiveYTTrack(null);

@@ -435,8 +435,8 @@ export async function cacheYouTubeAudioTemp(
   const existing = tempYtAudioCache.get(vid);
   if (existing) {
     try {
-      const ok = NativeFileSystem.fileExists
-        ? await NativeFileSystem.fileExists(existing.replace(/^file:\/\//i, ''))
+      const ok = NativeFileSystem.exists
+        ? await NativeFileSystem.exists(existing.replace(/^file:\/\//i, ''))
         : true;
       if (ok) return existing;
     } catch {}
