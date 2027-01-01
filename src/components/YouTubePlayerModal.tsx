@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Animated,
   Easing,
   PanResponder,
@@ -264,10 +265,37 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
     };
   }, []);
 
+  // True only when the user explicitly tapped Pause; reset on Play / new track.
+  const userPausedRef = useRef(false);
+  const lastVidRef = useRef('');
+  if (lastVidRef.current !== (track?.youtubeVideoId || '')) {
+    lastVidRef.current = track?.youtubeVideoId || '';
+    userPausedRef.current = false;
+  }
+
   const sendCmd = (cmd: string) => {
     cmdSeqRef.current += 1;
     setCommand(`${cmdSeqRef.current}|${cmd}`);
   };
+
+  // Keep audio alive when iOS tries to pause on background/inactive (no reload, no handoff).
+  useEffect(() => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const sub = AppState.addEventListener('change', (next) => {
+      timers.splice(0).forEach(clearTimeout);
+      if (next !== 'background' && next !== 'inactive') return;
+      if (userPausedRef.current) return;
+      [0, 80, 250, 600].forEach((ms) => {
+        timers.push(setTimeout(() => {
+          if (!userPausedRef.current && AppState.currentState !== 'active') sendCmd('play');
+        }, ms));
+      });
+    });
+    return () => {
+      timers.forEach(clearTimeout);
+      sub.remove();
+    };
+  }, []);
 
   const fadeOutPoster = () => {
     Animated.timing(posterOpacity, {
@@ -449,10 +477,12 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
   const togglePlayPause = () => {
     if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
     if (isYTPlaying) {
+      userPausedRef.current = true;
       setIsYTPlaying(false);
       setIsYTAdvancing(false);
       sendCmd('pause');
     } else {
+      userPausedRef.current = false;
       setIsYTPlaying(true);
       sendCmd('play');
     }
