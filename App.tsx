@@ -3890,22 +3890,24 @@ function AppInner() {
         setCloudMsg(null);
         try {
           const accessToken = decodeURIComponent(tokenMatch[1]);
-          const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-            headers: { Authorization: `Bearer ${accessToken}` },
+          const sesRes = await fetch(`${SYNC_BASE_URL}/api/auth/session`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accessToken }),
           });
-          if (!userRes.ok) {
-            throw new Error(`HTTP ${userRes.status}`);
+          if (!sesRes.ok) {
+            throw new Error(`HTTP ${sesRes.status}`);
           }
-          const info = await userRes.json();
-          if (!info?.sub) {
-            throw new Error('Missing Google user profile');
+          const sesJson = await sesRes.json();
+          if (!sesJson?.ok || !sesJson?.sessionToken || !sesJson?.user?.uid) {
+            throw new Error(sesJson?.error || 'Could not create permanent session');
           }
           const ses: CloudSession = {
-            uid: String(info.sub),
-            email: String(info.email || ''),
-            displayName: String(info.name || info.email || 'Google User'),
-            photoURL: info.picture ? String(info.picture) : undefined,
-            idToken: accessToken,
+            uid: String(sesJson.user.uid),
+            email: String(sesJson.user.email || ''),
+            displayName: String(sesJson.user.name || sesJson.user.email || 'Google User'),
+            photoURL: sesJson.user.picture ? String(sesJson.user.picture) : undefined,
+            idToken: String(sesJson.sessionToken),
             refreshToken: '',
           };
           saveCloudSession(ses);
@@ -8564,6 +8566,14 @@ function AppInner() {
                       <SpringPressable
                         pressScale={0.94}
                         onPress={async () => {
+                          const tok = cloudSession?.idToken;
+                          if (tok && tok.startsWith('idm_')) {
+                            fetch(`${SYNC_BASE_URL}/api/auth/logout`, {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                              body: JSON.stringify({ sessionToken: tok }),
+                            }).catch(() => {});
+                          }
                           await saveCloudSession(null);
                           setCloudSession(null);
                           setCloudMsg(null);
