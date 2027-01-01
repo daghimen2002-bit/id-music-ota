@@ -1529,11 +1529,8 @@ function AppInner() {
 
   // Google Sign-In & Cloud History Sync state
   const [cloudSession, setCloudSession] = useState<CloudSession | null>(null);
-  const [pairingCode, setPairingCode] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudMsg, setCloudMsg] = useState<string | null>(null);
-  const [awaitingGoogleAuth, setAwaitingGoogleAuth] = useState(false);
-  const lastTriedCodeRef = useRef('');
   const cloudAuthBusyRef = useRef(false);
   const syncTimerRef = useRef<any>(null);
   const [syncedPromptTrack, setSyncedPromptTrack] = useState<Track | null>(null);
@@ -3457,67 +3454,6 @@ function AppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const completeGoogleCodeLogin = useCallback(
-    async (rawCode: string) => {
-      const clean = rawCode.replace(/\D/g, '');
-      if (clean.length !== 6 || cloudAuthBusyRef.current) return;
-      cloudAuthBusyRef.current = true;
-      setCloudBusy(true);
-      setCloudMsg(null);
-      try {
-        const ses = await exchangePairingCode(clean);
-        setCloudSession(ses);
-        setPairingCode('');
-        setAwaitingGoogleAuth(false);
-        const synced = await reconcileAndSyncCloud(ses, true);
-        setCloudMsg(
-          synced && synced.queuedCount > 0
-            ? isRTL
-              ? `تم ربط حساب Google — جاري تنزيل ${synced.queuedCount} أغنية محلياً ✓`
-              : `Signed in — downloading ${synced.queuedCount} track(s) locally ✓`
-            : isRTL
-            ? 'تم تسجيل الدخول بحساب Google ✓'
-            : 'Signed in with Google ✓',
-        );
-      } catch (e: any) {
-        setCloudMsg(e?.message || (isRTL ? 'الرمز غير صالح أو منتهي الصلاحية' : 'Invalid or expired code'));
-      } finally {
-        cloudAuthBusyRef.current = false;
-        setCloudBusy(false);
-      }
-    },
-    [isRTL, reconcileAndSyncCloud],
-  );
-
-  // Auto-detect 6-digit verification code from clipboard when returning from Google Sign-In or Drive re-auth
-  useEffect(() => {
-    if (!awaitingGoogleAuth) return;
-    let cancelled = false;
-    const tryClipboard = async () => {
-      if (cancelled || cloudAuthBusyRef.current) return;
-      try {
-        const clip = await Clipboard.getString();
-        const m = clip ? /^\s*(\d{6})\s*$/.exec(clip) || /\b(\d{6})\b/.exec(clip) : null;
-        const code = m?.[1];
-        if (code && code !== lastTriedCodeRef.current) {
-          lastTriedCodeRef.current = code;
-          setPairingCode(code);
-          await completeGoogleCodeLogin(code);
-        }
-      } catch {}
-    };
-    tryClipboard();
-    const timer = setInterval(tryClipboard, 1200);
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') tryClipboard();
-    });
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-      sub.remove();
-    };
-  }, [awaitingGoogleAuth, cloudSession, completeGoogleCodeLogin]);
-
   // Auto-pull & merge across devices when app comes to foreground (throttled to once per 30s)
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
@@ -3935,16 +3871,67 @@ function AppInner() {
         }
         return;
       }
-      // Handle idmusic://pair?code=XXXXXX, idmusic://auth?code=XXXXXX, idmusic://login?code=XXXXXX, /pair/XXXXXX
-      const codeMatch = rawUrl.match(/[?&](?:code|pair_code)=(\d{6})\b|\/(?:pair|auth|login)\/(\d{6})\b/i);
-      const code = codeMatch?.[1] || codeMatch?.[2] || '';
-      if (code && code.length === 6 && lastTriedCodeRef.current !== code) {
-        lastTriedCodeRef.current = code;
-        setPairingCode(code);
-        await completeGoogleCodeLogin(code);
+      // Handle idmusic://drive-auth#access_token=... or ?access_token=...
+      if (/^idmusic:\/\/drive-auth/i.test(rawUrl)) {
+        const tokenMatch = rawUrl.match(/[#?&]access_token=([^&]+)/i);
+        const errMatch = rawUrl.match(/[#?&]error=([^&]+)/i);
+        if (!tokenMatch?.[1]) {
+          if (errMatch?.[1]) {
+            let errText = errMatch[1];
+            try { errText = decodeURIComponent(errText); } catch {}
+            setCloudMsg(isRTL ? `فشل تسجيل الدخول: ${errText}` : `Sign-in failed: ${errText}`);
+            showToast(isRTL ? 'فشل تسجيل الدخول عبر Google' : 'Google sign-in failed');
+          }
+          return;
+        }
+        if (cloudAuthBusyRef.current) return;
+        cloudAuthBusyRef.current = true;
+        setCloudBusy(true);
+        setCloudMsg(null);
+        try {
+          const accessToken = decodeURIComponent(tokenMatch[1]);
+          const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (!userRes.ok) {
+            throw new Error(`HTTP ${userRes.status}`);
+          }
+          const info = await userRes.json();
+          if (!info?.sub) {
+            throw new Error('Missing Google user profile');
+          }
+          const ses: CloudSession = {
+            uid: String(info.sub),
+            email: String(info.email || ''),
+            displayName: String(info.name || info.email || 'Google User'),
+            photoURL: info.picture ? String(info.picture) : undefined,
+            idToken: accessToken,
+            refreshToken: '',
+          };
+          saveCloudSession(ses);
+          setCloudSession(ses);
+          const synced = await reconcileAndSyncCloud(ses, true);
+          const msg =
+            synced && synced.queuedCount > 0
+              ? isRTL
+                ? `تم ربط حساب Google — جاري تنزيل ${synced.queuedCount} أغنية محلياً ✓`
+                : `Signed in — downloading ${synced.queuedCount} track(s) locally ✓`
+              : isRTL
+              ? 'تم تسجيل الدخول بحساب Google ✓'
+              : 'Signed in with Google ✓';
+          setCloudMsg(msg);
+          showToast(isRTL ? 'تم تسجيل الدخول بحساب Google ✓' : 'Signed in with Google ✓');
+        } catch (e: any) {
+          setCloudMsg(e?.message || (isRTL ? 'تعذر إكمال تسجيل الدخول عبر Google' : 'Could not complete Google sign-in'));
+          showToast(isRTL ? 'فشل تسجيل الدخول عبر Google' : 'Google sign-in failed');
+        } finally {
+          cloudAuthBusyRef.current = false;
+          setCloudBusy(false);
+        }
+        return;
       }
     },
-    [completeGoogleCodeLogin, consumeIncomingItems, reconcileAndSyncCloud, showToast],
+    [consumeIncomingItems, isRTL, reconcileAndSyncCloud, showToast],
   );
 
   useEffect(() => {
@@ -8601,9 +8588,16 @@ function AppInner() {
                       disabled={cloudBusy}
                       onPress={() => {
                         setCloudMsg(null);
-                        lastTriedCodeRef.current = '';
-                        setAwaitingGoogleAuth(true);
-                        NativeStorage.openInAppBrowser(`${SYNC_BASE_URL}/auth`);
+                        const authUrl =
+                          'https://accounts.google.com/o/oauth2/v2/auth' +
+                          '?client_id=126148816930-0juniq9sv050hqa1bsf71hlcvamictpg.apps.googleusercontent.com' +
+                          '&redirect_uri=' + encodeURIComponent('https://daghimen2002-bit.github.io/id-music-updates/ota/v3/drive-callback.html') +
+                          '&response_type=token' +
+                          '&scope=' + encodeURIComponent('openid email profile') +
+                          '&prompt=select_account';
+                        Linking.openURL(authUrl).catch(() => {
+                          setCloudMsg(isRTL ? 'تعذر فتح المتصفح' : 'Could not open browser');
+                        });
                       }}
                       style={{
                         backgroundColor: isDark ? '#FFFFFF' : '#111111',
@@ -8628,43 +8622,6 @@ function AppInner() {
                       </Text>
                     </SpringPressable>
                   </>
-                )}
-                {awaitingGoogleAuth && !cloudBusy && (
-                  <View style={{ gap: 8 }}>
-                    <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                      <ActivityIndicator size="small" color={theme.accent} />
-                      <Text style={{ color: colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
-                        {isRTL ? 'انسخ الرمز للاتصال تلقائياً أو أدخله هنا' : 'Copy the code to connect automatically or enter it below'}
-                      </Text>
-                    </View>
-                    <TextInput
-                      value={pairingCode}
-                      onChangeText={(txt) => {
-                        const digits = txt.replace(/\D/g, '').slice(0, 6);
-                        setPairingCode(digits);
-                        if (digits.length === 6) {
-                          lastTriedCodeRef.current = digits;
-                          completeGoogleCodeLogin(digits);
-                        }
-                      }}
-                      placeholder="• • • • • •"
-                      placeholderTextColor={colors.placeholder}
-                      keyboardType="number-pad"
-                      textContentType="oneTimeCode"
-                      maxLength={6}
-                      style={[
-                        styles.input,
-                        {
-                          backgroundColor: colors.inputBg,
-                          color: colors.text,
-                          textAlign: 'center',
-                          letterSpacing: 6,
-                          fontSize: 17,
-                          fontWeight: '800',
-                        },
-                      ]}
-                    />
-                  </View>
                 )}
                 {cloudMsg && (
                   <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 12.5, fontWeight: '600', textAlign: isRTL ? 'right' : 'left' }}>

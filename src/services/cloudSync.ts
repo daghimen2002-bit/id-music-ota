@@ -3,7 +3,7 @@ import { NativeKeychain } from './nativeV3';
 import type { PersistedState, Track } from '../types';
 import type { CloudLrcEntry, CloudOffsetEntry } from './lyrics';
 
-export const SYNC_BASE_URL = 'https://id-music-sync-624204247249.europe-west2.run.app';
+export const SYNC_BASE_URL = 'https://id-music-sync-451615249860.europe-west1.run.app';
 const AUTH_KEY = 'idmusic_cloud_auth_v1';
 const KEYCHAIN_DRIVE_TOKENS_KEY = 'idmusic_drive_oauth_tokens_v1';
 
@@ -88,7 +88,7 @@ export async function loadCloudSession(): Promise<CloudSession | null> {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as CloudSession;
-    return parsed?.uid && parsed?.refreshToken ? parsed : null;
+    return parsed?.uid && (parsed?.refreshToken || parsed?.idToken) ? parsed : null;
   } catch {
     return null;
   }
