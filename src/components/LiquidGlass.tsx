@@ -13,6 +13,7 @@ import {
 import LinearGradient from 'react-native-linear-gradient';
 import { IDBlurView } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
+import { IOS_PRESS_SPRING, iosSpring } from '../utils/iosPhysics';
 
 export type LiquidGlassVariant = 'backdrop' | 'sheet' | 'card' | 'pill';
 
@@ -277,33 +278,21 @@ interface SpringPressableProps extends Omit<PressableProps, 'style'> {
 }
 
 /**
- * 60fps native-driver spring press feedback (scale: 1 -> 0.97) for cards,
+ * 60/120fps native-driver spring press feedback (scale: 1 -> 0.965) for cards,
  * rows, and glass pill buttons.
  */
 export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
-  ({ style, pressScale = 0.97, haptic = true, onPressIn, onPressOut, children, ...rest }) => {
+  ({ style, pressScale = 0.965, haptic = true, onPressIn, onPressOut, children, ...rest }) => {
     const scale = useRef(new Animated.Value(1)).current;
 
     const handleIn: PressableProps['onPressIn'] = (e) => {
       if (haptic) triggerTapHaptic();
-      Animated.spring(scale, {
-        toValue: pressScale,
-        damping: 18,
-        stiffness: 340,
-        mass: 0.6,
-        useNativeDriver: true,
-      }).start();
+      iosSpring(scale, pressScale, IOS_PRESS_SPRING).start();
       onPressIn?.(e);
     };
 
     const handleOut: PressableProps['onPressOut'] = (e) => {
-      Animated.spring(scale, {
-        toValue: 1,
-        damping: 15,
-        stiffness: 260,
-        mass: 0.6,
-        useNativeDriver: true,
-      }).start();
+      iosSpring(scale, 1, IOS_PRESS_SPRING).start();
       onPressOut?.(e);
     };
 

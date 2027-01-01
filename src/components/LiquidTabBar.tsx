@@ -18,6 +18,7 @@ import {
 import { useAppTheme } from '../theme/ThemeContext';
 import { NativeHaptics } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
+import { IOS_PILL_SPRING, IOS_PRESS_SPRING, iosSpring } from '../utils/iosPhysics';
 
 export type TabId = 'home' | 'browse' | 'library' | 'search' | 'settings';
 const TABS: TabId[] = ['home', 'browse', 'library', 'search', 'settings'];
@@ -88,19 +89,19 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
         Animated.parallel([
           Animated.sequence([
             Animated.timing(settingsRot, { toValue: 1, duration: 180, useNativeDriver: true }),
-            Animated.spring(settingsRot, { toValue: 0, damping: 14, stiffness: 220, mass: 0.7, useNativeDriver: true }),
+            iosSpring(settingsRot, 0, IOS_PILL_SPRING),
           ]),
-          Animated.spring(sc, { toValue: 1, damping: 12, stiffness: 260, mass: 0.6, useNativeDriver: true }),
+          iosSpring(sc, 1, IOS_PRESS_SPRING),
         ]).start();
       } else if (effectiveTab === 'search') {
-        sc.setValue(0.9);
+        sc.setValue(0.92);
         Animated.sequence([
-          Animated.timing(sc, { toValue: 1.18, duration: 110, useNativeDriver: true }),
-          Animated.spring(sc, { toValue: 1, damping: 14, stiffness: 260, mass: 0.6, useNativeDriver: true }),
+          Animated.timing(sc, { toValue: 1.12, duration: 95, useNativeDriver: true }),
+          iosSpring(sc, 1, IOS_PRESS_SPRING),
         ]).start();
       } else {
-        sc.setValue(0.86);
-        Animated.spring(sc, { toValue: 1, damping: 12, stiffness: 280, mass: 0.58, useNativeDriver: true }).start();
+        sc.setValue(0.92);
+        iosSpring(sc, 1, IOS_PRESS_SPRING).start();
       }
     }, [effectiveTab, iconScales, settingsRot]);
 
@@ -139,74 +140,44 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
         Animated.sequence([
           Animated.parallel([
             Animated.timing(dropletScaleX, {
-              toValue: 1.14,
-              duration: 85,
+              toValue: 1.12,
+              duration: 75,
               useNativeDriver: true,
             }),
             Animated.timing(dropletScaleY, {
-              toValue: 1.09,
-              duration: 85,
+              toValue: 1.07,
+              duration: 75,
               useNativeDriver: true,
             }),
             Animated.timing(dropletLift, {
               toValue: 0.65,
-              duration: 85,
+              duration: 75,
               useNativeDriver: true,
             }),
           ]),
           Animated.parallel([
-            Animated.spring(dropletScaleX, {
-              toValue: 1,
-              damping: 18,
-              stiffness: 260,
-              mass: 0.68,
-              useNativeDriver: true,
-            }),
-            Animated.spring(dropletScaleY, {
-              toValue: 1,
-              damping: 18,
-              stiffness: 260,
-              mass: 0.68,
-              useNativeDriver: true,
-            }),
+            iosSpring(dropletScaleX, 1, IOS_PILL_SPRING),
+            iosSpring(dropletScaleY, 1, IOS_PILL_SPRING),
             Animated.timing(dropletLift, {
               toValue: 0,
-              duration: 160,
+              duration: 150,
               useNativeDriver: true,
             }),
           ]),
         ]).start();
       } else {
         Animated.parallel([
-          Animated.spring(dropletScaleX, {
-            toValue: 1,
-            damping: 18,
-            stiffness: 260,
-            mass: 0.7,
-            useNativeDriver: true,
-          }),
-          Animated.spring(dropletScaleY, {
-            toValue: 1,
-            damping: 18,
-            stiffness: 260,
-            mass: 0.7,
-            useNativeDriver: true,
-          }),
+          iosSpring(dropletScaleX, 1, IOS_PILL_SPRING),
+          iosSpring(dropletScaleY, 1, IOS_PILL_SPRING),
           Animated.timing(dropletLift, {
             toValue: 0,
-            duration: 150,
+            duration: 140,
             useNativeDriver: true,
           }),
         ]).start();
       }
 
-      Animated.spring(dropletX, {
-        toValue: targetX,
-        damping: 20,
-        stiffness: 280,
-        mass: 0.7,
-        useNativeDriver: true,
-      }).start();
+      iosSpring(dropletX, targetX, IOS_PILL_SPRING).start();
     };
 
     const lastDropletTabRef = useRef<TabId>(activeTab);

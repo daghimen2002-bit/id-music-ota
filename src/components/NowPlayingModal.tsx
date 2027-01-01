@@ -26,6 +26,7 @@ import { Artwork } from './Artwork';
 import { LiquidGlassLayer } from './LiquidGlass';
 import { LiveEqOverlay } from './LiveEqOverlay';
 import { MarqueeText } from './MarqueeText';
+import { IOS_PRESS_SPRING, IOS_SCREEN_SPRING, IOS_SHEET_SPRING, iosSpring } from '../utils/iosPhysics';
 import { setActiveLyricTimestamps } from '../services/audioEnergy';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { GeminiLyricsModal } from './GeminiLyricsModal';
@@ -863,14 +864,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
     }
     panelAnim.stopAnimation();
     panelAnim.setValue(0.05);
-    Animated.spring(panelAnim, {
-      toValue: 1,
-      damping: 28,
-      stiffness: 280,
-      mass: 0.78,
-      isInteraction: false,
-      useNativeDriver: true,
-    }).start();
+    iosSpring(panelAnim, 1, IOS_SCREEN_SPRING, { isInteraction: false }).start();
   }, [panel, panelAnim]);
 
   useEffect(() => {
@@ -911,16 +905,11 @@ const NowPlayingModalInner: React.FC<Props> = ({
     if (closingRef.current) return;
     closingRef.current = true;
     Keyboard.dismiss();
-    Animated.spring(sheetAnim, {
-      toValue: 0,
+    iosSpring(sheetAnim, 0, IOS_SHEET_SPRING, {
       velocity: Math.max(0.4, Math.min(3.5, Math.abs(vel))),
-      damping: 28,
-      stiffness: 280,
-      mass: 0.78,
       overshootClamping: true,
       restDisplacementThreshold: 0.015,
       restSpeedThreshold: 0.015,
-      useNativeDriver: true,
     }).start(() => {
       dragY.setValue(0);
       setMounted(false);
@@ -935,26 +924,16 @@ const NowPlayingModalInner: React.FC<Props> = ({
       dragY.setValue(0);
       setMounted(true);
       sheetAnim.setValue(0);
-      Animated.spring(sheetAnim, {
-        toValue: 1,
-        damping: 28,
-        stiffness: 280,
-        mass: 0.8,
+      iosSpring(sheetAnim, 1, IOS_SHEET_SPRING, {
         restDisplacementThreshold: 0.008,
         restSpeedThreshold: 0.008,
-        useNativeDriver: true,
       }).start();
     } else if (mounted && !closingRef.current) {
       closingRef.current = true;
-      Animated.spring(sheetAnim, {
-        toValue: 0,
-        damping: 28,
-        stiffness: 280,
-        mass: 0.78,
+      iosSpring(sheetAnim, 0, IOS_SHEET_SPRING, {
         overshootClamping: true,
         restDisplacementThreshold: 0.015,
         restSpeedThreshold: 0.015,
-        useNativeDriver: true,
       }).start(() => {
         dragY.setValue(0);
         setMounted(false);
@@ -976,21 +955,11 @@ const NowPlayingModalInner: React.FC<Props> = ({
         if (g.dy > 65 || g.vy > 0.48) {
           handleDismissAnimated(g.vy);
         } else {
-          Animated.spring(dragY, {
-            toValue: 0,
-            damping: 28,
-            stiffness: 280,
-            useNativeDriver: true,
-          }).start();
+          iosSpring(dragY, 0, IOS_SHEET_SPRING).start();
         }
       },
       onPanResponderTerminate: () => {
-        Animated.spring(dragY, {
-          toValue: 0,
-          damping: 28,
-          stiffness: 280,
-          useNativeDriver: true,
-        }).start();
+        iosSpring(dragY, 0, IOS_SHEET_SPRING).start();
       },
     }),
   ).current;
@@ -1197,13 +1166,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
       toolsSheetDragY.setValue(0);
       setShowToolsBar(true);
       toolsAnim.setValue(0);
-      Animated.spring(toolsAnim, {
-        toValue: 1,
-        useNativeDriver: true,
-        damping: 24,
-        stiffness: 280,
-        mass: 0.75,
-      }).start();
+      iosSpring(toolsAnim, 1, IOS_SHEET_SPRING).start();
     } else {
       Animated.timing(toolsAnim, {
         toValue: 0,
@@ -1228,35 +1191,18 @@ const NowPlayingModalInner: React.FC<Props> = ({
         if (g.dy > 60 || g.vy > 0.45) {
           toggleToolsBar(false);
         } else {
-          Animated.spring(toolsSheetDragY, {
-            toValue: 0,
-            damping: 22,
-            stiffness: 280,
-            useNativeDriver: true,
-          }).start();
+          iosSpring(toolsSheetDragY, 0, IOS_SHEET_SPRING).start();
         }
       },
     }),
   ).current;
 
   const pressSpringIn = (val: Animated.Value, toValue = 0.84) => {
-    Animated.spring(val, {
-      toValue,
-      damping: 20,
-      stiffness: 420,
-      mass: 0.5,
-      useNativeDriver: true,
-    }).start();
+    iosSpring(val, toValue, IOS_PRESS_SPRING).start();
   };
 
   const pressSpringOut = (val: Animated.Value) => {
-    Animated.spring(val, {
-      toValue: 1,
-      damping: 16,
-      stiffness: 320,
-      mass: 0.6,
-      useNativeDriver: true,
-    }).start();
+    iosSpring(val, 1, IOS_PRESS_SPRING).start();
   };
 
   const triggerFavPop = () => {
@@ -1640,19 +1586,14 @@ const NowPlayingModalInner: React.FC<Props> = ({
         } else if (g.dy > 115 || g.vy > 0.65) {
           handleDismissRef.current(g.vy);
         } else {
-          Animated.spring(dragY, {
-            toValue: 0,
-            damping: 28,
-            stiffness: 280,
-            useNativeDriver: true,
-          }).start();
+          iosSpring(dragY, 0, IOS_SHEET_SPRING).start();
         }
       },
       onPanResponderTerminate: () => {
         Animated.parallel([
-          Animated.spring(artSwipeX, { toValue: 0, damping: 24, stiffness: 280, useNativeDriver: true }),
-          Animated.spring(artRubberScale, { toValue: 1, damping: 22, stiffness: 280, useNativeDriver: true }),
-          Animated.spring(dragY, { toValue: 0, damping: 28, stiffness: 280, useNativeDriver: true }),
+          iosSpring(artSwipeX, 0, IOS_SCREEN_SPRING),
+          iosSpring(artRubberScale, 1, IOS_PRESS_SPRING),
+          iosSpring(dragY, 0, IOS_SHEET_SPRING),
         ]).start();
       },
     }),
@@ -1873,9 +1814,21 @@ const NowPlayingModalInner: React.FC<Props> = ({
     }),
     dragY,
   );
-  const overlayOpacity = sheetAnim.interpolate({
-    inputRange: [0, 0.35, 1],
-    outputRange: [0, 0.94, 1],
+  const overlayOpacity = Animated.multiply(
+    sheetAnim.interpolate({
+      inputRange: [0, 0.35, 1],
+      outputRange: [0, 0.94, 1],
+    }),
+    dragY.interpolate({
+      inputRange: [0, winH * 0.55],
+      outputRange: [1, 0.45],
+      extrapolate: 'clamp',
+    }),
+  );
+  const sheetDragScale = dragY.interpolate({
+    inputRange: [-60, 0, winH * 0.5],
+    outputRange: [1.012, 1, 0.945],
+    extrapolate: 'clamp',
   });
   const panelTranslateY = panelAnim.interpolate({
     inputRange: [0, 1],
@@ -1892,7 +1845,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
         styles.modalHost,
         {
           opacity: overlayOpacity,
-          transform: [{ translateY: overlayTranslateY }],
+          transform: [{ translateY: overlayTranslateY }, { scale: sheetDragScale }],
         },
       ]}>
       <View style={styles.root}>

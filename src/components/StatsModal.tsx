@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  InteractionManager,
   Modal,
   SafeAreaView,
   ScrollView,
@@ -58,9 +59,11 @@ export const StatsModal: React.FC<Props> = ({
   });
 
   useEffect(() => {
-    if (visible) {
+    if (!visible) return;
+    const task = InteractionManager.runAfterInteractions(() => {
       loadListeningStats().then(setStats).catch(() => {});
-    }
+    });
+    return () => task.cancel();
   }, [visible]);
 
   if (!visible) return null;

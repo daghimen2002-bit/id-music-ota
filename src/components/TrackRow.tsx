@@ -7,6 +7,7 @@ import { cleanTrackTitle, fmtTime, type Track } from '../types';
 import { useAppTheme } from '../theme/ThemeContext';
 import { IDVideoCoverNativeView, NativeHaptics } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
+import { IOS_PRESS_SPRING, IOS_SCREEN_SPRING, iosSpring } from '../utils/iosPhysics';
 
 let activeSwipeClose: (() => void) | null = null;
 
@@ -64,6 +65,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
   onDelete,
 }) => {
   const { colors, isDark } = useAppTheme();
+  const pressScale = useRef(new Animated.Value(1)).current;
   const shouldStagger = typeof staggerIndex === 'number' && staggerIndex >= 0 && staggerIndex < 10;
   const enterOpacity = useRef(new Animated.Value(shouldStagger ? 0 : 1)).current;
   const enterY = useRef(new Animated.Value(shouldStagger ? 10 : 0)).current;
@@ -120,13 +122,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
     swipeOpenRef.current = open;
     setSwipeOpen(open);
     const target = open ? (isRTLRef.current ? maxRevealRef.current : -maxRevealRef.current) : 0;
-    Animated.spring(translateX, {
-      toValue: target,
-      damping: 20,
-      stiffness: 260,
-      mass: 0.65,
-      useNativeDriver: true,
-    }).start();
+    iosSpring(translateX, target, IOS_SCREEN_SPRING).start();
   };
 
   closeSelfRef.current = () => {
@@ -158,6 +154,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
       onPanResponderGrant: () => {
         didSwipeRef.current = true;
         swipeThresholdHitRef.current = null;
+        iosSpring(pressScale, 1, IOS_PRESS_SPRING).start();
         if (activeSwipeClose && activeSwipeClose !== closeSelfRef.current) {
           activeSwipeClose();
         }
@@ -250,10 +247,15 @@ export const TrackRow: React.FC<Props> = React.memo(({
     : '30s';
 
   const rowContent = (
+    <Animated.View style={{ transform: [{ scale: pressScale }] }}>
     <TouchableOpacity
-      activeOpacity={0.72}
+      activeOpacity={0.84}
       onPressIn={() => {
         if (!swipeOpenRef.current) triggerTapHaptic();
+        iosSpring(pressScale, 0.97, IOS_PRESS_SPRING).start();
+      }}
+      onPressOut={() => {
+        iosSpring(pressScale, 1, IOS_PRESS_SPRING).start();
       }}
       onPress={() => {
         if (didSwipeRef.current) return;
@@ -540,6 +542,7 @@ export const TrackRow: React.FC<Props> = React.memo(({
           </View>
         )}
     </TouchableOpacity>
+    </Animated.View>
   );
 
   const cardOuterStyle = cardStyle

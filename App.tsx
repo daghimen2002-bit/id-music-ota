@@ -34,6 +34,7 @@ import { LiquidGlassLayer, SpringPressable } from './src/components/LiquidGlass'
 import { MarqueeText } from './src/components/MarqueeText';
 import { MiniShazamBars } from './src/components/MiniShazamBars';
 import { triggerTapHaptic } from './src/utils/tapHaptics';
+import { IOS_EASE_OUT, IOS_PILL_SPRING, IOS_SCREEN_SPRING, IOS_SHEET_SPRING, iosSpring } from './src/utils/iosPhysics';
 import { getCachedDominantColors, peekCachedDominantColors } from './src/utils/dominantColorCache';
 import { LiquidTabBar } from './src/components/LiquidTabBar';
 import { VirtualizedTrackList } from './src/components/VirtualizedTrackList';
@@ -1018,13 +1019,7 @@ function AppInner() {
         tabBarWrapRef.current?.setNativeProps?.({ pointerEvents: next ? 'none' : 'box-none' });
         collapsedDockWrapRef.current?.setNativeProps?.({ pointerEvents: next ? 'box-none' : 'none' });
       } catch {}
-      Animated.spring(collapseAnim, {
-        toValue: next ? 1 : 0,
-        damping: 22,
-        stiffness: 260,
-        mass: 0.72,
-        useNativeDriver: true,
-      }).start();
+      iosSpring(collapseAnim, next ? 1 : 0, IOS_SHEET_SPRING).start();
     },
     [collapseAnim],
   );
@@ -1038,7 +1033,7 @@ function AppInner() {
       Animated.timing(headerCollapsedAnim, {
         toValue: collapsed ? 1 : 0,
         duration: 210,
-        easing: Easing.out(Easing.cubic),
+        easing: IOS_EASE_OUT,
         useNativeDriver: true,
       }).start();
     },
@@ -1050,13 +1045,7 @@ function AppInner() {
   const setSearchBarFocused = useCallback(
     (focused: boolean) => {
       setSearchFocused(focused);
-      Animated.spring(searchCancelAnim, {
-        toValue: focused ? 1 : 0,
-        damping: 20,
-        stiffness: 280,
-        mass: 0.7,
-        useNativeDriver: true,
-      }).start();
+      iosSpring(searchCancelAnim, focused ? 1 : 0, IOS_PILL_SPRING).start();
     },
     [searchCancelAnim],
   );
@@ -1105,24 +1094,12 @@ function AppInner() {
         const toIdx = order.indexOf(targetTab);
         const rtlNow = stateRef.current?.language === 'ar';
         const dir = (toIdx >= fromIdx ? 1 : -1) * (rtlNow ? -1 : 1);
-        tabFadeAnim.setValue(0.9);
-        tabSlideAnim.setValue(dir * 10);
+        tabFadeAnim.setValue(0.92);
+        tabSlideAnim.setValue(dir * 12);
         setTab(targetTab);
         Animated.parallel([
-          Animated.spring(tabFadeAnim, {
-            toValue: 1,
-            damping: 26,
-            stiffness: 320,
-            mass: 0.75,
-            useNativeDriver: true,
-          }),
-          Animated.spring(tabSlideAnim, {
-            toValue: 0,
-            damping: 26,
-            stiffness: 320,
-            mass: 0.75,
-            useNativeDriver: true,
-          }),
+          iosSpring(tabFadeAnim, 1, IOS_SCREEN_SPRING),
+          iosSpring(tabSlideAnim, 0, IOS_SCREEN_SPRING),
         ]).start();
 
         requestAnimationFrame(() => {
@@ -1293,13 +1270,7 @@ function AppInner() {
       return;
     }
     ctxSheetY.setValue(120);
-    Animated.spring(ctxSheetY, {
-      toValue: 0,
-      damping: 24,
-      stiffness: 300,
-      mass: 0.72,
-      useNativeDriver: true,
-    }).start();
+    iosSpring(ctxSheetY, 0, IOS_SHEET_SPRING).start();
   }, [contextMenuTrack, ctxSheetY]);
 
   const ctxSheetPan = useRef(
@@ -1314,37 +1285,26 @@ function AppInner() {
           Animated.timing(ctxSheetY, {
             toValue: 380,
             duration: 165,
-            easing: Easing.out(Easing.cubic),
+            easing: IOS_EASE_OUT,
             useNativeDriver: true,
           }).start(() => {
             closeContextMenuRef.current();
             ctxSheetY.setValue(0);
           });
         } else {
-          Animated.spring(ctxSheetY, {
-            toValue: 0,
-            damping: 22,
-            stiffness: 280,
-            mass: 0.72,
-            useNativeDriver: true,
-          }).start();
+          iosSpring(ctxSheetY, 0, IOS_SHEET_SPRING).start();
         }
       },
       onPanResponderTerminate: () => {
-        Animated.spring(ctxSheetY, {
-          toValue: 0,
-          damping: 22,
-          stiffness: 280,
-          mass: 0.72,
-          useNativeDriver: true,
-        }).start();
+        iosSpring(ctxSheetY, 0, IOS_SHEET_SPRING).start();
       },
     }),
   ).current;
 
-  // Apple Music Push/Pop Library Navigation + Edge Swipe-Back
+  // Apple Music Push/Pop Library Navigation + Parallax + Dimming + Edge Swipe-Back
   const libSlideAnim = useRef(new Animated.Value(0)).current;
   const libFadeAnim = useRef(new Animated.Value(1)).current;
+  const libDimAnim = useRef(new Animated.Value(0)).current;
   const librarySectionRef = useRef(librarySection);
   librarySectionRef.current = librarySection;
   const libEdgeWidthRef = useRef(390);
@@ -1357,13 +1317,41 @@ function AppInner() {
       if (next === 'fetcher') setFetcherMounted(true);
       libSlideAnim.stopAnimation();
       libFadeAnim.stopAnimation();
-      libSlideAnim.setValue(0);
-      libFadeAnim.setValue(1);
+      libDimAnim.stopAnimation();
+
+      const rtlNow = stateRef.current?.language === 'ar';
+      const w = libEdgeWidthRef.current || 390;
+      const defaultTab = getDefaultLibraryTab();
+      const isPop = next === defaultTab || next === 'menu';
+      const isPush = !isPop && (next === 'playlists' || prev === defaultTab || prev === 'menu');
+      const startX = isPush
+        ? (rtlNow ? -w * 0.28 : w * 0.28)
+        : isPop
+          ? (rtlNow ? w * 0.25 : -w * 0.25)
+          : (rtlNow ? -w * 0.14 : w * 0.14);
+
+      libSlideAnim.setValue(startX);
+      libFadeAnim.setValue(0.94);
+      libDimAnim.setValue(isPush || isPop ? 0.14 : 0.06);
       setLibrarySection(next);
-      if (filesSelectModeRef.current) setFilesSelectMode(false);
-      if (selectedFileIdsRef.current.length > 0) setSelectedFileIds([]);
+
+      Animated.parallel([
+        iosSpring(libSlideAnim, 0, IOS_SCREEN_SPRING),
+        iosSpring(libFadeAnim, 1, IOS_SCREEN_SPRING),
+        Animated.timing(libDimAnim, {
+          toValue: 0,
+          duration: 220,
+          easing: IOS_EASE_OUT,
+          useNativeDriver: true,
+        }),
+      ]).start();
+
+      InteractionManager.runAfterInteractions(() => {
+        if (filesSelectModeRef.current) setFilesSelectMode(false);
+        if (selectedFileIdsRef.current.length > 0) setSelectedFileIds([]);
+      });
     },
-    [libSlideAnim, libFadeAnim],
+    [libSlideAnim, libFadeAnim, libDimAnim, getDefaultLibraryTab],
   );
   const navigateLibrarySectionRef = useRef(navigateLibrarySection);
   navigateLibrarySectionRef.current = navigateLibrarySection;
@@ -1373,9 +1361,10 @@ function AppInner() {
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_evt, g) => {
         const cur = librarySectionRef.current;
-        if (cur !== 'playlists') return false;
+        const defaultTab = getDefaultLibraryTab();
+        if (cur === defaultTab || cur === 'menu') return false;
         const rtlNow = stateRef.current?.language === 'ar';
-        const fromEdge = rtlNow ? g.x0 > libEdgeWidthRef.current - 30 : g.x0 < 30;
+        const fromEdge = rtlNow ? g.x0 > libEdgeWidthRef.current - 32 : g.x0 < 32;
         if (!fromEdge) return false;
         const swipeIn = rtlNow ? g.dx < -10 : g.dx > 10;
         return swipeIn && Math.abs(g.dx) > Math.abs(g.dy) * 1.25;
@@ -1383,7 +1372,9 @@ function AppInner() {
       onPanResponderMove: (_evt, g) => {
         const rtlNow = stateRef.current?.language === 'ar';
         const delta = rtlNow ? Math.min(0, g.dx) : Math.max(0, g.dx);
-        libSlideAnim.setValue(delta * 0.45);
+        const w = Math.max(1, libEdgeWidthRef.current || 390);
+        libSlideAnim.setValue(delta * 0.55);
+        libDimAnim.setValue(Math.max(0, 0.14 * (1 - Math.min(1, Math.abs(delta) / w))));
       },
       onPanResponderRelease: (_evt, g) => {
         const rtlNow = stateRef.current?.language === 'ar';
@@ -1392,21 +1383,27 @@ function AppInner() {
           triggerTapHaptic();
           navigateLibrarySectionRef.current(getDefaultLibraryTab());
         } else {
-          Animated.spring(libSlideAnim, {
-            toValue: 0,
-            damping: 22,
-            stiffness: 280,
-            useNativeDriver: true,
-          }).start();
+          Animated.parallel([
+            iosSpring(libSlideAnim, 0, IOS_SCREEN_SPRING),
+            Animated.timing(libDimAnim, {
+              toValue: 0,
+              duration: 180,
+              easing: IOS_EASE_OUT,
+              useNativeDriver: true,
+            }),
+          ]).start();
         }
       },
       onPanResponderTerminate: () => {
-        Animated.spring(libSlideAnim, {
-          toValue: 0,
-          damping: 22,
-          stiffness: 280,
-          useNativeDriver: true,
-        }).start();
+        Animated.parallel([
+          iosSpring(libSlideAnim, 0, IOS_SCREEN_SPRING),
+          Animated.timing(libDimAnim, {
+            toValue: 0,
+            duration: 180,
+            easing: IOS_EASE_OUT,
+            useNativeDriver: true,
+          }),
+        ]).start();
       },
     }),
   ).current;
@@ -5063,11 +5060,16 @@ function AppInner() {
     }
     setActivePlaylistTracks([]);
     setLoadingPlaylist(true);
-    const items = pl.id.startsWith('audius-pl-')
-      ? await fetchAudiusPlaylistTracks(pl.id)
-      : await fetchArchiveAlbumTracks(pl.id);
-    setActivePlaylistTracks(items);
-    setLoadingPlaylist(false);
+    InteractionManager.runAfterInteractions(async () => {
+      try {
+        const items = pl.id.startsWith('audius-pl-')
+          ? await fetchAudiusPlaylistTracks(pl.id)
+          : await fetchArchiveAlbumTracks(pl.id);
+        setActivePlaylistTracks(items);
+      } finally {
+        setLoadingPlaylist(false);
+      }
+    });
   }, []);
 
   const triedEnrichRef = useRef<Set<string>>(new Set());
@@ -7576,7 +7578,7 @@ function AppInner() {
           <Animated.ScrollView
             ref={homeScrollRef as any}
             onScroll={onNativeMainScroll}
-            scrollEventThrottle={32}
+            scrollEventThrottle={16}
             removeClippedSubviews
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
@@ -7853,6 +7855,7 @@ function AppInner() {
                   </View>
                 )}
 
+                <Animated.View style={{ flex: 1, opacity: libFadeAnim, transform: [{ translateX: libSlideAnim }], position: 'relative' }}>
                 <View style={{ flex: 1, display: isTrackSection ? 'flex' : 'none' }}>
                   <VirtualizedTrackList
                     listRef={libraryFlatListRef}
@@ -7886,7 +7889,7 @@ function AppInner() {
                 <Animated.ScrollView
                   ref={libraryScrollRef as any}
                   onScroll={onNativeMainScroll}
-                  scrollEventThrottle={32}
+                  scrollEventThrottle={16}
                   keyboardShouldPersistTaps="handled"
                   keyboardDismissMode="interactive"
                   style={{ flex: 1, display: !isTrackSection ? 'flex' : 'none' }}
@@ -8143,7 +8146,7 @@ function AppInner() {
                   )}
 
                   {librarySection === 'playlists' && (
-                    <Animated.View style={{ paddingHorizontal: 16, gap: 12, transform: [{ translateX: libSlideAnim }] }}>
+                    <View style={{ paddingHorizontal: 16, gap: 12 }}>
                       <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
                         <TextInput
                           value={newPlaylistName}
@@ -8173,9 +8176,17 @@ function AppInner() {
                           </View>
                         </TouchableOpacity>
                       ))}
-                    </Animated.View>
+                    </View>
                   )}
                 </Animated.ScrollView>
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    StyleSheet.absoluteFillObject,
+                    { backgroundColor: '#000000', opacity: libDimAnim },
+                  ]}
+                />
+                </Animated.View>
               </View>
             );
           })()}
@@ -8692,7 +8703,7 @@ function AppInner() {
           <Animated.ScrollView
             ref={settingsScrollRef as any}
             onScroll={onNativeMainScroll}
-            scrollEventThrottle={32}
+            scrollEventThrottle={16}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             showsVerticalScrollIndicator={false}
