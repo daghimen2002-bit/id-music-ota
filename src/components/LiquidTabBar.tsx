@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   PanResponder,
+  Pressable,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -181,9 +181,9 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_evt, g) =>
-          Math.abs(g.dx) > 4 && Math.abs(g.dx) > Math.abs(g.dy),
+          Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
         onMoveShouldSetPanResponderCapture: (_evt, g) =>
-          Math.abs(g.dx) > 4 && Math.abs(g.dx) > Math.abs(g.dy),
+          Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
         onPanResponderTerminationRequest: () => false,
         onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: (evt, g) => {
@@ -282,7 +282,6 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
         {...panResponder.panHandlers}
         onLayout={(e) => {
           const w = e.nativeEvent.layout.width;
-          measureRowPageX();
           if (w > 0 && Math.abs(w - rowWRef.current) > 1) {
             rowWRef.current = w;
             setRowW(w);
@@ -365,9 +364,16 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           const label = labels[id];
           const cutBg = isDark ? '#24252B' : '#F4F6F9';
           return (
-            <TouchableOpacity
+            <Pressable
               key={id}
-              onPressIn={() => triggerTapHaptic()}
+              hitSlop={4}
+              onPressIn={() => {
+                triggerTapHaptic();
+                iosSpring(iconScales[id], 0.92, IOS_PRESS_SPRING).start();
+              }}
+              onPressOut={() => {
+                iosSpring(iconScales[id], 1, IOS_PRESS_SPRING).start();
+              }}
               onPress={() => {
                 if (id !== activeTabRef.current) {
                   lastDropletTabRef.current = id;
@@ -375,7 +381,6 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
                 }
                 onSelectRef.current(id);
               }}
-              activeOpacity={0.78}
               accessibilityLabel={label}
               style={styles.tabItem}>
               <Animated.View
@@ -410,7 +415,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
                 }}>
                 {label}
               </Text>
-            </TouchableOpacity>
+            </Pressable>
           );
         })}
       </View>

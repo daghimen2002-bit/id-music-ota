@@ -832,6 +832,26 @@ function AppInner() {
   const visitedTabsRef = useRef(visitedTabs);
   visitedTabsRef.current = visitedTabs;
   const tabCleanupTaskRef = useRef<ReturnType<typeof InteractionManager.runAfterInteractions> | null>(null);
+  useEffect(() => {
+    if (!hydrated) return;
+    const order = ['library', 'search', 'browse', 'settings'] as const;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const task = InteractionManager.runAfterInteractions(() => {
+      order.forEach((k, idx) => {
+        timers.push(
+          setTimeout(() => {
+            if (!visitedTabsRef.current[k]) {
+              setVisitedTabs((prev) => (prev[k] ? prev : { ...prev, [k]: true }));
+            }
+          }, (idx + 1) * 450),
+        );
+      });
+    });
+    return () => {
+      task.cancel();
+      timers.forEach(clearTimeout);
+    };
+  }, [hydrated]);
 
   // Playback state
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
@@ -1625,6 +1645,16 @@ function AppInner() {
   );
   const s = useMemo(() => getStrings(state.language), [state.language]);
   const isRTL = state.language === 'ar';
+  const tabLabels = useMemo(
+    () => ({
+      home: s.tabHome,
+      browse: isRTL ? 'الفيديوهات' : 'Videos',
+      library: s.tabLibrary,
+      search: s.tabSearch,
+      settings: s.settings,
+    }),
+    [s.tabHome, s.tabLibrary, s.tabSearch, s.settings, isRTL],
+  );
 
   // #9 Dynamic Accent — adapt app accent color to current track artwork when enabled
   useEffect(() => {
@@ -9583,13 +9613,7 @@ function AppInner() {
                 activeTab={tab}
                 isDark={isDark}
                 isRTL={isRTL}
-                labels={{
-                  home: s.tabHome,
-                  browse: isRTL ? 'الفيديوهات' : 'Videos',
-                  library: s.tabLibrary,
-                  search: s.tabSearch,
-                  settings: s.settings,
-                }}
+                labels={tabLabels}
                 onSelectTab={handleTabPress}
               />
             </View>
