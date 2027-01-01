@@ -446,7 +446,7 @@ export async function cacheYouTubeAudioTemp(
   try {
     const resolved = await Promise.race<ResolveFormatsResult | null>([
       fetchDownloadFormats(track),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 8500)),
     ]);
     if (isCancelled?.()) return null;
     if (!resolved || !resolved.ok) return null;
