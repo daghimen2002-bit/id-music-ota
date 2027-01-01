@@ -4,14 +4,70 @@ import { fetchGeminiModels, loadGeminiApiKey } from './geminiLyrics';
 import { cleanLyricsText } from './lyrics';
 import { NativeAudioTools, NativeFileSystem } from './nativeV3';
 
-const CHUNK_LEN_SEC = 120; // 2 minutes (120s) for lightweight payloads (4-7s/chunk)
+const CHUNK_LEN_SEC = 120; // 2 minutes (120s) for lightweight on-device payloads (4-7s/chunk)
 const CHUNK_OVERLAP_SEC = 3;
 const CHUNK_STEP_SEC = CHUNK_LEN_SEC - CHUNK_OVERLAP_SEC; // 117s
 const MAX_CONCURRENCY = 2;
-const REQUEST_TIMEOUT_MS = 30000; // Strict 30s timeout per Gemini request
+const REQUEST_TIMEOUT_MS = 30000; // Strict 30s timeout per on-device Gemini request
+const YT_SINGLE_SHOT_THRESHOLD_SEC = 360; // <= 6 min: single full YouTube URL request
+const YT_CHUNK_LEN_SEC = 300; // > 6 min: 5-minute (300s) videoMetadata windows
+const YT_MAX_CONCURRENCY = 3;
+const YT_REQUEST_TIMEOUT_MS = 45000; // Strict 45s AbortController timeout per YouTube Gemini request
 const MAX_NETWORK_RETRIES = 1;
 const PRIMARY_SYNC_MODEL = 'gemini-2.5-flash';
 const FALLBACK_SYNC_MODEL = 'gemini-2.0-flash';
+
+export function extractTrackYouTubeId(track: Track): string | null {
+  if (!track) return null;
+  const extractFromStr = (val: unknown): string | null => {
+    if (typeof val !== 'string') return null;
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+    const ytPrefix = /^yt[-_]([a-zA-Z0-9_-]{11})$/.exec(trimmed);
+    if (ytPrefix) return ytPrefix[1];
+    const urlMatch =
+      /[?&]v=([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
+      /youtu\.be\/([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
+      /youtube\.com\/(?:embed|shorts|live|v)\/([a-zA-Z0-9_-]{11})/.exec(trimmed) ||
+      /ytimg\.com\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//.exec(trimmed);
+    return urlMatch ? urlMatch[1] : null;
+  };
+
+  const anyTrack = track as any;
+  const directFields = [
+    anyTrack.youtubeId,
+    track.youtubeVideoId,
+    anyTrack.videoId,
+  ];
+  for (const field of directFields) {
+    const id = extractFromStr(field);
+    if (id) return id;
+  }
+
+  if (typeof track.id === 'string') {
+    const trimmedId = track.id.trim();
+    const ytPrefix = /^yt[-_]([a-zA-Z0-9_-]{11})$/.exec(trimmedId);
+    if (ytPrefix) return ytPrefix[1];
+    if (track.source === 'youtube' && /^[a-zA-Z0-9_-]{11}$/.test(trimmedId)) {
+      return trimmedId;
+    }
+  }
+
+  const urlFields = [
+    track.externalURL,
+    track.streamURL,
+    track.downloadURL,
+    track.artworkURL,
+    track.remoteArtworkURL,
+  ];
+  for (const url of urlFields) {
+    const id = extractFromStr(url);
+    if (id) return id;
+  }
+
+  return null;
+}
 
 function waitUntilAppActive(isCancelled?: () => boolean): Promise<boolean> {
   if (isCancelled?.()) return Promise.resolve(false);
@@ -184,20 +240,24 @@ export function mergeAndFormatSyncedChunks(params: {
   };
 }
 
-function buildChunkAlignmentPrompt(lines: string[], clipDurationSec: number): string {
+function buildChunkAlignmentPrompt(lines: string[], clipDurationSec: number, segmentLabel?: string): string {
   const numbered = lines.map((l, idx) => `${idx}: ${l}`).join('\n');
+  const clipHeader = segmentLabel
+    ? `Listen carefully to the SUNG VOCALS / SPOKEN WORDS in ${segmentLabel} (clip duration: 0.0s to ${clipDurationSec.toFixed(1)}s).`
+    : `Listen carefully to the SUNG VOCALS in this audio clip (duration: 0.0s to ${clipDurationSec.toFixed(1)}s).`;
+
   return [
-    `Listen carefully to the SUNG VOCALS in this audio clip (duration: 0.0s to ${clipDurationSec.toFixed(1)}s).`,
-    'Below are the numbered lyric lines for the song (0-indexed):',
+    clipHeader,
+    'Below are the numbered lyric lines (0-indexed):',
     '',
     numbered,
     '',
     'Instructions:',
     '- Return ONLY JSON matching { "matches": [{ "lineIndex": number, "startSec": number }] }.',
-    `- startSec MUST be the exact time in decimal seconds (e.g. 12.4, up to ${clipDurationSec.toFixed(1)}) relative to 0.0 at the START of THIS clip when the singer begins singing that line.`,
+    `- startSec MUST be the exact time in decimal seconds (e.g. 12.4, up to ${clipDurationSec.toFixed(1)}) relative to 0.0 at the START of THIS clip when the vocalist/speaker begins that line.`,
     '- Cover the ENTIRE clip from start to end without stopping early.',
     '- Handle repeats explicitly: if a line, verse, or chorus is sung in THIS clip — even if that lineIndex was already sung earlier — include it again with its new startSec.',
-    '- Omit any lineIndex that is NOT sung in this clip.',
+    '- Omit any lineIndex that is NOT heard in this clip.',
     '- Do NOT guess or distribute lines evenly over silence or instrumentals.',
     '- Handle Arabic, Turkish, English, and Franco/transliterated vocals matching the provided lyrics.',
   ].join('\n');
@@ -224,6 +284,273 @@ function parseAlignmentJson(rawText: string): ChunkMatchInput[] {
     }
   }
   return [];
+}
+
+function isYouTubeRejectedMessage(status: number, message: string): boolean {
+  const lower = (message || '').toLowerCase();
+  const isAuthOrQuota =
+    status === 429 ||
+    /api[_ ]key|api_key_invalid|exceeded your current quota|quota|billing|rate[- ]?limit|resource_exhausted/i.test(lower);
+  if (isAuthOrQuota) return false;
+  if (status === 400 || status === 403 || status === 404 || status === 422 || status === 500) {
+    return /youtube|file_?uri|file_?data|video|private|unlisted|unavailable|restricted|blocked|cannot access|unable to access|could not access|not accessible|invalid url|permission denied/i.test(
+      lower,
+    );
+  }
+  return false;
+}
+
+interface YouTubeChunk {
+  index: number;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  isFullVideo: boolean;
+}
+
+function normalizeYouTubeMatches(rawMatches: ChunkMatchInput[], chunk: YouTubeChunk): ChunkMatchInput[] {
+  if (chunk.isFullVideo || chunk.startSec <= 0) {
+    return rawMatches;
+  }
+  const hasAboveDur = rawMatches.some((m) => {
+    const s = Number(m?.startSec);
+    return Number.isFinite(s) && s > chunk.durationSec + 2 && s <= chunk.endSec + 2;
+  });
+  const hasBelowStart = rawMatches.some((m) => {
+    const s = Number(m?.startSec);
+    return Number.isFinite(s) && s >= 0 && s < chunk.startSec - 2;
+  });
+  if (!hasAboveDur || hasBelowStart) {
+    return rawMatches;
+  }
+  // Gemini returned absolute video seconds for this window; convert to clip-relative seconds
+  return rawMatches.map((m) => ({
+    lineIndex: Number(m?.lineIndex),
+    startSec: Number(m?.startSec) - chunk.startSec,
+  }));
+}
+
+async function alignYouTubeSegmentWithGemini(params: {
+  apiKey: string;
+  model: string;
+  youtubeUrl: string;
+  chunk: YouTubeChunk;
+  lines: string[];
+  isCancelled?: () => boolean;
+}): Promise<{
+  ok: boolean;
+  matches: ChunkMatchInput[];
+  isQuota?: boolean;
+  isModelNotFound?: boolean;
+  isYouTubeRejected?: boolean;
+  isAuthError?: boolean;
+  isCancelled?: boolean;
+  error?: string;
+}> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+  const segmentLabel = params.chunk.isFullVideo
+    ? 'this YouTube video'
+    : `ONLY the YouTube video segment from ${params.chunk.startSec}s to ${params.chunk.endSec}s`;
+  const prompt = buildChunkAlignmentPrompt(params.lines, params.chunk.durationSec, segmentLabel);
+  const supportsThinkingConfig = /^gemini-2\.5-/i.test(params.model);
+
+  const mediaPart: any = params.chunk.isFullVideo
+    ? { fileData: { fileUri: params.youtubeUrl } }
+    : {
+        fileData: { fileUri: params.youtubeUrl },
+        videoMetadata: {
+          startOffset: `${Math.floor(params.chunk.startSec)}s`,
+          endOffset: `${Math.ceil(params.chunk.endSec)}s`,
+        },
+      };
+
+  const makeBody = (useSchema: boolean, useThinking: boolean) => ({
+    contents: [
+      {
+        role: 'user',
+        parts: [mediaPart, { text: prompt }],
+      },
+    ],
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: 'application/json',
+      ...(useThinking && supportsThinkingConfig
+        ? { thinkingConfig: { thinkingBudget: 0 } }
+        : {}),
+      ...(useSchema
+        ? {
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                matches: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      lineIndex: { type: 'INTEGER' },
+                      startSec: { type: 'NUMBER' },
+                    },
+                    required: ['lineIndex', 'startSec'],
+                  },
+                },
+              },
+              required: ['matches'],
+            },
+          }
+        : {}),
+    },
+  });
+
+  const runAttempt = async (useSchema: boolean, useThinking: boolean) => {
+    if (params.isCancelled?.()) {
+      const cancelErr: any = new Error('Cancelled');
+      cancelErr.isCancelled = true;
+      throw cancelErr;
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelPoll: ReturnType<typeof setInterval> | null = null;
+
+    const guardPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        try { controller?.abort(); } catch {}
+        const err: any = new Error('timeout (45s)');
+        err.name = 'TimeoutError';
+        err.isTimeout = true;
+        reject(err);
+      }, YT_REQUEST_TIMEOUT_MS);
+
+      if (params.isCancelled) {
+        cancelPoll = setInterval(() => {
+          if (params.isCancelled?.()) {
+            try { controller?.abort(); } catch {}
+            const err: any = new Error('Cancelled');
+            err.name = 'AbortError';
+            err.isCancelled = true;
+            reject(err);
+          }
+        }, 250);
+      }
+    });
+
+    const fetchPromise = (async () => {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(makeBody(useSchema, useThinking)),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      return { res, data };
+    })();
+
+    try {
+      return await Promise.race([fetchPromise, guardPromise]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (cancelPoll) clearInterval(cancelPoll);
+    }
+  };
+
+  let useSchema = true;
+  let useThinking = supportsThinkingConfig;
+
+  // Background audio continuity: never block/pause with waitUntilAppActive here
+  for (let netAttempt = 0; netAttempt <= MAX_NETWORK_RETRIES; netAttempt++) {
+    if (params.isCancelled?.()) {
+      return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+    }
+
+    try {
+      let { res, data } = await runAttempt(useSchema, useThinking);
+
+      for (let compatTry = 0; compatTry < 2 && res.status === 400; compatTry++) {
+        const msg = String(data?.error?.message || '');
+        if (useThinking && /thinkingConfig|thinking_config|thinkingBudget|thinking_budget/i.test(msg)) {
+          useThinking = false;
+          const retry = await runAttempt(useSchema, useThinking);
+          res = retry.res;
+          data = retry.data;
+          continue;
+        }
+        if (useSchema && /responseSchema|schema|response_schema/i.test(msg)) {
+          useSchema = false;
+          const retry = await runAttempt(useSchema, useThinking);
+          res = retry.res;
+          data = retry.data;
+          continue;
+        }
+        break;
+      }
+
+      if (res.status >= 500 && res.status < 600) {
+        await new Promise((r) => setTimeout(r, 800));
+        const retry = await runAttempt(useSchema, useThinking);
+        res = retry.res;
+        data = retry.data;
+      }
+
+      if (!res.ok) {
+        const rawErr = String(data?.error?.message || '').trim();
+        const msg = rawErr ? `HTTP ${res.status}: ${rawErr}` : `HTTP ${res.status}`;
+        const isQuota =
+          res.status === 429 ||
+          /exceeded your current quota|quota|billing|rate[- ]?limit|RESOURCE_EXHAUSTED/i.test(msg);
+        const isAuthError =
+          !isQuota &&
+          (res.status === 401 || /api[_ ]key|api_key_invalid/i.test(msg));
+        const isYouTubeRejected =
+          !isQuota &&
+          !isAuthError &&
+          isYouTubeRejectedMessage(res.status, rawErr || msg);
+        const isModelNotFound =
+          !isQuota &&
+          !isAuthError &&
+          !isYouTubeRejected &&
+          (res.status === 404 ||
+            /deprecated|no longer available|not found for API version|not supported for generateContent/i.test(msg));
+        return {
+          ok: false,
+          matches: [],
+          isQuota,
+          isAuthError,
+          isYouTubeRejected,
+          isModelNotFound,
+          error: msg,
+        };
+      }
+
+      const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
+        ? data.candidates[0].content.parts
+        : [];
+      const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
+      const parsedMatches = normalizeYouTubeMatches(parseAlignmentJson(rawText), params.chunk);
+      return { ok: true, matches: parsedMatches };
+    } catch (err: any) {
+      if (err?.isCancelled || params.isCancelled?.()) {
+        return { ok: false, matches: [], isCancelled: true, error: 'Cancelled' };
+      }
+      if (err?.isTimeout) {
+        return { ok: false, matches: [], error: 'timeout (45s)' };
+      }
+
+      const errMsg = String(err?.message || err || 'Network request failed');
+      const isNetworkErr =
+        err?.name === 'AbortError' ||
+        err instanceof TypeError ||
+        /network|timeout|aborted|connection|socket|offline|failed to fetch/i.test(errMsg);
+
+      if (isNetworkErr && netAttempt < MAX_NETWORK_RETRIES) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
+
+      return { ok: false, matches: [], error: errMsg };
+    }
+  }
+
+  return { ok: false, matches: [], error: 'Network request failed' };
 }
 
 async function alignSingleClipWithGemini(params: {
@@ -447,61 +774,12 @@ async function alignSingleClipWithGemini(params: {
   return { ok: false, matches: [], error: 'Network request failed' };
 }
 
-export async function autoSyncLyricsWithGemini(opts: {
-  track: Track;
-  plainLyrics: string;
-  apiKey?: string;
-  model?: string;
-  currentPositionSec?: number;
-  onProgress?: (done: number, total: number) => void;
-  onPartialResult?: (partial: MergedSyncResult) => void;
-  isCancelled?: () => boolean;
-}): Promise<AutoSyncLyricsResponse> {
-  const apiKey = (opts.apiKey || (await loadGeminiApiKey())).trim();
-  if (!apiKey) {
-    return { ok: false, errorCode: 'no_key', error: 'Missing Gemini API key' };
-  }
-
-  const localUriRaw =
-    opts.track.localPath ||
-    (opts.track.streamURL?.startsWith('file://') ? opts.track.streamURL : '');
-  if (!localUriRaw || !NativeAudioTools?.trimAudioClip || !NativeFileSystem?.readFileBase64) {
-    return {
-      ok: false,
-      errorCode: 'no_local_file',
-      error: 'Download the track first to auto-sync lyrics',
-    };
-  }
-
-  const lines = extractPlainLyricLines(opts.plainLyrics);
-  if (lines.length === 0) {
-    return { ok: false, errorCode: 'low_coverage', error: 'No lyrics lines to sync' };
-  }
-
-  const rawPath = localUriRaw.replace(/^file:\/\//i, '');
-  let totalDur = Number(opts.track.duration || 0);
-  if (!Number.isFinite(totalDur) || totalDur <= 0) {
-    try {
-      const meta = await NativeAudioTools.extractAudioMetadata?.(rawPath);
-      if (Number(meta?.duration) > 0) totalDur = Number(meta.duration);
-    } catch {}
-  }
-  if (!Number.isFinite(totalDur) || totalDur <= 0) {
-    totalDur = 240;
-  }
-
-  const chunks: Array<{ index: number; startSec: number; durationSec: number }> = [];
-  for (let start = 0; start < totalDur - 1.5; start += CHUNK_STEP_SEC) {
-    const dur = Math.min(CHUNK_LEN_SEC, Math.max(5, totalDur - start));
-    chunks.push({ index: chunks.length, startSec: start, durationSec: dur });
-    if (start + dur >= totalDur - 1.0) break;
-  }
-  if (chunks.length === 0) {
-    chunks.push({ index: 0, startSec: 0, durationSec: Math.max(5, totalDur) });
-  }
-
-  // Prioritize the chunk containing the current playback position first, then expand outward (ahead on ties)
-  const pos = Number(opts.currentPositionSec);
+function orderChunksAroundPosition<T extends { index: number; startSec: number; durationSec: number }>(
+  chunks: T[],
+  currentPositionSec?: number,
+): T[] {
+  if (chunks.length <= 1) return chunks;
+  const pos = Number(currentPositionSec);
   const containingIdx =
     Number.isFinite(pos) && pos >= 0
       ? chunks.findIndex((c) => pos >= c.startSec && pos < c.startSec + c.durationSec)
@@ -512,14 +790,16 @@ export async function autoSyncLyricsWithGemini(opts: {
       : Number.isFinite(pos) && pos >= chunks[chunks.length - 1].startSec
         ? chunks.length - 1
         : 0;
-  const orderedChunks = [...chunks].sort((a, b) => {
+  return [...chunks].sort((a, b) => {
     const da = Math.abs(a.index - pivotIdx);
     const db = Math.abs(b.index - pivotIdx);
     if (da !== db) return da - db;
     return b.index - a.index;
   });
+}
 
-  let modelUsed = (opts.model || PRIMARY_SYNC_MODEL).trim().replace(/^models\//i, '');
+function createModelFallbackResolver(apiKey: string, initialModel: string) {
+  let modelUsed = initialModel;
   let didFallbackTo20 = modelUsed.toLowerCase() === FALLBACK_SYNC_MODEL.toLowerCase();
   let discoveredFallbackModel: string | null = null;
   let discoverPromise: Promise<string> | null = null;
@@ -560,6 +840,308 @@ export async function autoSyncLyricsWithGemini(opts: {
     return null;
   };
 
+  return {
+    getModelUsed: () => modelUsed,
+    getNextFallbackModel,
+  };
+}
+
+async function autoSyncYouTubeWithGemini(opts: {
+  youtubeId: string;
+  totalDur: number;
+  lines: string[];
+  apiKey: string;
+  initialModel: string;
+  currentPositionSec?: number;
+  onProgress?: (done: number, total: number) => void;
+  onPartialResult?: (partial: MergedSyncResult) => void;
+  isCancelled?: () => boolean;
+}): Promise<AutoSyncLyricsResponse & { shouldFallbackToLocal?: boolean }> {
+  const { youtubeId, totalDur, lines, apiKey } = opts;
+  const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeId}`;
+  const modelResolver = createModelFallbackResolver(apiKey, opts.initialModel);
+
+  const chunks: YouTubeChunk[] = [];
+  if (!Number.isFinite(totalDur) || totalDur <= 0 || totalDur <= YT_SINGLE_SHOT_THRESHOLD_SEC) {
+    chunks.push({
+      index: 0,
+      startSec: 0,
+      endSec: totalDur > 0 ? Math.ceil(totalDur) : 0,
+      durationSec: totalDur > 0 ? totalDur : 1800,
+      isFullVideo: true,
+    });
+  } else {
+    const ceilTotal = Math.ceil(totalDur);
+    for (let start = 0; start < ceilTotal; start += YT_CHUNK_LEN_SEC) {
+      const remaining = ceilTotal - start;
+      // Merge tiny <5s tail into previous chunk
+      if (chunks.length > 0 && remaining < 5) {
+        chunks[chunks.length - 1].endSec = ceilTotal;
+        chunks[chunks.length - 1].durationSec = ceilTotal - chunks[chunks.length - 1].startSec;
+        break;
+      }
+      const end = Math.min(ceilTotal, start + YT_CHUNK_LEN_SEC);
+      chunks.push({
+        index: chunks.length,
+        startSec: start,
+        endSec: end,
+        durationSec: Math.max(1, end - start),
+        isFullVideo: false,
+      });
+    }
+  }
+
+  const orderedChunks = orderChunksAroundPosition(chunks, opts.currentPositionSec);
+  const chunkResults: ChunkAlignmentResult[] = [];
+  let nextDispatchIdx = 0;
+  let completedCount = 0;
+  let fatalError: (AutoSyncLyricsResponse & { shouldFallbackToLocal?: boolean }) | null = null;
+
+  const shouldStop = () => Boolean(opts.isCancelled?.() || fatalError);
+
+  opts.onProgress?.(0, orderedChunks.length);
+
+  const workerCount = Math.min(YT_MAX_CONCURRENCY, orderedChunks.length);
+  const runWorker = async () => {
+    while (!shouldStop()) {
+      const dispatchPos = nextDispatchIdx++;
+      if (dispatchPos >= orderedChunks.length) return;
+      const c = orderedChunks[dispatchPos];
+
+      let activeModel = modelResolver.getModelUsed();
+      let aligned = await alignYouTubeSegmentWithGemini({
+        apiKey,
+        model: activeModel,
+        youtubeUrl,
+        chunk: c,
+        lines,
+        isCancelled: shouldStop,
+      });
+
+      // Fallback from primary model (e.g. gemini-2.5-flash -> gemini-2.0-flash) on model error or non-fatal failure
+      for (
+        let fbTry = 0;
+        fbTry < 2 &&
+        !aligned.ok &&
+        !aligned.isQuota &&
+        !aligned.isAuthError &&
+        !aligned.isYouTubeRejected &&
+        !shouldStop();
+        fbTry++
+      ) {
+        const nextModel = await modelResolver.getNextFallbackModel(activeModel);
+        if (!nextModel) break;
+        activeModel = nextModel;
+        aligned = await alignYouTubeSegmentWithGemini({
+          apiKey,
+          model: activeModel,
+          youtubeUrl,
+          chunk: c,
+          lines,
+          isCancelled: shouldStop,
+        });
+      }
+
+      if (aligned.isCancelled || shouldStop()) {
+        return;
+      }
+
+      if (!aligned.ok) {
+        const shouldFallbackToLocal =
+          !aligned.isQuota && !aligned.isAuthError;
+        fatalError = {
+          ok: false,
+          modelUsed: activeModel,
+          errorCode: aligned.isQuota ? 'quota' : 'api_error',
+          error: aligned.error || 'Gemini YouTube alignment failed',
+          shouldFallbackToLocal,
+        };
+        return;
+      }
+
+      const maxMatchSec = aligned.matches.reduce(
+        (acc, m) => Math.max(acc, Number(m?.startSec) || 0),
+        0,
+      );
+      const effectiveDur =
+        c.isFullVideo && totalDur <= 0
+          ? Math.max(c.durationSec, maxMatchSec + 1)
+          : c.durationSec;
+
+      chunkResults.push({
+        clipStartSec: c.startSec,
+        clipDurationSec: effectiveDur,
+        matches: aligned.matches,
+      });
+
+      completedCount += 1;
+      opts.onProgress?.(completedCount, orderedChunks.length);
+
+      if (aligned.matches.length > 0 && opts.onPartialResult) {
+        const partialMerged = mergeAndFormatSyncedChunks({ lines, chunkResults });
+        if (partialMerged.matchedEvents > 0) {
+          opts.onPartialResult(partialMerged);
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  if (opts.isCancelled?.()) {
+    return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+  }
+  if (fatalError) {
+    return fatalError;
+  }
+
+  const merged = mergeAndFormatSyncedChunks({ lines, chunkResults });
+  const coverage = lines.length > 0 ? merged.uniqueLinesMatched / lines.length : 0;
+  if (coverage < 0.20 && merged.matchedEvents < 3) {
+    return {
+      ok: false,
+      modelUsed: modelResolver.getModelUsed(),
+      matchedEvents: merged.matchedEvents,
+      uniqueLinesMatched: merged.uniqueLinesMatched,
+      totalLines: merged.totalLines,
+      repeatedEvents: merged.repeatedEvents,
+      errorCode: 'low_coverage',
+      error: 'Could not match enough vocal lines to sync reliably',
+      shouldFallbackToLocal: true,
+    };
+  }
+
+  return {
+    ok: true,
+    lrc: merged.lrc,
+    matchedEvents: merged.matchedEvents,
+    uniqueLinesMatched: merged.uniqueLinesMatched,
+    totalLines: merged.totalLines,
+    repeatedEvents: merged.repeatedEvents,
+    modelUsed: modelResolver.getModelUsed(),
+  };
+}
+
+export async function autoSyncLyricsWithGemini(opts: {
+  track: Track;
+  plainLyrics: string;
+  apiKey?: string;
+  model?: string;
+  currentPositionSec?: number;
+  onProgress?: (done: number, total: number) => void;
+  onPartialResult?: (partial: MergedSyncResult) => void;
+  isCancelled?: () => boolean;
+}): Promise<AutoSyncLyricsResponse> {
+  const apiKey = (opts.apiKey || (await loadGeminiApiKey())).trim();
+  if (!apiKey) {
+    return { ok: false, errorCode: 'no_key', error: 'Missing Gemini API key' };
+  }
+
+  const lines = extractPlainLyricLines(opts.plainLyrics);
+  if (lines.length === 0) {
+    return { ok: false, errorCode: 'low_coverage', error: 'No lyrics lines to sync' };
+  }
+
+  const youtubeId = extractTrackYouTubeId(opts.track);
+  const localUriRaw =
+    opts.track.localPath ||
+    (opts.track.streamURL?.startsWith('file://') ? opts.track.streamURL : '');
+  const canRunLocalFallback = Boolean(
+    localUriRaw && NativeAudioTools?.trimAudioClip && NativeFileSystem?.readFileBase64,
+  );
+
+  if (!youtubeId && !canRunLocalFallback) {
+    return {
+      ok: false,
+      errorCode: 'no_local_file',
+      error: 'Download the track first to auto-sync lyrics',
+    };
+  }
+
+  const rawPath = localUriRaw.replace(/^file:\/\//i, '');
+  let totalDur = Number(opts.track.duration || 0);
+  if ((!Number.isFinite(totalDur) || totalDur <= 0) && rawPath) {
+    try {
+      const meta = await NativeAudioTools.extractAudioMetadata?.(rawPath);
+      if (Number(meta?.duration) > 0) totalDur = Number(meta.duration);
+    } catch {}
+  }
+
+  const initialModel = (opts.model || PRIMARY_SYNC_MODEL).trim().replace(/^models\//i, '');
+  let youtubeFailureDetail = '';
+
+  // 1. Direct YouTube-URL Gemini Lyrics Sync (<5KB JSON request, ZERO local slicing/Base64/upload)
+  if (youtubeId) {
+    try {
+      const ytRes = await autoSyncYouTubeWithGemini({
+        youtubeId,
+        totalDur: Number.isFinite(totalDur) && totalDur > 0 ? totalDur : 0,
+        lines,
+        apiKey,
+        initialModel,
+        currentPositionSec: opts.currentPositionSec,
+        onProgress: opts.onProgress,
+        onPartialResult: opts.onPartialResult,
+        isCancelled: opts.isCancelled,
+      });
+
+      if (ytRes.ok || ytRes.errorCode === 'cancelled' || !ytRes.shouldFallbackToLocal) {
+        const { shouldFallbackToLocal: _drop, ...cleanRes } = ytRes;
+        return cleanRes;
+      }
+
+      youtubeFailureDetail = ytRes.error || 'YouTube URL sync unavailable';
+      if (!canRunLocalFallback) {
+        const { shouldFallbackToLocal: _drop, ...cleanRes } = ytRes;
+        return {
+          ...cleanRes,
+          errorCode: cleanRes.errorCode === 'low_coverage' ? 'low_coverage' : 'api_error',
+          error: youtubeFailureDetail,
+        };
+      }
+    } catch (ytErr: any) {
+      if (opts.isCancelled?.()) {
+        return { ok: false, errorCode: 'cancelled', error: 'Cancelled' };
+      }
+      youtubeFailureDetail = String(ytErr?.message || ytErr || 'YouTube URL sync failed');
+      if (!canRunLocalFallback) {
+        return {
+          ok: false,
+          modelUsed: initialModel,
+          errorCode: 'api_error',
+          error: youtubeFailureDetail,
+        };
+      }
+    }
+  }
+
+  // 2. Fallback to existing on-device chunked audio sync (for local tracks or rejected YouTube URLs)
+  if (!canRunLocalFallback) {
+    return {
+      ok: false,
+      errorCode: youtubeFailureDetail ? 'api_error' : 'no_local_file',
+      error: youtubeFailureDetail || 'Download the track first to auto-sync lyrics',
+    };
+  }
+
+  if (!Number.isFinite(totalDur) || totalDur <= 0) {
+    totalDur = 240;
+  }
+
+  const chunks: Array<{ index: number; startSec: number; durationSec: number }> = [];
+  for (let start = 0; start < totalDur - 1.5; start += CHUNK_STEP_SEC) {
+    const dur = Math.min(CHUNK_LEN_SEC, Math.max(5, totalDur - start));
+    chunks.push({ index: chunks.length, startSec: start, durationSec: dur });
+    if (start + dur >= totalDur - 1.0) break;
+  }
+  if (chunks.length === 0) {
+    chunks.push({ index: 0, startSec: 0, durationSec: Math.max(5, totalDur) });
+  }
+
+  // Prioritize the chunk containing the current playback position first, then expand outward (ahead on ties)
+  const orderedChunks = orderChunksAroundPosition(chunks, opts.currentPositionSec);
+  const modelResolver = createModelFallbackResolver(apiKey, initialModel);
+
   const tempClipsToClean = new Set<string>();
   const chunkResults: ChunkAlignmentResult[] = [];
   let nextDispatchIdx = 0;
@@ -595,7 +1177,7 @@ export async function autoSyncLyricsWithGemini(opts: {
           if (!clipPath) {
             fatalError = {
               ok: false,
-              modelUsed,
+              modelUsed: modelResolver.getModelUsed(),
               errorCode: 'api_error',
               error: 'Audio clip trim returned empty path',
             };
@@ -607,7 +1189,7 @@ export async function autoSyncLyricsWithGemini(opts: {
         } catch (trimErr: any) {
           fatalError = {
             ok: false,
-            modelUsed,
+            modelUsed: modelResolver.getModelUsed(),
             errorCode: 'api_error',
             error: trimErr?.message || 'Failed to prepare audio clip',
           };
@@ -624,14 +1206,14 @@ export async function autoSyncLyricsWithGemini(opts: {
         if (!clipBase64) {
           fatalError = {
             ok: false,
-            modelUsed,
+            modelUsed: modelResolver.getModelUsed(),
             errorCode: 'api_error',
             error: 'Failed to encode audio clip',
           };
           return;
         }
 
-        let activeModel = modelUsed;
+        let activeModel = modelResolver.getModelUsed();
         let aligned = await alignSingleClipWithGemini({
           apiKey,
           model: activeModel,
@@ -642,7 +1224,7 @@ export async function autoSyncLyricsWithGemini(opts: {
         });
 
         for (let fbTry = 0; fbTry < 2 && !aligned.ok && aligned.isModelNotFound && !shouldStop(); fbTry++) {
-          const nextModel = await getNextFallbackModel(activeModel);
+          const nextModel = await modelResolver.getNextFallbackModel(activeModel);
           if (!nextModel) break;
           activeModel = nextModel;
           aligned = await alignSingleClipWithGemini({
@@ -660,11 +1242,12 @@ export async function autoSyncLyricsWithGemini(opts: {
         }
 
         if (!aligned.ok) {
+          const localErr = aligned.error || 'Gemini alignment failed';
           fatalError = {
             ok: false,
             modelUsed: activeModel,
             errorCode: aligned.isQuota ? 'quota' : 'api_error',
-            error: aligned.error || 'Gemini alignment failed',
+            error: youtubeFailureDetail ? `${localErr} (YouTube: ${youtubeFailureDetail})` : localErr,
           };
           return;
         }
@@ -702,13 +1285,15 @@ export async function autoSyncLyricsWithGemini(opts: {
     if (coverage < 0.20 && merged.matchedEvents < 3) {
       return {
         ok: false,
-        modelUsed,
+        modelUsed: modelResolver.getModelUsed(),
         matchedEvents: merged.matchedEvents,
         uniqueLinesMatched: merged.uniqueLinesMatched,
         totalLines: merged.totalLines,
         repeatedEvents: merged.repeatedEvents,
         errorCode: 'low_coverage',
-        error: 'Could not match enough vocal lines to sync reliably',
+        error: youtubeFailureDetail
+          ? `Could not match enough vocal lines (YouTube: ${youtubeFailureDetail})`
+          : 'Could not match enough vocal lines to sync reliably',
       };
     }
 
@@ -719,14 +1304,15 @@ export async function autoSyncLyricsWithGemini(opts: {
       uniqueLinesMatched: merged.uniqueLinesMatched,
       totalLines: merged.totalLines,
       repeatedEvents: merged.repeatedEvents,
-      modelUsed,
+      modelUsed: modelResolver.getModelUsed(),
     };
   } catch (e: any) {
+    const errText = e?.message || 'Auto-sync failed';
     return {
       ok: false,
-      modelUsed,
+      modelUsed: modelResolver.getModelUsed(),
       errorCode: 'api_error',
-      error: e?.message || 'Auto-sync failed',
+      error: youtubeFailureDetail ? `${errText} (YouTube: ${youtubeFailureDetail})` : errText,
     };
   } finally {
     for (const p of Array.from(tempClipsToClean)) {
