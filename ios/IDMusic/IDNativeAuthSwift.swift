@@ -3,8 +3,9 @@ import UIKit
 import AuthenticationServices
 
 @objc(IDNativeAuthHelper)
+@objcMembers
 final class IDNativeAuthHelper: NSObject, ASWebAuthenticationPresentationContextProviding, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
-  static let shared = IDNativeAuthHelper()
+  @objc static let shared = IDNativeAuthHelper()
 
   private var webSession: ASWebAuthenticationSession?
   private var appleResolve: (([String: Any]) -> Void)?
