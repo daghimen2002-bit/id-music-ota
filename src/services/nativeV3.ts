@@ -170,10 +170,40 @@ export const IDVideoCoverNativeView = hasViewManager('IDVideoCoverView')
   ? requireNativeComponent<any>('IDVideoCoverView')
   : null;
 
-/** iOS 26 Liquid Glass capsule / interactive refraction lens (UIGlassEffect, blur fallback). */
-export const IDLiquidTabBarNativeView = hasViewManager('IDLiquidTabBarView')
-  ? requireNativeComponent<any>('IDLiquidTabBarView')
+/** Native UIKit UITabBar wrapper for iOS 26 / iPadOS 26 Liquid Glass refraction lens. */
+export const IDLiquidTabBarNativeView = hasViewManager('IDLiquidTabBar')
+  ? requireNativeComponent<any>('IDLiquidTabBar')
   : null;
+
+/** Direct YouTube native control module (zero prop batching lag). */
+export const NativeYouTubeControl: {
+  play?: () => void;
+  pause?: () => void;
+  togglePlayPause?: () => void;
+  seekBy?: (seconds: number) => void;
+  seekTo?: (seconds: number) => void;
+} | null = NativeModules.IDYouTubeControl || null;
+
+/** Zero-RAM disk-streaming native upload to Gemini Files API inside IDOTAModule. */
+export interface GeminiNativeUploadResult {
+  fileUri: string;
+  fileName: string;
+  mimeType: string;
+  state: string;
+  sizeBytes?: number;
+}
+
+export async function uploadFileToGeminiNative(
+  filePath: string,
+  apiKey: string,
+  mimeType: string,
+  displayName?: string,
+): Promise<GeminiNativeUploadResult> {
+  if (!IDOTAModule?.uploadFileToGemini) {
+    throw new Error('Native uploadFileToGemini is unavailable in this build.');
+  }
+  return IDOTAModule.uploadFileToGemini(filePath, apiKey, mimeType, displayName || 'audio');
+}
 
 /** CoreHaptics rhythmic music engine (CHHapticEngine). */
 export const NativeMusicHaptics: {
@@ -334,6 +364,8 @@ export async function runNativeDiagnosticsAndConfirmHealth(): Promise<BootDiagno
     IDBlurView: hasViewManager('IDBlurView'),
     IDSFSymbolView: hasViewManager('IDSFSymbolView'),
     IDVideoCoverView: hasViewManager('IDVideoCoverView'),
+    IDLiquidTabBar: hasViewManager('IDLiquidTabBar'),
+    IDYouTubeControl: Boolean(NativeYouTubeControl),
     IDMediaPickerModule: Boolean(IDMediaPickerModule),
     IDBackgroundDownloadModule: Boolean(IDBackgroundDownloadModule),
     IDIncomingMediaModule: Boolean(IDIncomingMediaModule),

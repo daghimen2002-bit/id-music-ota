@@ -387,6 +387,17 @@ RCT_EXPORT_MODULE(IDAudioModule);
 
 - (void)setupRemoteCommands {
   MPRemoteCommandCenter *cc = [MPRemoteCommandCenter sharedCommandCenter];
+  NSArray<MPRemoteCommand *> *cmds = @[
+    cc.playCommand, cc.pauseCommand, cc.togglePlayPauseCommand,
+    cc.nextTrackCommand, cc.previousTrackCommand, cc.changePlaybackPositionCommand,
+    cc.skipForwardCommand, cc.skipBackwardCommand, cc.likeCommand,
+    cc.changeRepeatModeCommand, cc.changeShuffleModeCommand, cc.changePlaybackRateCommand
+  ];
+  for (MPRemoteCommand *cmd in cmds) {
+    [cmd removeTarget:nil];
+    cmd.enabled = YES;
+  }
+  [_remoteCommandTargets removeAllObjects];
   __weak typeof(self) weakSelf = self;
 
   [self addRemoteTarget:cc.playCommand handler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
@@ -1108,6 +1119,7 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
     return;
   }
   self.lastDebugReason = @"";
+  [self setupRemoteCommands];
   [[AVAudioSession sharedInstance] setActive:YES error:nil];
   [_player play];
   if (_playbackRate != 1.0f) _player.rate = _playbackRate;
@@ -1185,6 +1197,7 @@ static NSString *tcsToString(AVPlayerTimeControlStatus tcs) {
 RCT_EXPORT_METHOD(play:(NSString *)urlStr meta:(NSDictionary *)meta) {
   dispatch_async(dispatch_get_main_queue(), ^{
     if (self.invalidated) return;
+    [self setupRemoteCommands];
     NSURL *rawURL = nil;
     if ([urlStr hasPrefix:@"/"]) {
       rawURL = [NSURL fileURLWithPath:urlStr];
@@ -1397,16 +1410,21 @@ RCT_EXPORT_METHOD(supportsHaptics:(RCTPromiseResolveBlock)resolve rejecter:(RCTP
 }
 RCT_EXPORT_METHOD(openAirPlayPicker) {
   dispatch_async(dispatch_get_main_queue(), ^{
-    AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:CGRectZero];
-    picker.prioritizesVideoDevices = NO;
     UIWindow *win = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
       if ([scene isKindOfClass:[UIWindowScene class]]) {
-        win = ((UIWindowScene *)scene).windows.firstObject;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *w in ws.windows) {
+          if (w.isKeyWindow && !w.isHidden) { win = w; break; }
+        }
+        if (!win) win = ws.windows.firstObject;
         if (win) break;
       }
     }
     if (!win) return;
+    CGRect anchor = CGRectMake(CGRectGetMidX(win.bounds) - 1.0, CGRectGetMidY(win.bounds) - 1.0, 2.0, 2.0);
+    AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:anchor];
+    picker.prioritizesVideoDevices = NO;
     [win addSubview:picker];
     for (UIView *sub in picker.subviews) {
       if ([sub isKindOfClass:[UIButton class]]) {

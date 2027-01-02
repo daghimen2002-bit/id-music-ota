@@ -1,4 +1,4 @@
-import { FastKV, NativeKeychain } from './nativeV3';
+import { FastKV, NativeFileSystem, NativeKeychain, uploadFileToGeminiNative } from './nativeV3';
 
 export function buildGoogleLyricsSearchUrl(rawQuery: string): {
   finalQuery: string;
@@ -492,80 +492,373 @@ function normalizeEnhancedLrcOutput(raw: string): string {
 
 /**
  * Transcribes the actual sung audio into word-level Enhanced LRC using the user's Gemini API key.
- * Supports YouTube URLs directly (fast JSON request) and falls back cleanly with clear error messages.
+ */
+const GEMINI_LYRICS_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    lines: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          s: { type: 'INTEGER' },
+          e: { type: 'INTEGER' },
+          t: { type: 'STRING' },
+          w: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                w: { type: 'STRING' },
+                s: { type: 'INTEGER' },
+                e: { type: 'INTEGER' },
+              },
+              required: ['w', 's', 'e'],
+            },
+          },
+        },
+        required: ['s', 'e', 't', 'w'],
+      },
+    },
+  },
+  required: ['lines'],
+};
+
+function fmtLrcMs(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const totalSec = Math.floor(safe / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  const cs = Math.floor((safe % 1000) / 10);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+interface StructuredWord {
+  w: string;
+  s: number;
+  e: number;
+}
+
+interface StructuredLine {
+  s: number;
+  e: number;
+  t: string;
+  w: StructuredWord[];
+}
+
+function recoverTruncatedGeminiLines(rawText: string): StructuredLine[] {
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (Array.isArray(parsed?.lines)) {
+      return parsed.lines;
+    }
+  } catch {}
+
+  // Salvage individual complete {...} line objects even if response hit MAX_TOKENS
+  const salvaged: StructuredLine[] = [];
+  const startIdx = cleaned.indexOf('[');
+  const slice = startIdx >= 0 ? cleaned.slice(startIdx) : cleaned;
+  let depth = 0;
+  let objStart = -1;
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < slice.length; i++) {
+    const ch = slice[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inStr) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = !inStr;
+      continue;
+    }
+    if (inStr) continue;
+    if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && objStart >= 0) {
+        const candidate = slice.slice(objStart, i + 1);
+        objStart = -1;
+        try {
+          const obj = JSON.parse(candidate);
+          if (obj && typeof obj.t === 'string' && Number.isFinite(Number(obj.s))) {
+            salvaged.push(obj as StructuredLine);
+          }
+        } catch {}
+      }
+    }
+  }
+  return salvaged;
+}
+
+function structuredLinesToEnhancedLrc(rawLines: StructuredLine[], durationSec?: number): string {
+  if (!Array.isArray(rawLines) || rawLines.length === 0) return '';
+  let maxVal = 0;
+  for (const ln of rawLines) {
+    const s = Number(ln?.s || 0);
+    const e = Number(ln?.e || 0);
+    if (s > maxVal) maxVal = s;
+    if (e > maxVal) maxVal = e;
+  }
+  // Auto-detect seconds vs milliseconds
+  const looksLikeSeconds =
+    maxVal > 0 && maxVal <= Math.max(600, (durationSec || 0) * 1.5) && maxVal < 1200;
+  const scale = looksLikeSeconds ? 1000 : 1;
+
+  const outLines: string[] = [];
+  for (const ln of rawLines) {
+    const text = String(ln?.t || '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const sMs = Math.max(0, Math.round(Number(ln?.s || 0) * scale));
+    const rawEMs = Math.round(Number(ln?.e || 0) * scale);
+    const eMs = Math.max(sMs + 250, rawEMs > 0 ? rawEMs : sMs + 3000);
+
+    const rawWords = Array.isArray(ln?.w) ? ln.w : [];
+    const validWords = rawWords
+      .map((w) => ({
+        w: String(w?.w || '').trim(),
+        s: Math.max(0, Math.round(Number(w?.s || 0) * scale)),
+        e: Math.max(0, Math.round(Number(w?.e || 0) * scale)),
+      }))
+      .filter((w) => w.w.length > 0);
+
+    if (validWords.length >= 2) {
+      const enhancedBody = validWords
+        .map((w) => `<${fmtLrcMs(w.s)}>${w.w}`)
+        .join(' ');
+      outLines.push(`[${fmtLrcMs(sMs)}]${enhancedBody}`);
+    } else {
+      const tokens = text.split(/\s+/).filter(Boolean);
+      if (tokens.length >= 2) {
+        const step = Math.max(80, Math.floor((eMs - sMs) / tokens.length));
+        const enhancedBody = tokens
+          .map((tok, idx) => `<${fmtLrcMs(sMs + idx * step)}>${tok}`)
+          .join(' ');
+        outLines.push(`[${fmtLrcMs(sMs)}]${enhancedBody}`);
+      } else {
+        outLines.push(`[${fmtLrcMs(sMs)}]${text}`);
+      }
+    }
+  }
+  return outLines.join('\n');
+}
+
+function normalizeGeminiResourcePath(fileName: string): string {
+  const clean = (fileName || '').trim().replace(/^\/+/, '');
+  return clean.startsWith('files/') ? clean : `files/${clean}`;
+}
+
+async function deleteGeminiFileQuietly(fileName: string, apiKey: string): Promise<void> {
+  if (!fileName || !apiKey) return;
+  try {
+    const resourcePath = normalizeGeminiResourcePath(fileName);
+    await fetch(`https://generativelanguage.googleapis.com/v1beta/${resourcePath}`, {
+      method: 'DELETE',
+      headers: { 'x-goog-api-key': apiKey },
+    });
+  } catch {}
+}
+
+async function pollGeminiFileActive(fileName: string, apiKey: string): Promise<{ ok: boolean; error?: string }> {
+  const resourcePath = normalizeGeminiResourcePath(fileName);
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/${resourcePath}`, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': apiKey },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      const state = String(data?.state || '').toUpperCase();
+      if (state === 'ACTIVE') return { ok: true };
+      if (state === 'FAILED') {
+        return { ok: false, error: data?.error?.message || 'Gemini file processing failed' };
+      }
+    } catch {}
+    await new Promise<void>((r) => setTimeout(() => r(), 1500));
+  }
+  return { ok: false, error: 'Timed out waiting for Gemini audio processing' };
+}
+
+/**
+ * Transcribes verbatim sung lyrics with word-level timestamps using Gemini API.
+ * Uses zero-RAM disk-streaming native upload (IDOTAModule.uploadFileToGemini) when `localPath`
+ * is provided, with strict temp-file cleanup guard and truncated JSON recovery.
  */
 export async function transcribeTrackLyricsWithGemini(opts: {
   title: string;
   artist?: string;
   youtubeVideoId?: string;
+  localPath?: string;
+  isTempFile?: boolean;
   durationSec?: number;
   apiKey?: string;
   model?: string;
+  onProgress?: (status: string) => void;
 }): Promise<GeminiTranscribeResult> {
   const cleanKey = (opts.apiKey || (await loadGeminiApiKey())).trim();
   if (!cleanKey) {
     return { ok: false, errorCode: 'no_key', error: 'Missing Gemini API key' };
   }
+
+  const localPath = (opts.localPath || '').trim();
+  const isTempFile = Boolean(opts.isTempFile);
   const ytId = (opts.youtubeVideoId || '').trim();
-  if (!ytId) {
+
+  if (localPath && /\.m3u8(\?|$)/i.test(localPath)) {
     return {
       ok: false,
       errorCode: 'no_audio',
-      error: 'No YouTube audio stream URL available for direct transcription',
+      error: 'HLS (.m3u8) playlist cannot be transcribed directly. Please download the song offline first.',
     };
   }
 
-  const saved = (opts.model || getSavedGeminiModel() || DEFAULT_GEMINI_MODEL)
-    .trim()
-    .replace(/^models\//i, '');
-  const candidates = Array.from(
-    new Set([saved, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', DEFAULT_GEMINI_MODEL].filter(Boolean)),
-  );
-  const prompt = buildVerbatimTranscribePrompt(opts.title || 'Unknown', opts.artist || '', opts.durationSec || 0);
-  const ytUrl = `https://www.youtube.com/watch?v=${ytId}`;
+  const prompt = [
+    `Verbatim audio transcription for "${opts.title || 'Unknown'}"${opts.artist ? ` by ${opts.artist}` : ''}.`,
+    'Transcribe EVERY word actually sung in its original language from the first second to the very last second.',
+    'Include ALL repeated choruses, verses, hooks, and ad-libs exactly as sung — NEVER summarize or skip repeats.',
+    'Return strict JSON matching the schema with millisecond integer timestamps: line start `s`, line end `e`, full line text `t`, and word array `w` where each item has `{ w, s, e }`.',
+    'Ensure `e >= s` and word timestamps match exact vocal onset and offset.',
+  ].join('\n');
 
-  let lastErr = 'Transcription failed';
-  for (const model of candidates) {
-    try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { fileData: { fileUri: ytUrl, mimeType: 'video/mp4' } },
-                { text: prompt },
-              ],
-            },
-          ],
-          generationConfig: { temperature: 0.0 },
-        }),
-      });
-      const data: any = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = String(data?.error?.message || `HTTP ${res.status}`);
-        lastErr = msg;
-        if (res.status === 429 || /quota|RESOURCE_EXHAUSTED/i.test(msg)) {
-          return { ok: false, errorCode: 'quota', error: msg, modelUsed: model };
+  const modelCandidates = Array.from(
+    new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean)),
+  );
+
+  let uploadedFileName = '';
+  let fileDataPart: { fileData: { fileUri: string; mimeType: string } } | null = null;
+
+  try {
+    if (localPath) {
+      opts.onProgress?.('uploading');
+      const uploadRes = await uploadFileToGeminiNative(
+        localPath,
+        cleanKey,
+        '',
+        (opts.title || 'audio').slice(0, 64),
+      );
+      uploadedFileName = uploadRes.fileName || '';
+      if (String(uploadRes.state || '').toUpperCase() !== 'ACTIVE' && uploadedFileName) {
+        const poll = await pollGeminiFileActive(uploadedFileName, cleanKey);
+        if (!poll.ok) {
+          return { ok: false, errorCode: 'api_error', error: poll.error || 'File processing failed' };
         }
-        continue;
       }
-      const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
-        ? data.candidates[0].content.parts
-        : [];
-      const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim();
-      const lrc = normalizeEnhancedLrcOutput(rawText);
-      if (lrc && lrc.split('\n').length >= 2) {
-        return { ok: true, lrc, modelUsed: model };
+      fileDataPart = {
+        fileData: {
+          fileUri: uploadRes.fileUri,
+          mimeType: uploadRes.mimeType || 'audio/mp4',
+        },
+      };
+    } else if (ytId) {
+      fileDataPart = {
+        fileData: {
+          fileUri: `https://www.youtube.com/watch?v=${ytId}`,
+          mimeType: 'video/mp4',
+        },
+      };
+    } else {
+      return {
+        ok: false,
+        errorCode: 'no_audio',
+        error: 'No audio file or YouTube video ID available for transcription',
+      };
+    }
+
+    opts.onProgress?.('transcribing');
+    let lastErr = 'Transcription failed';
+    for (const model of modelCandidates) {
+      for (const useThinkingBudget of [true, false]) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 240000);
+        try {
+          const genConfig: Record<string, any> = {
+            responseMimeType: 'application/json',
+            responseSchema: GEMINI_LYRICS_RESPONSE_SCHEMA,
+            maxOutputTokens: 65536,
+            temperature: 0.1,
+          };
+          if (useThinkingBudget) {
+            genConfig.thinkingConfig = { thinkingBudget: 0 };
+          }
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': cleanKey,
+            },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [fileDataPart, { text: prompt }],
+                },
+              ],
+              generationConfig: genConfig,
+            }),
+          });
+          clearTimeout(timer);
+          const data: any = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = String(data?.error?.message || `HTTP ${res.status}`);
+            lastErr = msg;
+            if (res.status === 400 && useThinkingBudget && /thinking/i.test(msg)) {
+              continue; // Retry same model without thinkingConfig
+            }
+            if (res.status === 429 || /quota|RESOURCE_EXHAUSTED/i.test(msg)) {
+              return { ok: false, errorCode: 'quota', error: msg, modelUsed: model };
+            }
+            if (res.status === 404) {
+              break; // Fallback to next model ONLY on 404
+            }
+            return { ok: false, errorCode: 'api_error', error: msg, modelUsed: model };
+          }
+          const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
+            ? data.candidates[0].content.parts
+            : [];
+          const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim();
+          const recoveredLines = recoverTruncatedGeminiLines(rawText);
+          const structuredLrc = structuredLinesToEnhancedLrc(recoveredLines, opts.durationSec);
+          if (structuredLrc && structuredLrc.split('\n').length >= 1) {
+            return { ok: true, lrc: structuredLrc, modelUsed: model };
+          }
+          const fallbackLrc = normalizeEnhancedLrcOutput(rawText);
+          if (fallbackLrc && fallbackLrc.split('\n').length >= 2) {
+            return { ok: true, lrc: fallbackLrc, modelUsed: model };
+          }
+          lastErr = 'Gemini returned no timestamped lyrics';
+          break;
+        } catch (e: any) {
+          clearTimeout(timer);
+          lastErr = e?.name === 'AbortError' ? 'Transcription timed out (240s)' : (e?.message || 'Network error during transcription');
+          break;
+        }
       }
-      lastErr = 'Gemini returned no timestamped lyrics';
-    } catch (e: any) {
-      lastErr = e?.message || 'Network error during transcription';
+    }
+    return { ok: false, errorCode: 'api_error', error: lastErr };
+  } finally {
+    if (uploadedFileName) {
+      await deleteGeminiFileQuietly(uploadedFileName, cleanKey);
+    }
+    // STRICT GUARD: ONLY delete temporary Gemini files; NEVER touch offline user files!
+    if (isTempFile === true && localPath.includes('gemini_lyrics_tmp_')) {
+      try {
+        await NativeFileSystem?.deleteFile?.(localPath.replace(/^file:\/\//i, ''));
+      } catch {}
     }
   }
-  return { ok: false, errorCode: 'api_error', error: lastErr };
 }
 

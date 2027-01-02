@@ -49,10 +49,28 @@ jobs:
 
       - name: Select Xcode 26.x (iOS 26 SDK, fallback to newest available)
         run: |
-          SEL=""
-          for x in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.app /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app /Applications/Xcode_26.1.app /Applications/Xcode_26.0.app /Applications/Xcode_26*.app /Applications/Xcode_16.4.app /Applications/Xcode.app; do
-            if [ -d "$x" ]; then SEL="$x"; break; fi
-          done
+          SEL="$(python3 -c '
+          import glob, os, re, subprocess
+          apps = sorted(glob.glob("/Applications/Xcode*.app"))
+          parsed = []
+          for app in apps:
+              xb = os.path.join(app, "Contents/Developer/usr/bin/xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              try:
+                  out = subprocess.check_output([xb, "-version"], text=True, stderr=subprocess.DEVNULL)
+                  m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+                  if m:
+                      ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+                      parsed.append((ver, app))
+              except Exception:
+                  pass
+          if not parsed:
+              raise SystemExit("No Xcode installations found!")
+          v26 = [p for p in parsed if p[0][0] == 26]
+          chosen = sorted(v26, key=lambda x: x[0])[-1] if v26 else sorted(parsed, key=lambda x: x[0])[-1]
+          print(chosen[1])
+          ')"
           echo "Selecting $SEL"
           sudo xcode-select -s "$SEL/Contents/Developer"
           xcodebuild -version
@@ -178,7 +196,7 @@ jobs:
             target.build_configurations.each do |bc|
               bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music.beta"
               bc.build_settings["MARKETING_VERSION"] = "3.0.0"
-              bc.build_settings["CURRENT_PROJECT_VERSION"] = "1"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "300"
               bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
               bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
               bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
@@ -279,10 +297,10 @@ jobs:
           print('DisplayName:', p.get('CFBundleDisplayName'))
           print('BundleID:', p.get('CFBundleIdentifier'))
           print('Version:', p.get('CFBundleShortVersionString'), 'Build:', p.get('CFBundleVersion'))
-          assert p.get('CFBundleDisplayName') == 'ID Music Beta', p.get('CFBundleDisplayName')
+          assert p.get('CFBundleDisplayName') == 'iD Music', p.get('CFBundleDisplayName')
           assert p.get('CFBundleIdentifier') == 'com.idaghamin.music.beta', p.get('CFBundleIdentifier')
           assert p.get('CFBundleShortVersionString') == '3.0.0', p.get('CFBundleShortVersionString')
-          assert str(p.get('CFBundleVersion')) == '1', p.get('CFBundleVersion')
+          assert str(p.get('CFBundleVersion')) == '300', p.get('CFBundleVersion')
           assert p.get('LSApplicationCategoryType') == 'public.app-category.music'
           assert p.get('UIFileSharingEnabled') is True
           assert p.get('LSSupportsOpeningDocumentsInPlace') is True
@@ -462,21 +480,22 @@ jobs:
           path: IDMusic-v3.0.0-beta.ipa
           retention-days: 30
 
-      - name: Publish GitHub Pre-Release v3.0.0-beta.1
+      - name: Publish GitHub Pre-Release v3.0.0-beta.300
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0-beta.1
+          tag_name: v3.0.0-beta.300
           target_commitish: v3-native-ipa
-          name: "ID Music v3.0.0-beta (Build 1) — Future-Proof Native Foundation"
+          name: "iD Music v3.0.0-beta.300 (Build 300) — Universal iOS 26 / iPadOS 26"
           body: |
-            **ID Music Beta `v3.0.0` (Build `1`)** — Bundle ID: `com.idaghamin.music.beta`
-            Built & Simulator anti-crash verified via GitHub Actions on `${{ inputs.runner || 'macos-26-intel' }}`.
+            **iD Music `v3.0.0-beta.300` (Build `300`)** — Bundle ID: `com.idaghamin.music.beta`
+            Universal (iPhone + iPad), built & Simulator anti-crash verified via GitHub Actions on `${{ inputs.runner || 'macos-26-intel' }}`.
 
             ### Highlights
-            - **Zero Interference with Production `v2.5.6`:** Distinct Bundle ID (`com.idaghamin.music.beta`), Display Name (`ID Music Beta`), and isolated `v3` OTA channel guard.
-            - **Bulletproof `IDOTAModule` v3:** Cache-busted fetches, commit-pinned `bundleUrl` support, automatic pending-bundle crash rollback (`confirmBundleHealthy()`), and strict `v3` channel isolation.
-            - **Core Native Stack:** `react-native-mmkv`, `react-native-fast-image`, `@shopify/flash-list`, `@react-native-community/netinfo`, `react-native-gesture-handler`, `react-native-reanimated`, `react-native-svg`, `react-native-linear-gradient`, `@react-native-masked-view/masked-view`, `react-native-safe-area-context`, `react-native-screens`.
-            - **Complete Apple-Framework Native Suite:** `IDFileSystemModule`, `IDShareModule`, `IDShazamModule`, `IDAudioToolsModule`, `IDAudioEngineModule` (10-band EQ, Bass Boost, Pitch/Speed, Vocal Reduction, FFT meter, Background Sleep Timer), `IDVolumeSliderView`, `IDRoutePickerView`, `IDBlurView`, `IDVideoCoverView` (PiP + Full-Screen Video), `IDMediaPickerModule`, `IDBackgroundDownloadModule`, `IDIncomingMediaModule`, `IDYouTubeAuthModule`, `IDWifiTransferModule`, `IDKeychainModule`, `IDHapticsModule`, `IDDeviceModule`, `IDSystemModule`, `IDSpeechModule`, plus all original `v2.5.6` modules.
+            - **Native iOS 26 / iPadOS 26 Liquid Glass `UITabBar`:** True UIKit refraction lens with item diffing and pass-through hit-testing.
+            - **Pre-boot OTA Epoch `3.0.0-beta.300`:** Automatic stale OTA cache purge on upgrade without touching user data or offline downloads.
+            - **Bulletproof YouTube Controls & Lock Screen:** Direct `IDYouTubeControl` module, `MPRemoteCommandCenter` ownership & handoff, cross-frame `postMessage` sync, and background playback.
+            - **Hardened Apple & Google Sign-In:** Separated states, single-resolution guards, scene-prioritized `presentationAnchor` for iPhone & iPad Stage Manager.
+            - **Repeat-Aware Lyrics & Gemini Verbatim Transcription:** Native zero-RAM disk-streaming `uploadFileToGemini`, non-linear occurrence matching, and `80ms` jitter-free word glow.
           files: IDMusic-v3.0.0-beta.ipa
           draft: false
           prerelease: true

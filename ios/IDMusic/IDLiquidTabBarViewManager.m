@@ -7,17 +7,16 @@
 
 @implementation IDLiquidTabBarViewManager
 
-RCT_EXPORT_MODULE(IDLiquidTabBarView)
+RCT_EXPORT_MODULE(IDLiquidTabBar)
 
 - (UIView *)view {
   return [[IDLiquidTabBarView alloc] initWithFrame:CGRectZero];
 }
 
-RCT_EXPORT_VIEW_PROPERTY(variant, NSString)
-RCT_EXPORT_VIEW_PROPERTY(isDarkMode, BOOL)
-RCT_EXPORT_VIEW_PROPERTY(interactive, BOOL)
-RCT_EXPORT_VIEW_PROPERTY(lifted, BOOL)
-RCT_REMAP_VIEW_PROPERTY(glassTintColor, glassTint, UIColor)
-RCT_REMAP_VIEW_PROPERTY(glassCornerRadius, cornerRadiusValue, CGFloat)
+RCT_EXPORT_VIEW_PROPERTY(items, NSArray)
+RCT_EXPORT_VIEW_PROPERTY(selectedIndex, NSInteger)
+RCT_EXPORT_VIEW_PROPERTY(isRTL, BOOL)
+RCT_EXPORT_VIEW_PROPERTY(accentColor, NSString)
+RCT_EXPORT_VIEW_PROPERTY(onSelectTab, RCTDirectEventBlock)
 
 @end

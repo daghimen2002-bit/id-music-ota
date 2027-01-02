@@ -72,15 +72,20 @@ final class IDMusicHaptics: NSObject {
   // MARK: Bridge API
 
   func prepare(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
+      resolve(false)
+      return
+    }
     queue.async { resolve(self.ensureEngine() != nil) }
   }
 
   func isSupported(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-    resolve(supportsHaptics)
+    resolve(CHHapticEngine.capabilitiesForHardware().supportsHaptics)
   }
 
   /// Single transient beat pulse.
   func playBeat(_ intensity: Double, sharpness: Double) {
+    guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
     queue.async {
       guard let e = self.ensureEngine() else { return }
       do {
@@ -101,6 +106,7 @@ final class IDMusicHaptics: NSObject {
 
   /// Rhythmic pattern at a given BPM (downbeat accented every 4 beats) for durationSec seconds.
   func playRhythm(_ bpm: Double, durationSec: Double, intensity: Double, sharpness: Double) {
+    guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
     queue.async {
       guard let e = self.ensureEngine() else { return }
       do {
@@ -135,6 +141,7 @@ final class IDMusicHaptics: NSObject {
 
   /// Continuous textured rumble (e.g. bass swell).
   func playContinuous(_ intensity: Double, sharpness: Double, durationSec: Double) {
+    guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
     queue.async {
       guard let e = self.ensureEngine() else { return }
       do {
@@ -155,6 +162,7 @@ final class IDMusicHaptics: NSObject {
   }
 
   func stop() {
+    guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
     queue.async {
       do { try self.patternPlayer?.stop(atTime: CHHapticTimeImmediate) } catch {}
       self.patternPlayer = nil

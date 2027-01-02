@@ -2,9 +2,12 @@
 #import <React/RCTReloadCommand.h>
 #import <CommonCrypto/CommonDigest.h>
 
+#define ID_NATIVE_OTA_EPOCH @"3.0.0-beta.300"
+
 static NSString * const kIDOTAChannel = @"v3";
 static NSString * const kIDOTAManifestURL = @"https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/v3/ota-manifest.json";
-static NSInteger const kIDEmbeddedOTAVersion = 100;
+static NSInteger const kIDEmbeddedOTAVersion = 300;
+static NSString * const kIDOTAEpochDefaultsKey = @"IDOTA_NativeEpoch";
 
 @implementation IDOTAModule
 
@@ -134,9 +137,27 @@ RCT_EXPORT_MODULE(IDOTAModule);
 }
 
 + (NSURL *)activeBundleURL {
+  NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+  NSString *savedEpoch = [ud stringForKey:kIDOTAEpochDefaultsKey];
+  if (![savedEpoch isEqualToString:ID_NATIVE_OTA_EPOCH]) {
+    // New native IPA installed over an older build: purge ONLY cached OTA files, never user data
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtURL:[self otaBundleURL] error:nil];
+    [fm removeItemAtURL:[self otaMetaURL] error:nil];
+    [fm removeItemAtURL:[self lastGoodBundleURL] error:nil];
+    [fm removeItemAtURL:[self lastGoodMetaURL] error:nil];
+    [fm removeItemAtURL:[[self otaDirectory] URLByAppendingPathComponent:@"staging.jsbundle"] error:nil];
+    [ud removeObjectForKey:@"IDOTA_WatchVersion"];
+    [ud removeObjectForKey:@"IDOTA_WatchStartedAt"];
+    [ud setBool:NO forKey:@"IDOTA_WatchConfirmed"];
+    [ud setInteger:0 forKey:@"IDOTA_WatchCrashCount"];
+    [ud setObject:ID_NATIVE_OTA_EPOCH forKey:kIDOTAEpochDefaultsKey];
+    [ud synchronize];
+    return [[NSBundle mainBundle] URLForResource:@"main" withExtension:@"jsbundle"];
+  }
+
   NSDictionary *meta = [self readMeta];
   NSURL *otaBundle = [self otaBundleURL];
-  NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
   if ([self isMetaValidForCurrentBinary:meta bundleURL:otaBundle]) {
     NSInteger otaVer = [meta[@"otaVersion"] integerValue];
     NSInteger watchedVer = [ud integerForKey:@"IDOTA_WatchVersion"];
@@ -528,6 +549,163 @@ RCT_EXPORT_METHOD(rollback:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseR
     RCTTriggerReloadCommandListeners(@"iD Music v3 OTA Rollback");
   });
   resolve(@{ @"ok": @YES });
+}
+
+#pragma mark - Gemini Native Audio File Upload (Zero-RAM disk streaming)
+
++ (NSURLSession *)geminiUploadSession {
+  static NSURLSession *session = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 300.0;
+    cfg.timeoutIntervalForResource = 600.0;
+    cfg.URLCache = nil;
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    session = [NSURLSession sessionWithConfiguration:cfg];
+  });
+  return session;
+}
+
++ (NSString *)normalizedAudioMimeTypeForPath:(NSString *)path requested:(NSString *)requested {
+  NSString *ext = [[path pathExtension] lowercaseString];
+  if ([ext isEqualToString:@"m4a"] || [ext isEqualToString:@"mp4"] || [ext isEqualToString:@"aac"]) {
+    return @"audio/mp4";
+  }
+  if ([ext isEqualToString:@"mp3"]) {
+    return @"audio/mpeg";
+  }
+  if ([ext isEqualToString:@"webm"]) {
+    return @"audio/webm";
+  }
+  if ([ext isEqualToString:@"ogg"] || [ext isEqualToString:@"opus"]) {
+    return @"audio/ogg";
+  }
+  if ([ext isEqualToString:@"wav"]) {
+    return @"audio/wav";
+  }
+  if ([ext isEqualToString:@"flac"]) {
+    return @"audio/flac";
+  }
+  if ([requested isKindOfClass:[NSString class]] && requested.length > 0 &&
+      ![requested isEqualToString:@"application/octet-stream"]) {
+    return requested;
+  }
+  return @"audio/mp4";
+}
+
+RCT_EXPORT_METHOD(uploadFileToGemini:(NSString *)filePath
+                  apiKey:(NSString *)apiKey
+                  mimeType:(NSString *)mimeType
+                  displayName:(NSString *)displayName
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject) {
+  if (![filePath isKindOfClass:[NSString class]] || filePath.length == 0) {
+    reject(@"FILE_NOT_FOUND", @"Empty audio file path", nil);
+    return;
+  }
+  if (![apiKey isKindOfClass:[NSString class]] || [apiKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length == 0) {
+    reject(@"MISSING_API_KEY", @"Gemini API key is missing", nil);
+    return;
+  }
+
+  NSString *rawPath = [filePath copy];
+  if ([rawPath hasPrefix:@"file://"]) {
+    rawPath = [rawPath substringFromIndex:7];
+  }
+
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *resolvedPath = rawPath;
+  if (![fm fileExistsAtPath:resolvedPath]) {
+    NSString *decoded = [rawPath stringByRemovingPercentEncoding];
+    if (decoded != nil && decoded.length > 0 && [fm fileExistsAtPath:decoded]) {
+      resolvedPath = decoded;
+    }
+  }
+
+  if (![fm fileExistsAtPath:resolvedPath]) {
+    reject(@"FILE_NOT_FOUND", [NSString stringWithFormat:@"Audio file not found: %@", resolvedPath.lastPathComponent ?: rawPath], nil);
+    return;
+  }
+
+  NSError *attrErr = nil;
+  NSDictionary *attrs = [fm attributesOfItemAtPath:resolvedPath error:&attrErr];
+  unsigned long long fileSize = [attrs[NSFileSize] unsignedLongLongValue];
+  if (attrErr || fileSize == 0) {
+    reject(@"FILE_NOT_FOUND", @"Audio file is empty or unreadable", attrErr);
+    return;
+  }
+
+  NSString *contentType = [IDOTAModule normalizedAudioMimeTypeForPath:resolvedPath requested:mimeType];
+  NSURL *uploadURL = [NSURL URLWithString:@"https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media"];
+  if (!uploadURL) {
+    reject(@"BAD_URL", @"Invalid Gemini upload URL", nil);
+    return;
+  }
+
+  NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:uploadURL
+                                                     cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                 timeoutInterval:300.0];
+  req.HTTPMethod = @"POST";
+  [req setValue:[apiKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] forHTTPHeaderField:@"x-goog-api-key"];
+  [req setValue:contentType forHTTPHeaderField:@"Content-Type"];
+  [req setValue:[NSString stringWithFormat:@"%llu", fileSize] forHTTPHeaderField:@"Content-Length"];
+  if ([displayName isKindOfClass:[NSString class]] && displayName.length > 0) {
+    [req setValue:displayName forHTTPHeaderField:@"X-Goog-Upload-Header-File-Name"];
+  }
+
+  NSURL *fileURL = [NSURL fileURLWithPath:resolvedPath];
+  NSURLSession *session = [IDOTAModule geminiUploadSession];
+  NSURLSessionUploadTask *task = [session uploadTaskWithRequest:req
+                                                       fromFile:fileURL
+                                              completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    if (error) {
+      reject(@"UPLOAD_FAILED", error.localizedDescription ?: @"Network upload error", error);
+      return;
+    }
+    NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+    NSInteger statusCode = http ? http.statusCode : 0;
+    NSString *bodyStr = (data && data.length > 0) ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+
+    if (statusCode < 200 || statusCode >= 300) {
+      NSString *msg = [NSString stringWithFormat:@"Gemini upload HTTP %ld: %@", (long)statusCode, bodyStr.length > 300 ? [bodyStr substringToIndex:300] : (bodyStr ?: @"")];
+      reject([NSString stringWithFormat:@"HTTP_%ld", (long)statusCode], msg, nil);
+      return;
+    }
+
+    if (!data || data.length == 0) {
+      reject(@"EMPTY_RESPONSE", @"Gemini upload returned empty body", nil);
+      return;
+    }
+
+    NSError *jsonErr = nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonErr];
+    if (jsonErr || ![parsed isKindOfClass:[NSDictionary class]]) {
+      reject(@"INVALID_JSON", jsonErr.localizedDescription ?: @"Invalid Gemini upload response JSON", jsonErr);
+      return;
+    }
+
+    NSDictionary *dict = (NSDictionary *)parsed;
+    NSDictionary *fileObj = [dict[@"file"] isKindOfClass:[NSDictionary class]] ? dict[@"file"] : dict;
+    NSString *fileUri = [fileObj[@"uri"] isKindOfClass:[NSString class]] ? fileObj[@"uri"] : @"";
+    NSString *fileName = [fileObj[@"name"] isKindOfClass:[NSString class]] ? fileObj[@"name"] : @"";
+    NSString *state = [fileObj[@"state"] isKindOfClass:[NSString class]] ? fileObj[@"state"] : @"ACTIVE";
+    NSString *respMime = [fileObj[@"mimeType"] isKindOfClass:[NSString class]] ? fileObj[@"mimeType"] : contentType;
+
+    if (fileUri.length == 0) {
+      reject(@"MISSING_FILE_URI", @"Gemini upload response missing file.uri", nil);
+      return;
+    }
+
+    resolve(@{
+      @"fileUri": fileUri,
+      @"fileName": fileName ?: @"",
+      @"mimeType": respMime ?: contentType,
+      @"state": state ?: @"ACTIVE",
+      @"sizeBytes": @(fileSize)
+    });
+  }];
+  [task resume];
 }
 
 @end

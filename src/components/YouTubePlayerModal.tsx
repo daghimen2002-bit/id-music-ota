@@ -26,7 +26,7 @@ import { SFSymbol } from './SFSymbol';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, parseLRC, saveLyricOffset, type LyricLine } from '../services/lyrics';
 import { transcribeTrackLyricsWithGemini } from '../services/geminiLyrics';
 import { NativeStorage } from '../services/native';
-import { IDAppleSpringView, IDRoutePickerView, NativeAudioTools } from '../services/nativeV3';
+import { IDAppleSpringView, IDRoutePickerView, NativeAudioTools, NativeYouTubeControl } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
 
 interface IDYTProps extends ViewProps {
@@ -277,7 +277,32 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
 
   const sendCmd = (cmd: string) => {
     cmdSeqRef.current += 1;
-    setCommand(`${cmdSeqRef.current}|${cmd}`);
+    const ts = Date.now();
+    let handled = false;
+    try {
+      if (cmd === 'play' && NativeYouTubeControl?.play) {
+        NativeYouTubeControl.play();
+        handled = true;
+      } else if ((cmd === 'pause' || cmd === 'stop') && NativeYouTubeControl?.pause) {
+        NativeYouTubeControl.pause();
+        handled = true;
+      } else if (cmd.startsWith('seek:') && NativeYouTubeControl?.seekTo) {
+        const sec = parseFloat(cmd.slice(5));
+        if (Number.isFinite(sec)) {
+          NativeYouTubeControl.seekTo(sec);
+          handled = true;
+        }
+      } else if (cmd.startsWith('seekBy:') && NativeYouTubeControl?.seekBy) {
+        const delta = parseFloat(cmd.slice(7));
+        if (Number.isFinite(delta)) {
+          NativeYouTubeControl.seekBy(delta);
+          handled = true;
+        }
+      }
+    } catch {}
+    if (!handled) {
+      setCommand(`${cmd}|${ts}_${cmdSeqRef.current}`);
+    }
   };
 
   const fadeOutPoster = () => {
@@ -507,7 +532,21 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
     }
   };
 
-  const seekBy = (deltaSeconds: number) => seekTo(currentTime + deltaSeconds);
+  const seekBy = (deltaSeconds: number) => {
+    if (!track || !Number.isFinite(deltaSeconds)) return;
+    const maxDur = duration || track.duration || 0;
+    const nextSec = maxDur > 0 ? Math.max(0, Math.min(maxDur, currentTime + deltaSeconds)) : Math.max(0, currentTime + deltaSeconds);
+    lastScrolledIdx.current = -1;
+    seekGuardRef.current = { target: nextSec, until: Date.now() + 900 };
+    anchorRef.current = { base: nextSec, at: Date.now() };
+    setCurrentTime(nextSec);
+    setSmoothTime(nextSec);
+    if (NativeYouTubeControl?.seekBy) {
+      NativeYouTubeControl.seekBy(deltaSeconds);
+    } else {
+      seekTo(nextSec);
+    }
+  };
   const displayFrac = scrubFrac !== null ? scrubFrac : Math.max(0, Math.min(1, currentTime / totalDur));
   const videoW = Math.max(240, winW - 16);
   const videoH = Math.round((videoW * 9) / 16);

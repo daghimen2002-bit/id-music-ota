@@ -1664,8 +1664,12 @@ function AppInner() {
   // Google Sign-In & Cloud History Sync state
   const [cloudSession, setCloudSession] = useState<CloudSession | null>(null);
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isAppleLoading, setIsAppleLoading] = useState(false);
   const [cloudMsg, setCloudMsg] = useState<string | null>(null);
   const cloudAuthBusyRef = useRef(false);
+  const googleAuthBusyRef = useRef(false);
+  const appleAuthBusyRef = useRef(false);
   const syncTimerRef = useRef<any>(null);
   const [syncedPromptTrack, setSyncedPromptTrack] = useState<Track | null>(null);
   const [syncedPromptDownloading, setSyncedPromptDownloading] = useState(false);
@@ -9253,9 +9257,11 @@ function AppInner() {
                   <View style={{ gap: 10 }}>
                     <SpringPressable
                       pressScale={0.97}
+                      disabled={isGoogleLoading}
                       onPress={async () => {
-                        cloudAuthBusyRef.current = false;
-                        setCloudBusy(false);
+                        if (googleAuthBusyRef.current) return;
+                        googleAuthBusyRef.current = true;
+                        setIsGoogleLoading(true);
                         setCloudMsg(null);
                         const authUrl =
                           'https://accounts.google.com/o/oauth2/v2/auth' +
@@ -9265,18 +9271,30 @@ function AppInner() {
                           '&scope=' + encodeURIComponent('openid email profile') +
                           '&prompt=select_account';
                         try {
-                          const nativeRes = await signInWithGoogleNative(authUrl, 'idmusic');
+                          const nativeRes = await Promise.race([
+                            signInWithGoogleNative(authUrl, 'idmusic'),
+                            new Promise<never>((_, rej) =>
+                              setTimeout(
+                                () => rej({ code: 'GOOGLE_AUTH_TIMEOUT', message: isRTL ? 'انتهت مهلة تسجيل الدخول عبر Google' : 'Google sign-in timed out' }),
+                                60000,
+                              ),
+                            ),
+                          ]);
                           if (nativeRes?.url) {
                             await handleDeepLinkURL(nativeRes.url);
                             return;
                           }
+                          Linking.openURL(authUrl).catch(() => {
+                            setCloudMsg(isRTL ? 'تعذر فتح المتصفح' : 'Could not open browser');
+                          });
                         } catch (err: any) {
                           const code = String(err?.code || '');
-                          if (code === 'GOOGLE_AUTH_CANCELLED') return;
+                          if (code === 'GOOGLE_AUTH_CANCELLED' || code === 'GOOGLE_AUTH_REPLACED') return;
+                          setCloudMsg(err?.message || (isRTL ? 'تعذر تسجيل الدخول عبر Google' : 'Google sign-in failed'));
+                        } finally {
+                          googleAuthBusyRef.current = false;
+                          setIsGoogleLoading(false);
                         }
-                        Linking.openURL(authUrl).catch(() => {
-                          setCloudMsg(isRTL ? 'تعذر فتح المتصفح' : 'Could not open browser');
-                        });
                       }}
                       style={{
                         backgroundColor: isDark ? '#FFFFFF' : '#111111',
@@ -9289,13 +9307,13 @@ function AppInner() {
                         justifyContent: 'center',
                         gap: 10,
                       }}>
-                      {cloudBusy ? (
+                      {isGoogleLoading ? (
                         <ActivityIndicator size="small" color={isDark ? '#111111' : '#FFFFFF'} />
                       ) : (
                         <Text style={{ color: '#4285F4', fontWeight: '900', fontSize: 16 }}>G</Text>
                       )}
                       <Text style={{ color: isDark ? '#111111' : '#FFFFFF', fontWeight: '700', fontSize: 15 }}>
-                        {cloudBusy
+                        {isGoogleLoading
                           ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
                           : isRTL ? 'تسجيل الدخول عبر Google' : 'Sign in with Google'}
                       </Text>
@@ -9304,27 +9322,46 @@ function AppInner() {
                     {Platform.OS === 'ios' && (
                       <SpringPressable
                         pressScale={0.97}
-                        disabled={cloudBusy}
+                        disabled={isAppleLoading}
                         onPress={async () => {
-                          if (cloudAuthBusyRef.current) return;
-                          cloudAuthBusyRef.current = true;
-                          setCloudBusy(true);
+                          if (appleAuthBusyRef.current) return;
+                          appleAuthBusyRef.current = true;
+                          setIsAppleLoading(true);
                           setCloudMsg(null);
                           try {
                             const appleRes = await Promise.race([
                               signInWithAppleNative(),
                               new Promise<never>((_, rej) =>
-                                setTimeout(() => rej({ code: 'APPLE_AUTH_TIMEOUT', message: isRTL ? 'انتهت مهلة Apple. تأكد من تفعيل Sign in with Apple للتطبيق في التوقيع' : 'Apple sign-in timed out. Ensure the Sign in with Apple capability is in the signed app.' }), 45000),
+                                setTimeout(
+                                  () => rej({ code: 'APPLE_AUTH_TIMEOUT', message: isRTL ? 'انتهت مهلة Apple. تأكد من تفعيل Sign in with Apple للتطبيق في التوقيع' : 'Apple sign-in timed out. Ensure the Sign in with Apple capability is in the signed app.' }),
+                                  60000,
+                                ),
                               ),
                             ]);
                             if (!appleRes?.user) {
                               setCloudMsg(isRTL ? 'يتطلب تسجيل الدخول بـ Apple تحديث التطبيق' : 'Apple Sign-In requires updated binary');
                               return;
                             }
+                            const profileKey = `idmusic_apple_profile_${appleRes.user}`;
+                            let cachedEmail = '';
+                            let cachedName = '';
+                            try {
+                              const raw = FastKV.getString(profileKey);
+                              if (raw) {
+                                const parsed = JSON.parse(raw);
+                                cachedEmail = parsed?.email || '';
+                                cachedName = parsed?.fullName || '';
+                              }
+                            } catch {}
+                            const finalEmail = appleRes.email || cachedEmail || 'Apple ID';
+                            const finalName = appleRes.fullName || cachedName || (finalEmail !== 'Apple ID' ? finalEmail : 'Apple User');
+                            try {
+                              FastKV.set(profileKey, JSON.stringify({ email: finalEmail, fullName: finalName }));
+                            } catch {}
                             const ses: CloudSession = {
                               uid: `apple_${appleRes.user}`,
-                              email: appleRes.email || 'Apple ID',
-                              displayName: appleRes.fullName || appleRes.email || 'Apple User',
+                              email: finalEmail,
+                              displayName: finalName,
                               idToken: appleRes.identityToken || `apple_${appleRes.user}`,
                               refreshToken: appleRes.authorizationCode || '',
                             };
@@ -9333,13 +9370,14 @@ function AppInner() {
                             setCloudMsg(isRTL ? 'تم تسجيل الدخول عبر Apple ✓' : 'Signed in with Apple ✓');
                             showToast(isRTL ? 'تم تسجيل الدخول عبر Apple ✓' : 'Signed in with Apple ✓');
                           } catch (err: any) {
-                            if (String(err?.code || '') !== 'APPLE_AUTH_CANCELLED') {
+                            const code = String(err?.code || '');
+                            if (code !== 'APPLE_AUTH_CANCELLED' && code !== 'APPLE_AUTH_REPLACED') {
                               setCloudMsg(err?.message || (isRTL ? 'تعذر تسجيل الدخول عبر Apple' : 'Apple Sign-In failed'));
                               showToast(isRTL ? 'فشل تسجيل الدخول عبر Apple' : 'Apple Sign-In failed');
                             }
                           } finally {
-                            cloudAuthBusyRef.current = false;
-                            setCloudBusy(false);
+                            appleAuthBusyRef.current = false;
+                            setIsAppleLoading(false);
                           }
                         }}
                         style={{
@@ -9355,9 +9393,15 @@ function AppInner() {
                           justifyContent: 'center',
                           gap: 9,
                         }}>
-                        <SFSymbol name="apple.logo" size={17} weight="semibold" color="#FFFFFF" />
+                        {isAppleLoading ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <SFSymbol name="apple.logo" size={17} weight="semibold" color="#FFFFFF" />
+                        )}
                         <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>
-                          {isRTL ? 'تسجيل الدخول عبر Apple' : 'Sign in with Apple'}
+                          {isAppleLoading
+                            ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
+                            : isRTL ? 'تسجيل الدخول عبر Apple' : 'Sign in with Apple'}
                         </Text>
                       </SpringPressable>
                     )}
@@ -10008,7 +10052,7 @@ function AppInner() {
           onClose={() => { setActiveLocalVideo(null); setLocalVideoExpanded(false); }}
         />
 
-        {/* Polished iOS Liquid Glass Floating Bottom Tab Bar (Locked via static offset — never collapses on Modal dismiss) */}
+        {/* Polished iOS 26 Native UITabBar (or Legacy Liquid Glass Floating Tab Bar on < iOS 26) */}
         <Animated.View
           ref={tabBarWrapRef}
           pointerEvents="box-none"
@@ -10016,10 +10060,14 @@ function AppInner() {
             position: 'absolute',
             left: 0,
             right: 0,
-            bottom: TAB_BAR_BOTTOM_OFFSET,
+            bottom:
+              Platform.OS === 'ios' && Number(String(Platform.Version).split('.')[0]) >= 26
+                ? 0
+                : TAB_BAR_BOTTOM_OFFSET,
             zIndex: 30,
             elevation: 10,
             backgroundColor: 'transparent',
+            overflow: 'visible',
             opacity: collapseAnim.interpolate({
               inputRange: [0, 0.45, 1],
               outputRange: [1, 0, 0],
@@ -10039,25 +10087,35 @@ function AppInner() {
               },
             ],
           }}>
-          <View
-            style={[
-              styles.tabBarOuter,
-              isTablet && { maxWidth: 520, width: '100%', alignSelf: 'center' },
-              {
-                shadowOpacity: isDark ? 0.34 : 0.11,
-              },
-            ]}>
-            <View style={styles.tabBarClip}>
-              <LiquidGlassLayer isDark={isDark} radius={31} variant="pill" />
-              <LiquidTabBar
-                activeTab={tab}
-                isDark={isDark}
-                isRTL={isRTL}
-                labels={tabLabels}
-                onSelectTab={handleTabPress}
-              />
+          {Platform.OS === 'ios' && Number(String(Platform.Version).split('.')[0]) >= 26 ? (
+            <LiquidTabBar
+              activeTab={tab}
+              isDark={isDark}
+              isRTL={isRTL}
+              labels={tabLabels}
+              onSelectTab={handleTabPress}
+            />
+          ) : (
+            <View
+              style={[
+                styles.tabBarOuter,
+                isTablet && { maxWidth: 520, width: '100%', alignSelf: 'center' },
+                {
+                  shadowOpacity: isDark ? 0.34 : 0.11,
+                },
+              ]}>
+              <View style={styles.tabBarClip}>
+                <LiquidGlassLayer isDark={isDark} radius={31} variant="pill" />
+                <LiquidTabBar
+                  activeTab={tab}
+                  isDark={isDark}
+                  isRTL={isRTL}
+                  labels={tabLabels}
+                  onSelectTab={handleTabPress}
+                />
+              </View>
             </View>
-          </View>
+          )}
         </Animated.View>
 
         {/* iOS 26 Scroll-to-Collapse Compact Single-Row Liquid Glass Dock */}

@@ -9,10 +9,17 @@ export interface LyricWord {
   text: string;
 }
 
+export interface LyricOccurrence {
+  startMs: number;
+  endMs: number;
+  words?: Array<{ word: string; startMs: number; endMs: number }>;
+}
+
 export interface LyricLine {
   timeSec: number;
   text: string;
   words?: LyricWord[];
+  occurrences?: LyricOccurrence[];
 }
 
 export interface LyricsResult {
@@ -505,6 +512,40 @@ export function parseLRC(raw: string): LyricLine[] {
 /** Returns the index of the currently active synced lyric line for `currentTime`. */
 export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): number {
   if (!lines.length) return -1;
+  const nowMs = Math.max(0, currentTime * 1000);
+  const hasOccurrences = lines.some((l) => Array.isArray(l.occurrences) && l.occurrences.length > 0);
+  if (hasOccurrences) {
+    const flattened: Array<{ lineIndex: number; startMs: number; endMs: number }> = [];
+    for (let i = 0; i < lines.length; i++) {
+      const occs = lines[i].occurrences;
+      if (Array.isArray(occs) && occs.length > 0) {
+        for (const occ of occs) {
+          if (Number.isFinite(occ.startMs) && Number.isFinite(occ.endMs)) {
+            flattened.push({ lineIndex: i, startMs: occ.startMs, endMs: Math.max(occ.startMs, occ.endMs) });
+          }
+        }
+      } else {
+        const startMs = Math.max(0, lines[i].timeSec * 1000);
+        const nextSec = i + 1 < lines.length ? lines[i + 1].timeSec : lines[i].timeSec + 4;
+        const endMs = Math.max(startMs, nextSec * 1000);
+        flattened.push({ lineIndex: i, startMs, endMs });
+      }
+    }
+    flattened.sort((a, b) => a.startMs - b.startMs);
+    for (let k = 0; k < flattened.length; k++) {
+      const item = flattened[k];
+      if (nowMs >= item.startMs - 150 && nowMs <= item.endMs + 150) {
+        return item.lineIndex;
+      }
+    }
+    let best = -1;
+    for (let k = 0; k < flattened.length; k++) {
+      if (flattened[k].startMs <= nowMs) best = flattened[k].lineIndex;
+      else break;
+    }
+    return best;
+  }
+
   const t = currentTime;
   let lo = 0;
   let hi = lines.length - 1;

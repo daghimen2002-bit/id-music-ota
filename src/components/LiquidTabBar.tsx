@@ -1,12 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import {
   TabHomeIcon,
@@ -15,14 +17,24 @@ import {
   TabVideosIcon,
 } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
-import { NativeHaptics, IDLiquidTabBarNativeView } from '../services/nativeV3';
+import { IDLiquidTabBarNativeView } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
 import { IOS_PILL_SPRING, IOS_PRESS_SPRING, iosSpring } from '../utils/iosPhysics';
+
+export const isIOS26Plus =
+  Platform.OS === 'ios' && Number(String(Platform.Version).split('.')[0]) >= 26;
 
 export type TabId = 'home' | 'browse' | 'library' | 'search' | 'settings';
 type BarTabId = 'home' | 'browse' | 'library' | 'search';
 const TABS: BarTabId[] = ['home', 'browse', 'library', 'search'];
 const ROW_PAD_H = 6;
+
+const TAB_SF_SYMBOLS: Record<BarTabId, string> = {
+  home: 'house.fill',
+  browse: 'play.rectangle.fill',
+  library: 'music.note.list',
+  search: 'magnifyingglass',
+};
 
 interface Props {
   activeTab: TabId;
@@ -32,7 +44,69 @@ interface Props {
   onSelectTab: (id: TabId) => void;
 }
 
-export const LiquidTabBar: React.FC<Props> = React.memo(
+const NativeIOS26TabBar: React.FC<Props> = React.memo(
+  ({ activeTab, isRTL, labels, onSelectTab }) => {
+    const insets = useSafeAreaInsets();
+    const onSelectRef = useRef(onSelectTab);
+    onSelectRef.current = onSelectTab;
+
+    const nativeItems = useMemo(
+      () =>
+        TABS.map((key) => ({
+          key,
+          title: labels[key] || key,
+          sfSymbol: TAB_SF_SYMBOLS[key],
+          selectedSfSymbol: TAB_SF_SYMBOLS[key],
+        })),
+      [labels.home, labels.browse, labels.library, labels.search],
+    );
+
+    const selectedIndex = useMemo(() => {
+      const idx = TABS.indexOf(activeTab as BarTabId);
+      return idx >= 0 ? idx : 0;
+    }, [activeTab]);
+
+    if (!IDLiquidTabBarNativeView) return null;
+
+    return (
+      <View
+        pointerEvents="box-none"
+        style={{
+          width: '100%',
+          height: 84 + insets.bottom,
+          backgroundColor: 'transparent',
+          overflow: 'visible',
+        }}>
+        <IDLiquidTabBarNativeView
+          items={nativeItems}
+          selectedIndex={selectedIndex}
+          isRTL={isRTL}
+          onSelectTab={(e: any) => {
+            const key = String(e?.nativeEvent?.key || '');
+            const idx = Number(e?.nativeEvent?.index);
+            const target =
+              (TABS.includes(key as BarTabId) ? (key as BarTabId) : TABS[idx]) || 'home';
+            onSelectRef.current(target);
+          }}
+          style={{
+            flex: 1,
+            width: '100%',
+            backgroundColor: 'transparent',
+          }}
+        />
+      </View>
+    );
+  },
+);
+
+export const LiquidTabBar: React.FC<Props> = React.memo((props) => {
+  if (isIOS26Plus && IDLiquidTabBarNativeView) {
+    return <NativeIOS26TabBar {...props} />;
+  }
+  return <LegacyLiquidTabBar {...props} />;
+});
+
+const LegacyLiquidTabBar: React.FC<Props> = React.memo(
   ({ activeTab, isDark, isRTL, labels, onSelectTab }) => {
     const { colors } = useAppTheme();
     const [rowW, setRowW] = useState(0);
@@ -243,7 +317,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           if (hovered !== lastDragTabRef.current) {
             lastDragTabRef.current = hovered;
             setDragTab(hovered);
-            try { NativeHaptics?.selection?.(); } catch { triggerTapHaptic('soft'); }
+            triggerTapHaptic('soft');
           }
         },
         onPanResponderRelease: () => {
@@ -286,8 +360,8 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           styles.row,
           { flexDirection: isRTL ? 'row-reverse' : 'row' },
         ]}>
-        {/* Liquid Glass Water Droplet Lens */}
-        {!IDLiquidTabBarNativeView && itemW > 0 && (dragTab !== null || activeTab !== 'settings') && (
+        {/* Liquid Glass Water Droplet Lens (Legacy < iOS 26) */}
+        {itemW > 0 && (dragTab !== null || activeTab !== 'settings') && (
           <Animated.View
             pointerEvents="none"
             style={[
@@ -398,33 +472,6 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           );
         })}
 
-        {/* iOS 26 native interactive Liquid Glass refraction lens (above icons so it refracts them) */}
-        {IDLiquidTabBarNativeView && itemW > 0 && (dragTab !== null || activeTab !== 'settings') && (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.droplet,
-              {
-                zIndex: 1,
-                width: itemW,
-                transform: [
-                  { translateX: dropletX },
-                  { scaleX: dropletScaleX },
-                  { scaleY: dropletScaleY },
-                ],
-              },
-            ]}>
-            <IDLiquidTabBarNativeView
-              pointerEvents="none"
-              variant="lens"
-              interactive
-              lifted={dragTab !== null}
-              isDarkMode={isDark}
-              glassCornerRadius={26}
-              style={{ flex: 1 }}
-            />
-          </Animated.View>
-        )}
       </View>
     );
   },
