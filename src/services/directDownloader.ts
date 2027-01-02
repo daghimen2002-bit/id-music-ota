@@ -868,6 +868,34 @@ export async function cacheYouTubeAudioTemp(
   return res && !res.isStream ? res.uri : null;
 }
 
+/**
+ * Resolves a real YouTube audio file (m4a/mp4/webm/mp3) into Caches with the
+ * `gemini_lyrics_tmp_` prefix for safe Gemini Files API upload & cleanup.
+ * Rejects HLS (.m3u8) playlists and never interrupts active playback.
+ */
+export async function extractTempYouTubeAudioForGemini(
+  track: Track,
+  isCancelled?: () => boolean,
+): Promise<string | null> {
+  const rawUri = await cacheYouTubeAudioTemp(track, isCancelled);
+  if (!rawUri || /\.m3u8(\?|$)/i.test(rawUri)) return null;
+  const cleanSrc = rawUri.replace(/^file:\/\//i, '');
+  const extMatch = cleanSrc.match(/\.(m4a|mp4|webm|mp3|ogg|opus|wav|flac)$/i);
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'm4a';
+  const vid = (extractTrackYouTubeId(track) || track.id || 'yt').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+  if (cleanSrc.includes('gemini_lyrics_tmp_')) return cleanSrc;
+  try {
+    const dirs = await NativeFileSystem?.getDirectories?.();
+    const cachesDir = String(dirs?.caches || '').replace(/\/+$/, '');
+    if (cachesDir && NativeFileSystem?.moveOrCopyFile) {
+      const destPath = `${cachesDir}/gemini_lyrics_tmp_${vid}_${Date.now()}.${ext}`;
+      await NativeFileSystem.moveOrCopyFile(cleanSrc, destPath, false);
+      return destPath;
+    }
+  } catch {}
+  return cleanSrc;
+}
+
 export interface DirectDownloadCallbacks {
   onProgress: (pct: number, writtenBytes?: number, totalBytes?: number, speedMBs?: number) => void;
   onComplete: (savedTrack: Track) => void;

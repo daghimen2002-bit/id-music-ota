@@ -25,6 +25,7 @@ import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10I
 import { SFSymbol } from './SFSymbol';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, parseLRC, saveLyricOffset, type LyricLine } from '../services/lyrics';
 import { transcribeTrackLyricsWithGemini } from '../services/geminiLyrics';
+import { extractTempYouTubeAudioForGemini } from '../services/directDownloader';
 import { NativeStorage } from '../services/native';
 import { IDAppleSpringView, IDRoutePickerView, NativeAudioTools, NativeYouTubeControl } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
@@ -393,14 +394,36 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
     };
   }, [track?.id, track?.youtubeVideoId, customLyrics]);
 
+  const lastActiveHighlightRef = useRef<{ lineIdx: number; wordIdx: number }>({ lineIdx: -1, wordIdx: -1 });
+  const lyricReqNonceRef = useRef(0);
+  const trackIdRef = useRef(track?.id || '');
+  trackIdRef.current = track?.id || '';
+
   useEffect(() => {
     if (!expanded || !isYTAdvancing || syncedLines.length === 0) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
-      setSmoothTime(anchorRef.current.base + Math.max(0, Math.min(dt, 0.45)));
-    }, 50);
+      const next = anchorRef.current.base + Math.max(0, Math.min(dt, 0.45));
+      const eff = Math.max(0, next + lyricOffsetSec);
+      const lIdx = findActiveLyricIndex(syncedLines, eff);
+      let wIdx = -1;
+      if (lIdx >= 0) {
+        const line = syncedLines[lIdx];
+        if (Array.isArray(line?.words) && line.words.length > 0) {
+          for (let i = 0; i < line.words.length; i++) {
+            if (eff >= line.words[i].timeSec) wIdx = i;
+            else break;
+          }
+        }
+      }
+      const prev = lastActiveHighlightRef.current;
+      if (prev.lineIdx !== lIdx || prev.wordIdx !== wIdx) {
+        lastActiveHighlightRef.current = { lineIdx: lIdx, wordIdx: wIdx };
+        setSmoothTime(next);
+      }
+    }, 80);
     return () => clearInterval(iv);
-  }, [expanded, isYTAdvancing, syncedLines.length]);
+  }, [expanded, isYTAdvancing, syncedLines, lyricOffsetSec]);
 
   const effectiveLyricTime = Math.max(0, smoothTime + lyricOffsetSec);
   const activeIdx = useMemo(
@@ -419,29 +442,61 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
 
   const handleGeminiTranscribeLyrics = async () => {
     if (!track || transcribingLyrics) return;
+    const requestedTrackId = track.id;
+    const nonce = ++lyricReqNonceRef.current;
     triggerTapHaptic();
     setBottomTab('lyrics');
     setTranscribingLyrics(true);
-    setTranscribeMsg(isRTL ? 'جاري تفريغ الصوت عبر Gemini...' : 'Transcribing audio with Gemini...');
+    setTranscribeMsg(isRTL ? 'جاري تجهيز الصوت...' : 'Preparing audio...');
     try {
+      let localPath: string | undefined;
+      let isTempFile = false;
+      if (track.localPath && !/\.m3u8(\?|$)/i.test(track.localPath)) {
+        localPath = track.localPath;
+        isTempFile = false;
+      } else if (track.youtubeVideoId) {
+        const tmpPath = await extractTempYouTubeAudioForGemini(
+          track,
+          () => lyricReqNonceRef.current !== nonce,
+        );
+        if (tmpPath && !/\.m3u8(\?|$)/i.test(tmpPath)) {
+          localPath = tmpPath;
+          isTempFile = true;
+        }
+      }
+      if (lyricReqNonceRef.current !== nonce) return;
       const res = await transcribeTrackLyricsWithGemini({
         title: cleanTrackTitle(track.title),
         artist: track.artist || '',
         youtubeVideoId: track.youtubeVideoId || '',
+        localPath,
+        isTempFile,
         durationSec: duration || track.duration || 0,
+        onProgress: (stage) => {
+          if (trackIdRef.current !== requestedTrackId) return;
+          if (stage === 'uploading') {
+            setTranscribeMsg(isRTL ? 'جاري رفع الصوت...' : 'Uploading audio...');
+          } else if (stage === 'transcribing') {
+            setTranscribeMsg(isRTL ? 'جاري التفريغ الصوتي عبر Gemini...' : 'Transcribing audio with Gemini...');
+          }
+        },
       });
       if (res.ok && res.lrc) {
         const parsed = parseLRC(res.lrc);
         if (parsed.length > 0) {
-          setSyncedLines(parsed);
-          setPlainLyrics(res.lrc);
-          setLyricOffsetSec(0);
-          lastScrolledIdx.current = -1;
-          onSaveLyrics?.(res.lrc, track.id);
-          setTranscribeMsg(null);
+          onSaveLyrics?.(res.lrc, requestedTrackId);
+          if (trackIdRef.current === requestedTrackId) {
+            setSyncedLines(parsed);
+            setPlainLyrics(res.lrc);
+            setLyricOffsetSec(0);
+            lastScrolledIdx.current = -1;
+            lastActiveHighlightRef.current = { lineIdx: -1, wordIdx: -1 };
+            setTranscribeMsg(null);
+          }
           return;
         }
       }
+      if (trackIdRef.current !== requestedTrackId) return;
       if (res.errorCode === 'no_key') {
         setTranscribeMsg(isRTL ? 'أضف مفتاح Gemini في الإعدادات' : 'Add Gemini API key in Settings');
         onOpenGeminiSettings?.();
@@ -449,9 +504,13 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
         setTranscribeMsg(res.error || (isRTL ? 'تعذر التفريغ الصوتي' : 'Transcription failed'));
       }
     } catch (e: any) {
-      setTranscribeMsg(e?.message || (isRTL ? 'خطأ أثناء التفريغ' : 'Transcription error'));
+      if (trackIdRef.current === requestedTrackId) {
+        setTranscribeMsg(e?.message || (isRTL ? 'خطأ أثناء التفريغ' : 'Transcription error'));
+      }
     } finally {
-      setTranscribingLyrics(false);
+      if (lyricReqNonceRef.current === nonce) {
+        setTranscribingLyrics(false);
+      }
     }
   };
 

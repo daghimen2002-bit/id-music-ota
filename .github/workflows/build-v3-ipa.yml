@@ -407,7 +407,10 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
 
           xcrun simctl install "$UDID" "$SIM_APP"
-          LAUNCH_OUT=$(xcrun simctl launch "$UDID" com.idaghamin.music.beta)
+          SIM_STDOUT="$RUNNER_TEMP/idmusic_sim_stdout.log"
+          SIM_STDERR="$RUNNER_TEMP/idmusic_sim_stderr.log"
+          rm -f "$SIM_STDOUT" "$SIM_STDERR"
+          LAUNCH_OUT=$(xcrun simctl launch --stdout="$SIM_STDOUT" --stderr="$SIM_STDERR" "$UDID" com.idaghamin.music.beta)
           echo "Launch output: $LAUNCH_OUT"
           APP_PID=$(echo "$LAUNCH_OUT" | awk -F': ' '{print $2}' | tr -d '[:space:]')
           echo "Launched PID: $APP_PID"
@@ -417,27 +420,45 @@ jobs:
           DIAG_FILE="$DATA_DIR/Documents/v3_boot_diagnostics.json"
           echo "App data dir: $DATA_DIR"
 
+          dump_failure_logs() {
+            echo "=== Waiting 2s for crash report flush ==="
+            sleep 2
+            echo "=== Simulator stdout ==="
+            cat "$SIM_STDOUT" 2>/dev/null | tail -n 120 || echo "(empty stdout)"
+            echo "=== Simulator stderr ==="
+            cat "$SIM_STDERR" 2>/dev/null | tail -n 120 || echo "(empty stderr)"
+            echo "=== Latest IDMusic crash report (.ips / .crash) ==="
+            LATEST_CRASH=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 \( -name "IDMusic*.ips" -o -name "IDMusic*.crash" \) -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -n 1 || true)
+            if [ -n "$LATEST_CRASH" ] && [ -f "$LATEST_CRASH" ]; then
+              echo "Found crash report: $LATEST_CRASH"
+              head -n 120 "$LATEST_CRASH" || true
+            else
+              echo "No IDMusic*.ips / IDMusic*.crash report found."
+            fi
+            echo "=== Simulator log show (last 2m, IDMusic / ReactNative) ==="
+            xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "IDMusic" OR eventMessage CONTAINS "IDMusic" OR eventMessage CONTAINS "ReactNative"' 2>/dev/null | tail -n 120 || true
+          }
+
           for i in $(seq 1 15); do
             sleep 1
             if ! kill -0 "$APP_PID" 2>/dev/null; then
               echo "FATAL: App process $APP_PID exited prematurely at second $i!"
-              ls -la "$HOME/Library/Logs/DiagnosticReports/" || true
-              cat "$HOME/Library/Logs/DiagnosticReports/"*IDMusic* 2>/dev/null | head -n 120 || true
+              dump_failure_logs
               exit 1
             fi
           done
 
           echo "Process $APP_PID is STILL ALIVE after 15 seconds!"
 
-          # Verify zero crash reports
-          CRASHES=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -name "*IDMusic*" 2>/dev/null || true)
+          # Verify zero crash reports for IDMusic
+          CRASHES=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 \( -name "IDMusic*.ips" -o -name "IDMusic*.crash" \) 2>/dev/null || true)
           if [ -n "$CRASHES" ]; then
-            echo "FATAL: Crash reports found:"
+            echo "FATAL: IDMusic crash reports found:"
             echo "$CRASHES"
-            head -n 120 $CRASHES || true
+            dump_failure_logs
             exit 1
           fi
-          echo "Zero crash reports in ~/Library/Logs/DiagnosticReports."
+          echo "Zero IDMusic crash reports in ~/Library/Logs/DiagnosticReports."
 
           # Verify runtime native module diagnostics written by live app
           if [ ! -f "$DIAG_FILE" ]; then

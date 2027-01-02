@@ -58,7 +58,8 @@ import {
 } from './PlayerIcons';
 import { cleanTrackTitle, fmtTime, getTrackVideoThumbUri, isCleanArtworkURL, type RepeatMode, type Track } from '../types';
 import { autoSyncLyricsWithGemini } from '../services/autoSyncLyrics';
-import { getAutoSyncEnabled, loadGeminiApiKey } from '../services/geminiLyrics';
+import { getAutoSyncEnabled, loadGeminiApiKey, transcribeTrackLyricsWithGemini } from '../services/geminiLyrics';
+import { extractTempYouTubeAudioForGemini } from '../services/directDownloader';
 import { autoFetchLyricsCascade, cleanLyricsText, clearTrackNotFound, findActiveLyricIndex, findCachedLyricsForTrack, isTrackMarkedNotFound, listenAndGetLyrics, parseLRC, saveLyricOffset, saveSyncedOrCustomLyricsToCache, searchLRCLIBManual, type LRCLIBSearchCandidate, type LyricLine, type LyricWord, type LyricsResult } from '../services/lyrics';
 import { getPlaybackTime, subscribePlaybackTime } from '../services/playbackProgress';
 import { getCachedDominantColors, peekCachedDominantColors } from '../utils/dominantColorCache';
@@ -392,15 +393,30 @@ const ActiveLyricRow: React.FC<ActiveLyricRowProps> = React.memo(({
     });
   }, [propCurrentTime]);
 
+  const lastWordIdxRef = useRef(-2);
   useEffect(() => {
     if (!isPlaying || isBuffering || propCurrentTime !== undefined) return;
     const iv = setInterval(() => {
       const dt = (Date.now() - anchorRef.current.at) / 1000;
       const next = anchorRef.current.base + Math.max(0, Math.min(dt, 0.35)) * playbackSpeed;
-      setSmoothTime((prev) => (Math.abs(next - prev) < 0.03 ? prev : next));
+      const eff = Math.max(0, next - outputLatency + lyricOffsetSec);
+      let wIdx = -1;
+      if (Array.isArray(words) && words.length > 0) {
+        for (let i = 0; i < words.length; i++) {
+          if (eff >= words[i].timeSec) wIdx = i;
+          else break;
+        }
+      } else {
+        const span = Math.max(0.4, endSec - startSec);
+        wIdx = Math.floor(Math.max(0, Math.min(1, (eff - startSec) / span)) * 12);
+      }
+      if (wIdx !== lastWordIdxRef.current) {
+        lastWordIdxRef.current = wIdx;
+        setSmoothTime(next);
+      }
     }, 80);
     return () => clearInterval(iv);
-  }, [isPlaying, isBuffering, playbackSpeed, propCurrentTime]);
+  }, [isPlaying, isBuffering, playbackSpeed, propCurrentTime, outputLatency, lyricOffsetSec, words, startSec, endSec]);
 
   const effectiveLyricTime = Math.max(0, smoothTime - outputLatency + lyricOffsetSec);
 
@@ -816,6 +832,8 @@ const NowPlayingModalInner: React.FC<Props> = ({
   const [showGeminiLyrics, setShowGeminiLyrics] = useState(false);
   const [autoSyncing, setAutoSyncing] = useState(false);
   const [autoSyncTrackId, setAutoSyncTrackId] = useState<string | null>(null);
+  const [isTranscribingGemini, setIsTranscribingGemini] = useState(false);
+  const geminiReqNonceRef = useRef(0);
   const [autoSyncProgress, setAutoSyncProgress] = useState('');
   const [autoSyncStatusMsg, setAutoSyncStatusMsg] = useState<string | null>(null);
   const [autoSyncIsError, setAutoSyncIsError] = useState(false);
@@ -829,6 +847,90 @@ const NowPlayingModalInner: React.FC<Props> = ({
   const trackRef = useRef(track);
   trackRef.current = track;
   const isSyncingThisTrack = Boolean(autoSyncing && autoSyncTrackId && autoSyncTrackId === track?.id);
+
+  const handleGeminiTranscribeLyrics = useCallback(async () => {
+    const cur = trackRef.current;
+    if (!cur || isTranscribingGemini) return;
+    const requestedTrackId = cur.id;
+    const nonce = ++geminiReqNonceRef.current;
+    hapticTap('selection');
+    setIsTranscribingGemini(true);
+    setAutoSyncIsError(false);
+    setAutoSyncStatusMsg(isRTL ? 'جاري تجهيز الصوت...' : 'Preparing audio...');
+    try {
+      const apiKey = await loadGeminiApiKey();
+      if (!apiKey.trim()) {
+        if (trackRef.current?.id === requestedTrackId) {
+          setAutoSyncIsError(true);
+          setAutoSyncStatusMsg(isRTL ? 'أضف مفتاح Gemini API في الإعدادات أولاً' : 'Add Gemini API key in Settings first');
+          onOpenGeminiSettings?.();
+        }
+        return;
+      }
+      let localPath: string | undefined;
+      let isTempFile = false;
+      if (cur.localPath && !/\.m3u8(\?|$)/i.test(cur.localPath)) {
+        localPath = cur.localPath;
+        isTempFile = false;
+      } else if (cur.youtubeVideoId) {
+        const tmp = await extractTempYouTubeAudioForGemini(
+          cur,
+          () => geminiReqNonceRef.current !== nonce,
+        );
+        if (tmp && !/\.m3u8(\?|$)/i.test(tmp)) {
+          localPath = tmp;
+          isTempFile = true;
+        }
+      }
+      if (geminiReqNonceRef.current !== nonce) return;
+      const res = await transcribeTrackLyricsWithGemini({
+        title: cleanTrackTitle(cur.title),
+        artist: cur.artist || '',
+        youtubeVideoId: cur.youtubeVideoId || '',
+        localPath,
+        isTempFile,
+        durationSec: duration || cur.duration || 0,
+        apiKey,
+        onProgress: (stage) => {
+          if (trackRef.current?.id !== requestedTrackId) return;
+          if (stage === 'uploading') {
+            setAutoSyncStatusMsg(isRTL ? 'جاري رفع الصوت...' : 'Uploading audio...');
+          } else if (stage === 'transcribing') {
+            setAutoSyncStatusMsg(isRTL ? 'جاري التفريغ الصوتي عبر Gemini...' : 'Transcribing audio with Gemini...');
+          }
+        },
+      });
+      if (res.ok && res.lrc) {
+        const parsed = parseLRC(res.lrc);
+        if (parsed.length > 0) {
+          onSaveLyrics?.(res.lrc, requestedTrackId);
+          saveSyncedOrCustomLyricsToCache(cur, res.lrc, 'ai-transcribed').catch(() => {});
+          if (trackRef.current?.id === requestedTrackId) {
+            setSyncedLines(parsed);
+            setPlainLyrics(res.lrc);
+            setLyricsSource('ai-transcribed');
+            setLyricOffsetSec(0);
+            setAutoSyncIsError(false);
+            setAutoSyncStatusMsg(null);
+          }
+          return;
+        }
+      }
+      if (trackRef.current?.id === requestedTrackId) {
+        setAutoSyncIsError(true);
+        setAutoSyncStatusMsg(res.error || (isRTL ? 'تعذر التفريغ الصوتي عبر Gemini' : 'Gemini transcription failed'));
+      }
+    } catch (e: any) {
+      if (trackRef.current?.id === requestedTrackId) {
+        setAutoSyncIsError(true);
+        setAutoSyncStatusMsg(e?.message || (isRTL ? 'خطأ أثناء التفريغ الصوتي' : 'Transcription error'));
+      }
+    } finally {
+      if (geminiReqNonceRef.current === nonce) {
+        setIsTranscribingGemini(false);
+      }
+    }
+  }, [duration, isRTL, isTranscribingGemini, onOpenGeminiSettings, onSaveLyrics]);
   const [draft, setDraft] = useState('');
   const [showLrcSearch, setShowLrcSearch] = useState(false);
   const [lrcSearchTitle, setLrcSearchTitle] = useState('');
@@ -2026,6 +2128,30 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         </Text>
                       </TouchableOpacity>
                     ) : null}
+                    {!editingLyrics && (
+                      <TouchableOpacity
+                        onPress={handleGeminiTranscribeLyrics}
+                        disabled={isTranscribingGemini}
+                        accessibilityLabel="Transcribe lyrics with Gemini"
+                        style={[
+                          styles.pillBtn,
+                          {
+                            paddingHorizontal: 9,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            borderWidth: 0.8,
+                            borderColor: isTranscribingGemini ? accent : 'rgba(255,255,255,0.22)',
+                            backgroundColor: isTranscribingGemini ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.12)',
+                            opacity: isTranscribingGemini ? 0.78 : 1,
+                          },
+                        ]}>
+                        {isTranscribingGemini ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" style={{ transform: [{ scale: 0.65 }] }} />
+                        ) : null}
+                        <Text style={styles.pillTxt}>lyrics</Text>
+                      </TouchableOpacity>
+                    )}
                     <TouchableOpacity
                       onPress={() => {
                         Keyboard.dismiss();

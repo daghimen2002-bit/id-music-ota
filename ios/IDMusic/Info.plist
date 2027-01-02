@@ -49,7 +49,7 @@
 		<string>ar</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>iD Music</string>
+	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

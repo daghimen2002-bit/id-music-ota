@@ -101,11 +101,13 @@ import {
   NativeSystem,
   NativeVideoCover,
   NativeWifiTransfer,
+  NativeYouTubeControl,
   WifiTransferEvents,
   runNativeDiagnosticsAndConfirmHealth,
   signInWithAppleNative,
   signInWithGoogleNative,
 } from './src/services/nativeV3';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 // Warm up the CoreHaptics music engine (no-op if unsupported).
 prepareMusicHaptics();
@@ -870,9 +872,11 @@ const MemoTabPane: React.FC<{ active: boolean; mounted?: boolean; children: Reac
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <AppInner />
-    </ThemeProvider>
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <AppInner />
+      </ThemeProvider>
+    </SafeAreaProvider>
   );
 }
 
@@ -3374,6 +3378,20 @@ function AppInner() {
 
   const togglePlay = useCallback(() => {
     triggerTapHaptic();
+    if (activeYTTrackRef.current) {
+      if (seekResumeTimerRef.current) {
+        clearTimeout(seekResumeTimerRef.current);
+        seekResumeTimerRef.current = null;
+      }
+      const nextYT = !ytPlaybackPosRef.current.isPlaying;
+      ytPlaybackPosRef.current = { ...ytPlaybackPosRef.current, isPlaying: nextYT };
+      if (nextYT) {
+        NativeYouTubeControl?.play?.();
+      } else {
+        NativeYouTubeControl?.pause?.();
+      }
+      return;
+    }
     if (seekResumeTimerRef.current) {
       clearTimeout(seekResumeTimerRef.current);
       seekResumeTimerRef.current = null;
@@ -6657,6 +6675,16 @@ function AppInner() {
   }, [persist]);
   const handleNowPlayingSeek = useCallback((sec: number, autoPlay?: boolean) => {
     const target = Math.max(0, sec);
+    if (activeYTTrackRef.current) {
+      ytPlaybackPosRef.current = {
+        ...ytPlaybackPosRef.current,
+        timeSec: target,
+        ...(autoPlay !== undefined ? { isPlaying: Boolean(autoPlay) } : {}),
+      };
+      NativeYouTubeControl?.seekTo?.(target);
+      if (autoPlay) NativeYouTubeControl?.play?.();
+      return;
+    }
     const now = Date.now();
     if (seekResumeTimerRef.current) {
       clearTimeout(seekResumeTimerRef.current);
