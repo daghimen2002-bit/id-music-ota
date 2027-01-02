@@ -193,25 +193,6 @@ async function getYouTubeVisitorData(forceRefresh = false): Promise<string> {
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, 3500);
-      const r = await fetch('https://music.youtube.com/', {
-        method: 'GET',
-        credentials: 'omit',
-        headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15' },
-        signal: ctrl.signal,
-      });
-      clearTimeout(t);
-      if (r.ok) {
-        const html = await r.text();
-        const m = html.match(/"VISITOR_DATA":"([^"]+)"/) || html.match(/visitorData\\":\\"([^\\"]+)/);
-        if (m?.[1]) {
-          cachedVisitorData = { at: Date.now(), value: m[1] };
-          return m[1];
-        }
-      }
-    } catch {}
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, 3500);
       const r = await fetch('https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false', {
         method: 'POST',
         credentials: 'omit',
@@ -236,11 +217,34 @@ async function getYouTubeVisitorData(forceRefresh = false): Promise<string> {
         }
       }
     } catch {}
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, 3500);
+      const r = await fetch('https://music.youtube.com/', {
+        method: 'GET',
+        credentials: 'omit',
+        headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15' },
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (r.ok) {
+        const html = await r.text();
+        const m = html.match(/"VISITOR_DATA":"([^"]+)"/) || html.match(/visitorData\\":\\"([^\\"]+)/);
+        if (m?.[1]) {
+          cachedVisitorData = { at: Date.now(), value: m[1] };
+          return m[1];
+        }
+      }
+    } catch {}
     return cachedVisitorData?.value || '';
   })().finally(() => {
     visitorDataInFlight = null;
   });
   return visitorDataInFlight;
+}
+
+export function warmYouTubeVisitorData(): void {
+  getYouTubeVisitorData(false).catch(() => {});
 }
 
 async function fetchSpecFormats(
@@ -569,18 +573,25 @@ async function resolveHlsAudioStream(
 export async function resolveYouTubeBackgroundPlayable(
   track: Track,
   isCancelled?: () => boolean,
+  onFastReady?: (res: BackgroundPlayableResult) => void,
 ): Promise<BackgroundPlayableResult | null> {
   const vid = extractTrackYouTubeId(track);
   if (!vid) return null;
   const hit = bgPlayableCache.get(vid);
   if (hit) {
     if (Date.now() - hit.at < BG_PLAYABLE_TTL_MS) {
-      if (hit.res.isStream) return hit.res;
+      if (hit.res.isStream) {
+        if (!isCancelled?.()) onFastReady?.(hit.res);
+        return hit.res;
+      }
       try {
         const ok = NativeFileSystem?.exists
           ? await NativeFileSystem.exists(hit.res.uri.replace(/^file:\/\//i, ''))
           : true;
-        if (ok) return hit.res;
+        if (ok) {
+          if (!isCancelled?.()) onFastReady?.(hit.res);
+          return hit.res;
+        }
       } catch {}
     }
     bgPlayableCache.delete(vid);
@@ -588,7 +599,10 @@ export async function resolveYouTubeBackgroundPlayable(
   // Share one in-flight resolve per video (so leaving the app mid-prep just waits for it).
   let p = bgPlayableInflight.get(vid);
   if (!p) {
-    p = resolveYouTubeBackgroundPlayableInner(track, vid, undefined)
+    p = resolveYouTubeBackgroundPlayableInner(track, vid, undefined, (fast) => {
+      bgPlayableCache.set(vid, { at: Date.now(), res: fast });
+      if (!isCancelled?.()) onFastReady?.(fast);
+    })
       .then((r) => {
         if (r) bgPlayableCache.set(vid, { at: Date.now(), res: r });
         return r;
@@ -604,6 +618,7 @@ async function resolveYouTubeBackgroundPlayableInner(
   track: Track,
   vid: string,
   isCancelled?: () => boolean,
+  onFastReady?: (res: BackgroundPlayableResult) => void,
 ): Promise<BackgroundPlayableResult | null> {
 
   const existing = tempYtAudioCache.get(vid);
@@ -627,10 +642,38 @@ async function resolveYouTubeBackgroundPlayableInner(
       CLIENT_SPECS.find((s) => s.name === 'ANDROID')!,
     ].filter(Boolean);
 
+    let fastHlsRes: BackgroundPlayableResult | null = null;
+    let fastHlsEmitted = false;
+    const emitFastHls = (res: BackgroundPlayableResult) => {
+      if (!fastHlsRes) fastHlsRes = res;
+      if (!fastHlsEmitted && !isCancelled?.()) {
+        fastHlsEmitted = true;
+        onFastReady?.(res);
+      }
+    };
+
+    // Fire all client requests in parallel; resolve HLS IMMEDIATELY as soon as any client (usually IOS) returns hlsManifestUrl
+    const specPromises = orderedSpecs.map((spec) =>
+      fetchSpecFormats(spec, vid, vd).then(async (s) => {
+        if (s.ok && s.res?.hlsManifestUrl && !fastHlsRes && !isCancelled?.()) {
+          const audioHls = await resolveHlsAudioStream(s.res.hlsManifestUrl, s.res.headers || {}, isCancelled);
+          if (audioHls && !isCancelled?.()) {
+            emitFastHls({
+              uri: audioHls,
+              headers: s.res.headers,
+              isStream: true,
+              durationSec: s.res.durationSec || track.duration || undefined,
+            });
+          }
+        }
+        return s;
+      }),
+    );
+
     const settled = await Promise.race([
-      Promise.all(orderedSpecs.map((spec) => fetchSpecFormats(spec, vid, vd))),
+      Promise.all(specPromises),
       new Promise<Array<{ ok: boolean; res?: ResolveFormatsResult; err?: string }>>((resolve) =>
-        setTimeout(() => resolve([]), 9000),
+        setTimeout(() => resolve([]), 7000),
       ),
     ]);
     if (isCancelled?.()) return null;
@@ -639,22 +682,51 @@ async function resolveYouTubeBackgroundPlayableInner(
       .filter((s) => s.ok && s.res)
       .map((s) => s.res!);
 
-    if (candidates.length === 0) {
+    // If HLS wasn't returned on the first IOS pass, try IOS with a fresh visitorData right away
+    if (!fastHlsRes) {
+      const iosSpec = CLIENT_SPECS.find((s) => s.name === 'IOS');
+      if (iosSpec) {
+        for (let retry = 0; retry < 3; retry++) {
+          if (isCancelled?.()) return null;
+          if (retry > 0) await new Promise<void>((r) => setTimeout(r, 250));
+          const freshVd = await getYouTubeVisitorData(true);
+          if (isCancelled?.()) return null;
+          const r = await fetchSpecFormats(iosSpec, vid, freshVd);
+          if (r.ok && r.res) {
+            candidates.unshift(r.res);
+            if (r.res.hlsManifestUrl) {
+              const audioHls = await resolveHlsAudioStream(r.res.hlsManifestUrl, r.res.headers || {}, isCancelled);
+              if (audioHls && !isCancelled?.()) {
+                emitFastHls({
+                  uri: audioHls,
+                  headers: r.res.headers,
+                  isStream: true,
+                  durationSec: r.res.durationSec || track.duration || undefined,
+                });
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (candidates.length === 0 && !fastHlsRes) {
       const fallback = await Promise.race<ResolveFormatsResult | null>([
         fetchDownloadFormats(track),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
       ]);
       if (fallback && fallback.ok) candidates.push(fallback);
     }
-    if (isCancelled?.() || candidates.length === 0) return null;
+    if (isCancelled?.()) return null;
 
-    // 1. Prefer fast local M4A chunked temp cache (<= 15 min & <= 24 MB)
+    // 2. Try fast local M4A chunked temp cache (<= 15 min & <= 24 MB) for offline/instant scrubbing
     const dlDir = NativeFileSystem?.writeFileBase64
       ? ((await NativeStorage.getDownloadsPath()) || '').replace(/\/+$/, '')
       : '';
     const canTempCache = Boolean(dlDir) && Number(track.duration || 0) <= 900;
 
-    if (canTempCache) {
+    if (canTempCache && candidates.length > 0) {
       for (const resolved of candidates) {
         if (isCancelled?.()) return null;
         if (resolved.durationSec && resolved.durationSec > 900) continue;
@@ -689,7 +761,7 @@ async function resolveYouTubeBackgroundPlayableInner(
                   : audioFmt.url;
 
               const ctrl = new AbortController();
-              const watchdogMs = chunkIdx === 0 ? 8000 : 12000;
+              const watchdogMs = chunkIdx === 0 ? 6000 : 10000;
               const timer = setTimeout(() => {
                 try { ctrl.abort(); } catch {}
               }, watchdogMs);
@@ -770,31 +842,15 @@ async function resolveYouTubeBackgroundPlayableInner(
       }
     }
 
-    // 2. Native AVPlayer HLS audio fallback (bypasses poToken 403 on music-label tracks & works for >15 min!)
+    // 3. Fallback to any resolved HLS manifest if not already returned
+    if (fastHlsRes) return fastHlsRes;
+
     for (const resolved of candidates) {
       if (isCancelled?.()) return null;
       if (!resolved.hlsManifestUrl) continue;
       const audioHls = await resolveHlsAudioStream(resolved.hlsManifestUrl, resolved.headers || {}, isCancelled);
       if (audioHls) {
         return { uri: audioHls, headers: resolved.headers, isStream: true, durationSec: resolved.durationSec || track.duration || undefined };
-      }
-    }
-
-    // YouTube IOS player returns hlsManifestUrl intermittently per visitorData session; retry up to 4x if missing
-    const iosSpec = CLIENT_SPECS.find((s) => s.name === 'IOS');
-    if (iosSpec) {
-      for (let retry = 0; retry < 4; retry++) {
-        if (isCancelled?.()) return null;
-        if (retry > 0) await new Promise<void>((r) => setTimeout(r, 350));
-        const freshVd = await getYouTubeVisitorData(true);
-        if (isCancelled?.()) return null;
-        const r = await fetchSpecFormats(iosSpec, vid, freshVd);
-        if (r.ok && r.res?.hlsManifestUrl) {
-          const audioHls = await resolveHlsAudioStream(r.res.hlsManifestUrl, r.res.headers || {}, isCancelled);
-          if (audioHls) {
-            return { uri: audioHls, headers: r.res.headers, isStream: true, durationSec: r.res.durationSec || track.duration || undefined };
-          }
-        }
       }
     }
 

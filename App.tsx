@@ -138,7 +138,7 @@ import {
   startBackgroundLyricsIndexer,
   subscribeLyricsChanged,
 } from './src/services/lyrics';
-import { resolveYouTubeBackgroundPlayable, type BackgroundPlayableResult } from './src/services/directDownloader';
+import { resolveYouTubeBackgroundPlayable, warmYouTubeVisitorData, type BackgroundPlayableResult } from './src/services/directDownloader';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -3147,6 +3147,42 @@ function AppInner() {
 
     if (!fresh.localPath && fresh.youtubeVideoId && !options?.resolvedStreamUrl && (fresh.source === 'youtube' || (!fresh.streamURL && !fresh.downloadURL))) {
       const vid = fresh.youtubeVideoId;
+      const handoffBg = (resolvedPlayable: BackgroundPlayableResult, resumeSec: number) => {
+        ytBgReadyRef.current = null;
+        setActiveYTTrack(null);
+        setYtExpanded(false);
+        if (resolvedPlayable.isStream) {
+          playTrackRef.current?.(
+            { ...fresh, streamURL: resolvedPlayable.uri, isOffline: false },
+            list,
+            { ...options, silent: true, resolvedStreamUrl: resolvedPlayable.uri, resolvedHeaders: resolvedPlayable.headers, seekSec: resumeSec, trueDurationSec: resolvedPlayable.durationSec || fresh.duration || 0 },
+          );
+        } else {
+          playTrackRef.current?.(
+            { ...fresh, localPath: resolvedPlayable.uri, isOffline: false },
+            list,
+            { ...options, silent: true, resolvedTempLocalPath: resolvedPlayable.uri, seekSec: resumeSec },
+          );
+        }
+      };
+
+      // If app is already in background (e.g. next track in queue via Lock Screen / onTrackEnded),
+      // NEVER open WKWebView (it cannot play in background) — resolve and play directly in NativeAudio!
+      if (AppState.currentState !== 'active') {
+        let handedOff = false;
+        const onBgReady = (rp: BackgroundPlayableResult) => {
+          if (handedOff || ytResolveSeqRef.current !== seq) return;
+          handedOff = true;
+          handoffBg(rp, 0);
+        };
+        resolveYouTubeBackgroundPlayable(fresh, () => ytResolveSeqRef.current !== seq, onBgReady)
+          .then((rp) => {
+            if (rp) onBgReady(rp);
+          })
+          .catch(() => {});
+        return;
+      }
+
       ytBgReadyRef.current = null;
       ytPlaybackPosRef.current = { videoId: vid, timeSec: 0, isPlaying: true };
 
@@ -3183,42 +3219,30 @@ function AppInner() {
       setActiveYTTrack(fresh);
       if (!silent) setYtExpanded(true);
 
-      // Silently build temp M4A cache / HLS audio stream while user listens inside YouTubePlayerModal
+      // Silently build fast HLS stream (<0.5s) + temp M4A cache while user listens inside YouTubePlayerModal
       if (!options?.forceOriginal) {
-        resolveYouTubeBackgroundPlayable(fresh, () => ytResolveSeqRef.current !== seq)
+        const applyReady = (resolvedPlayable: BackgroundPlayableResult) => {
+          if (ytResolveSeqRef.current !== seq || !resolvedPlayable) return;
+          ytBgReadyRef.current = {
+            videoId: vid,
+            track: fresh,
+            list,
+            options,
+            playable: resolvedPlayable,
+          };
+          // If user already exited the app while pre-cache was finishing, hand off immediately
+          if (
+            AppState.currentState !== 'active' &&
+            activeYTTrackRef.current?.youtubeVideoId === vid &&
+            ytPlaybackPosRef.current.isPlaying
+          ) {
+            const resumeSec = ytPlaybackPosRef.current.videoId === vid ? ytPlaybackPosRef.current.timeSec : 0;
+            handoffBg(resolvedPlayable, resumeSec);
+          }
+        };
+        resolveYouTubeBackgroundPlayable(fresh, () => ytResolveSeqRef.current !== seq, applyReady)
           .then((resolvedPlayable) => {
-            if (ytResolveSeqRef.current !== seq || !resolvedPlayable) return;
-            ytBgReadyRef.current = {
-              videoId: vid,
-              track: fresh,
-              list,
-              options,
-              playable: resolvedPlayable,
-            };
-            // If user already exited the app while pre-cache was finishing, hand off immediately
-            if (
-              AppState.currentState !== 'active' &&
-              activeYTTrackRef.current?.youtubeVideoId === vid &&
-              ytPlaybackPosRef.current.isPlaying
-            ) {
-              const resumeSec = ytPlaybackPosRef.current.videoId === vid ? ytPlaybackPosRef.current.timeSec : 0;
-              ytBgReadyRef.current = null;
-              setActiveYTTrack(null);
-              setYtExpanded(false);
-              if (resolvedPlayable.isStream) {
-                playTrackRef.current?.(
-                  { ...fresh, streamURL: resolvedPlayable.uri, isOffline: false },
-                  list,
-                  { ...options, silent: true, resolvedStreamUrl: resolvedPlayable.uri, resolvedHeaders: resolvedPlayable.headers, seekSec: resumeSec, trueDurationSec: resolvedPlayable.durationSec || fresh.duration || 0 },
-                );
-              } else {
-                playTrackRef.current?.(
-                  { ...fresh, localPath: resolvedPlayable.uri, isOffline: false },
-                  list,
-                  { ...options, silent: true, resolvedTempLocalPath: resolvedPlayable.uri, seekSec: resumeSec },
-                );
-              }
-            }
+            if (resolvedPlayable) applyReady(resolvedPlayable);
           })
           .catch(() => {});
       }
@@ -3866,6 +3890,7 @@ function AppInner() {
 
   // Auto-pull & merge across devices when app comes to foreground (throttled to once per 30s)
   useEffect(() => {
+    warmYouTubeVisitorData();
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') {
         const activeYt = activeYTTrackRef.current;
@@ -9927,7 +9952,8 @@ function AppInner() {
           onProgress={(timeSec, playing) => {
             const vid = activeYTTrackRef.current?.youtubeVideoId || '';
             if (vid) {
-              ytPlaybackPosRef.current = { videoId: vid, timeSec, isPlaying: playing };
+              const keepPlaying = AppState.currentState !== 'active' ? ytPlaybackPosRef.current.isPlaying : playing;
+              ytPlaybackPosRef.current = { videoId: vid, timeSec, isPlaying: keepPlaying };
             }
           }}
           onMorePress={(t) => {
