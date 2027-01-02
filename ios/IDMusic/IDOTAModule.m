@@ -2,11 +2,11 @@
 #import <React/RCTReloadCommand.h>
 #import <CommonCrypto/CommonDigest.h>
 
-#define ID_NATIVE_OTA_EPOCH @"3.0.0-beta.300"
+#define ID_NATIVE_OTA_EPOCH @"3.0.0-beta.310"
 
 static NSString * const kIDOTAChannel = @"v3";
 static NSString * const kIDOTAManifestURL = @"https://raw.githubusercontent.com/daghimen2002-bit/id-music-updates/main/ota/v3/ota-manifest.json";
-static NSInteger const kIDEmbeddedOTAVersion = 300;
+static NSInteger const kIDEmbeddedOTAVersion = 310;
 static NSString * const kIDOTAEpochDefaultsKey = @"IDOTA_NativeEpoch";
 
 @implementation IDOTAModule

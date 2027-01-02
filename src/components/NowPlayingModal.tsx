@@ -2039,7 +2039,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         : s.lyrics}
                     </Text>
                   )}
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 4 }}>
                     {syncedLines.length > 0 && !editingLyrics && (
                       <TouchableOpacity
                         onPress={() => {
@@ -2047,9 +2047,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
                           setShowSyncBar((v) => !v);
                         }}
                         style={[
-                          styles.pillBtn,
+                          styles.pillBtn, styles.pillBtnSm,
                           {
-                            paddingHorizontal: 9,
+                            
                             flexDirection: 'row',
                             alignItems: 'center',
                             gap: 4,
@@ -2064,7 +2064,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                                 : 'rgba(255,255,255,0.12)',
                           },
                         ]}>
-                        <Text style={[styles.pillTxt, { fontSize: 11.5, fontVariant: ['tabular-nums'] }]}>
+                        <Text style={[styles.pillTxt, styles.pillTxtSm, { fontSize: 10.5, fontVariant: ['tabular-nums'] }]}>
                           {Math.round(lyricOffsetSec * 1000) > 0
                             ? `+${Math.round(lyricOffsetSec * 1000)}ms`
                             : `${Math.round(lyricOffsetSec * 1000)}ms`}
@@ -2085,9 +2085,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
                             void runAutoSync(track, raw, true);
                           }}
                           style={[
-                            styles.pillBtn,
+                            styles.pillBtn, styles.pillBtnSm,
                             {
-                              paddingHorizontal: 9,
+                              
                               flexDirection: 'row',
                               alignItems: 'center',
                               gap: 4,
@@ -2097,8 +2097,8 @@ const NowPlayingModalInner: React.FC<Props> = ({
                               opacity: isSyncingThisTrack ? 0.78 : 1,
                             },
                           ]}>
-                          <WaveformSvgIcon size={13} color={isSyncingThisTrack ? accent : '#FFFFFF'} />
-                          <Text style={styles.pillTxt}>
+                          <WaveformSvgIcon size={11} color={isSyncingThisTrack ? accent : '#FFFFFF'} />
+                          <Text style={[styles.pillTxt, styles.pillTxtSm]}>
                             {isSyncingThisTrack
                               ? (isRTL ? 'مزامنة...' : 'Syncing...')
                               : (isRTL ? 'مزامنة تلقائية' : 'Auto-Sync')}
@@ -2106,8 +2106,8 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         </TouchableOpacity>
                         <TouchableOpacity
                           onPress={() => setShowShareLyrics(true)}
-                          style={[styles.pillBtn, { paddingHorizontal: 9, borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
-                          <Text style={styles.pillTxt}>{isRTL ? 'مشاركة' : 'Share'}</Text>
+                          style={[styles.pillBtn, styles.pillBtnSm, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                          <Text style={[styles.pillTxt, styles.pillTxtSm]}>{isRTL ? 'مشاركة' : 'Share'}</Text>
                         </TouchableOpacity>
                       </>
                     )}
@@ -2115,7 +2115,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                       <TouchableOpacity
                         onPress={saveDraftAndClose}
                         style={[
-                          styles.pillBtn,
+                          styles.pillBtn, styles.pillBtnSm,
                           {
                             backgroundColor: accent,
                             borderWidth: 0.8,
@@ -2123,7 +2123,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                             paddingHorizontal: 12,
                           },
                         ]}>
-                        <Text style={[styles.pillTxt, { color: getContrastTextColor(accent), fontWeight: '800' }]}>
+                        <Text style={[styles.pillTxt, styles.pillTxtSm, { color: getContrastTextColor(accent), fontWeight: '800' }]}>
                           {s.save}
                         </Text>
                       </TouchableOpacity>
@@ -2134,9 +2134,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         disabled={isTranscribingGemini}
                         accessibilityLabel="Transcribe lyrics with Gemini"
                         style={[
-                          styles.pillBtn,
+                          styles.pillBtn, styles.pillBtnSm,
                           {
-                            paddingHorizontal: 9,
+                            
                             flexDirection: 'row',
                             alignItems: 'center',
                             gap: 4,
@@ -2149,7 +2149,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         {isTranscribingGemini ? (
                           <ActivityIndicator size="small" color="#FFFFFF" style={{ transform: [{ scale: 0.65 }] }} />
                         ) : null}
-                        <Text style={styles.pillTxt}>lyrics</Text>
+                        <Text style={[styles.pillTxt, styles.pillTxtSm]}>lyrics</Text>
                       </TouchableOpacity>
                     )}
                     <TouchableOpacity
@@ -2162,8 +2162,8 @@ const NowPlayingModalInner: React.FC<Props> = ({
                           openLyricsEditor(lyrics || plainLyrics || '');
                         }
                       }}
-                      style={[styles.pillBtn, { paddingHorizontal: 9, borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
-                      <Text style={styles.pillTxt}>{editingLyrics ? s.cancel : isRTL ? 'تعديل' : 'Edit'}</Text>
+                      style={[styles.pillBtn, styles.pillBtnSm, { borderWidth: 0.8, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.12)' }]}>
+                      <Text style={[styles.pillTxt, styles.pillTxtSm]}>{editingLyrics ? s.cancel : isRTL ? 'تعديل' : 'Edit'}</Text>
                     </TouchableOpacity>
                     {!editingLyrics &&
                       onDeleteLyrics &&
@@ -2196,9 +2196,9 @@ const NowPlayingModalInner: React.FC<Props> = ({
                           }}
                           accessibilityLabel={isRTL ? 'حذف الكلمات نهائياً' : 'Delete lyrics permanently'}
                           style={[
-                            styles.pillBtn,
+                            styles.pillBtn, styles.pillBtnSm,
                             {
-                              paddingHorizontal: 8,
+                              
                               borderWidth: 0.8,
                               borderColor: 'rgba(255,69,58,0.45)',
                               backgroundColor: 'rgba(255,69,58,0.16)',
@@ -2206,7 +2206,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                               justifyContent: 'center',
                             },
                           ]}>
-                          <TrashIcon size={13} color="#FF453A" />
+                          <TrashIcon size={11} color="#FF453A" />
                         </TouchableOpacity>
                       )}
                   </View>
@@ -2324,10 +2324,10 @@ const NowPlayingModalInner: React.FC<Props> = ({
                         onPress={handleListenForLyrics}
                         disabled={listeningAudio}
                         style={[
-                          styles.pillBtn,
+                          styles.pillBtn, styles.pillBtnSm,
                           { borderColor: accent },
                         ]}>
-                        <Text style={styles.pillTxt}>
+                        <Text style={[styles.pillTxt, styles.pillTxtSm]}>
                           {listeningAudio
                             ? isRTL ? 'جاري الاستماع...' : 'Listening...'
                             : isRTL ? 'اسمع الأغنية وجيب الكلمات' : 'Listen & Get Lyrics'}
@@ -2339,7 +2339,7 @@ const NowPlayingModalInner: React.FC<Props> = ({
                           setShowGeminiLyrics(true);
                         }}
                         style={[
-                          styles.pillBtn,
+                          styles.pillBtn, styles.pillBtnSm,
                           {
                             flexDirection: isRTL ? 'row-reverse' : 'row',
                             alignItems: 'center',
@@ -2348,18 +2348,18 @@ const NowPlayingModalInner: React.FC<Props> = ({
                             borderColor: 'rgba(255,255,255,0.22)',
                           },
                         ]}>
-                        <GlobeSvgIcon size={13} color="#FFFFFF" />
-                        <Text style={styles.pillTxt}>
+                        <GlobeSvgIcon size={11} color="#FFFFFF" />
+                        <Text style={[styles.pillTxt, styles.pillTxtSm]}>
                           {isRTL ? 'بحث جوجل' : 'Search Google'}
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => setShowLrcSearch((v) => !v)}
                         style={[
-                          styles.pillBtn,
+                          styles.pillBtn, styles.pillBtnSm,
                           showLrcSearch && { backgroundColor: accent, borderColor: accent },
                         ]}>
-                        <Text style={[styles.pillTxt, showLrcSearch && { color: getContrastTextColor(accent) }]}>
+                        <Text style={[styles.pillTxt, styles.pillTxtSm, showLrcSearch && { color: getContrastTextColor(accent) }]}>
                           {isRTL ? 'بحث في LRCLIB' : 'Search LRCLIB'}
                         </Text>
                       </TouchableOpacity>
@@ -3402,6 +3402,8 @@ const styles = StyleSheet.create({
   syncBadge: { color: 'rgba(255,255,255,0.78)', fontSize: 12.5, fontWeight: '700' },
   pillBtn: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
   pillTxt: { color: '#FFF', fontSize: 12, fontWeight: '600' },
+  pillBtnSm: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 12 },
+  pillTxtSm: { fontSize: 10.5 },
   syncCtrlRow: {
     flexDirection: 'row',
     alignItems: 'center',

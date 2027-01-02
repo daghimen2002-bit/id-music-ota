@@ -146,6 +146,32 @@ RCT_EXPORT_MODULE(IDMediaPickerModule);
   return d;
 }
 
+// Detects the real container of a picked file (audio magic bytes) while keeping video extensions intact
++ (NSString *)safeExtensionForURL:(NSURL *)url {
+  NSString *raw = url.pathExtension.lowercaseString ?: @"";
+  NSSet *videoExts = [NSSet setWithArray:@[@"mp4", @"mov", @"m4v"]];
+  if ([videoExts containsObject:raw]) return raw;
+  NSData *head = nil;
+  NSFileHandle *fh = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
+  if (fh) {
+    head = [fh readDataUpToLength:16 error:nil];
+    [fh closeAndReturnError:nil];
+  }
+  if (head.length >= 12) {
+    const uint8_t *b = (const uint8_t *)head.bytes;
+    if (memcmp(b + 4, "ftyp", 4) == 0) return @"m4a";
+    if (memcmp(b, "fLaC", 4) == 0) return @"flac";
+    if (memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WAVE", 4) == 0) return @"wav";
+    if (memcmp(b, "OggS", 4) == 0) return @"ogg";
+    if (memcmp(b, "ID3", 3) == 0) return @"mp3";
+    if (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) {
+      uint8_t layer = (b[1] >> 1) & 0x03;
+      return (layer == 0) ? @"aac" : @"mp3";
+    }
+  }
+  return raw.length > 0 ? raw : @"mp3";
+}
+
 // MARK: - 1. UIDocumentPickerViewController (Audio & Video Multi-Select)
 RCT_EXPORT_METHOD(pickAudioAndVideoFiles:(BOOL)allowMultiple
                                 resolver:(RCTPromiseResolveBlock)resolve
@@ -187,26 +213,35 @@ RCT_EXPORT_METHOD(pickAudioAndVideoFiles:(BOOL)allowMultiple
     for (NSURL *u in urls) {
       BOOL scoped = [u startAccessingSecurityScopedResource];
       @try {
-        NSString *name = u.lastPathComponent ?: [NSString stringWithFormat:@"file_%@.mp3", [[NSUUID UUID] UUIDString]];
-        NSString *base = [name stringByDeletingPathExtension];
-        NSString *ext = name.pathExtension.lowercaseString ?: @"mp3";
-        NSURL *dest = [dlDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@", base, ext]];
-        NSInteger n = 2;
-        while ([fm fileExistsAtPath:dest.path]) {
-          dest = [dlDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ (%ld).%@", base, (long)n, ext]];
-          n++;
+        NSString *origName = u.lastPathComponent ?: @"Audio";
+        NSString *origBase = [origName stringByDeletingPathExtension];
+        if (origBase.length == 0) origBase = @"Audio";
+        NSString *ext = [IDMediaPickerModule safeExtensionForURL:u];
+        // Safe ASCII file name (no spaces/Arabic/special chars) so playback never fails to resolve the path
+        NSString *tid = [NSString stringWithFormat:@"local-%@", [[NSUUID UUID] UUIDString]];
+        NSString *fileName = [NSString stringWithFormat:@"%@.%@", tid, ext];
+        NSURL *dest = [dlDir URLByAppendingPathComponent:fileName];
+        [fm removeItemAtURL:dest error:nil];
+        NSError *copyErr = nil;
+        BOOL copied = [fm copyItemAtURL:u toURL:dest error:&copyErr];
+        if (!copied) {
+          NSData *data = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+          copied = (data.length > 0) && [data writeToURL:dest atomically:YES];
         }
-        if ([fm copyItemAtURL:u toURL:dest error:nil]) {
+        if (copied) {
           AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dest options:nil];
           double dur = CMTimeGetSeconds(asset.duration);
           BOOL isVideo = ([asset tracksWithMediaType:AVMediaTypeVideo].count > 0);
           NSDictionary *attrs = [fm attributesOfItemAtPath:dest.path error:nil];
           [imported addObject:@{
+            @"id": tid,
+            @"title": origBase,
             @"fileName": dest.lastPathComponent,
+            @"originalName": origName,
             @"path": dest.path,
             @"uri": dest.absoluteString,
             @"ext": ext,
-            @"duration": @(isfinite(dur) ? dur : 0),
+            @"duration": @(isfinite(dur) && dur > 0 ? dur : 0),
             @"size": attrs[NSFileSize] ?: @0,
             @"isVideo": @(isVideo)
           }];

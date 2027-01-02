@@ -5472,8 +5472,10 @@ function AppInner() {
   const handleImportFiles = async () => {
     try { NativeHaptics?.selection?.(); } catch {}
     let imported: any[] = [];
+    let pickerHandled = false;
     if (NativeMediaPicker?.pickAudioAndVideoFiles) {
       try {
+        pickerHandled = true;
         const picked = await NativeMediaPicker.pickAudioAndVideoFiles(true);
         const list = Array.isArray(picked) ? picked : Array.isArray(picked?.files) ? picked.files : [];
         for (const f of list) {
@@ -5526,9 +5528,11 @@ function AppInner() {
         }
       } catch {
         imported = [];
+        pickerHandled = false;
       }
     }
-    if (imported.length === 0) {
+    // Only fall back to the legacy picker when the new picker is unavailable or crashed (never after a user cancel)
+    if (imported.length === 0 && !pickerHandled) {
       imported = await NativeStorage.importAudioFiles();
     }
     if (imported.length > 0) {

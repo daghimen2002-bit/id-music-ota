@@ -34,11 +34,15 @@ interface IDYTProps extends ViewProps {
   videoId: string;
   command?: string;
   customInjectedJS?: string;
+  guardJSOverride?: string;
   trackTitle?: string;
   trackArtist?: string;
   artworkURL?: string;
   onYTEvent?: (e: { nativeEvent: any }) => void;
 }
+
+// OTA escape hatch: a non-empty string replaces the built-in document-start YouTube guard script on the next load (needs binary >= this build).
+const YT_GUARD_JS_OVERRIDE = '';
 
 const hasNativeYT = Boolean(UIManager.getViewManagerConfig?.('IDYouTubeView'));
 const IDYouTubeNative = hasNativeYT ? requireNativeComponent<IDYTProps>('IDYouTubeView') : null;
@@ -731,6 +735,7 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
               style={StyleSheet.absoluteFillObject}
               videoId={track.youtubeVideoId}
               command={command}
+              guardJSOverride={YT_GUARD_JS_OVERRIDE}
               trackTitle={cleanTrackTitle(track.title)}
               trackArtist={track.artist || 'YouTube Music'}
               artworkURL={track.artworkURL || ''}

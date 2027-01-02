@@ -8,7 +8,7 @@ on:
       runner:
         description: "macOS runner label"
         required: false
-        default: "macos-15"
+        default: "macos-26-intel"
         type: choice
         options:
           - macos-15
@@ -32,7 +32,7 @@ jobs:
     steps:
       - name: Print Runner Environment
         run: |
-          echo "Runner label: ${{ inputs.runner || 'macos-15' }}"
+          echo "Runner label: ${{ inputs.runner || 'macos-26-intel' }}"
           echo "Runner: ${{ runner.os }} / ${{ runner.arch }}"
           uname -a
           sw_vers
@@ -196,7 +196,7 @@ jobs:
             target.build_configurations.each do |bc|
               bc.build_settings["PRODUCT_BUNDLE_IDENTIFIER"] = "com.idaghamin.music.beta"
               bc.build_settings["MARKETING_VERSION"] = "3.0.0"
-              bc.build_settings["CURRENT_PROJECT_VERSION"] = "300"
+              bc.build_settings["CURRENT_PROJECT_VERSION"] = "310"
               bc.build_settings["TARGETED_DEVICE_FAMILY"] = "1,2"
               bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
               bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
@@ -300,7 +300,7 @@ jobs:
           assert p.get('CFBundleDisplayName') == 'iD Music', p.get('CFBundleDisplayName')
           assert p.get('CFBundleIdentifier') == 'com.idaghamin.music.beta', p.get('CFBundleIdentifier')
           assert p.get('CFBundleShortVersionString') == '3.0.0', p.get('CFBundleShortVersionString')
-          assert str(p.get('CFBundleVersion')) == '300', p.get('CFBundleVersion')
+          assert str(p.get('CFBundleVersion')) == '310', p.get('CFBundleVersion')
           assert p.get('LSApplicationCategoryType') == 'public.app-category.music'
           assert p.get('UIFileSharingEnabled') is True
           assert p.get('LSSupportsOpeningDocumentsInPlace') is True
@@ -501,19 +501,19 @@ jobs:
           path: IDMusic-v3.0.0-beta.ipa
           retention-days: 30
 
-      - name: Publish GitHub Pre-Release v3.0.0-beta.300
+      - name: Publish GitHub Pre-Release v3.0.0-beta.310
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0-beta.300
+          tag_name: v3.0.0-beta.310
           target_commitish: v3-native-ipa
-          name: "iD Music v3.0.0-beta.300 (Build 300) — Universal iOS 26 / iPadOS 26"
+          name: "iD Music v3.0.0-beta.310 (Build 310) — Universal iOS 26 / iPadOS 26"
           body: |
-            **iD Music `v3.0.0-beta.300` (Build `300`)** — Bundle ID: `com.idaghamin.music.beta`
+            **iD Music `v3.0.0-beta.310` (Build `310`)** — Bundle ID: `com.idaghamin.music.beta`
             Universal (iPhone + iPad), built & Simulator anti-crash verified via GitHub Actions on `${{ inputs.runner || 'macos-26-intel' }}`.
 
             ### Highlights
             - **Native iOS 26 / iPadOS 26 Liquid Glass `UITabBar`:** True UIKit refraction lens with item diffing and pass-through hit-testing.
-            - **Pre-boot OTA Epoch `3.0.0-beta.300`:** Automatic stale OTA cache purge on upgrade without touching user data or offline downloads.
+            - **Pre-boot OTA Epoch `3.0.0-beta.310`:** Automatic stale OTA cache purge on upgrade without touching user data or offline downloads.
             - **Bulletproof YouTube Controls & Lock Screen:** Direct `IDYouTubeControl` module, `MPRemoteCommandCenter` ownership & handoff, cross-frame `postMessage` sync, and background playback.
             - **Hardened Apple & Google Sign-In:** Separated states, single-resolution guards, scene-prioritized `presentationAnchor` for iPhone & iPad Stage Manager.
             - **Repeat-Aware Lyrics & Gemini Verbatim Transcription:** Native zero-RAM disk-streaming `uploadFileToGemini`, non-linear occurrence matching, and `80ms` jitter-free word glow.

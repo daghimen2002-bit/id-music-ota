@@ -34,6 +34,11 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
   private var isCleanedUp: Bool = false
   private var lastSeekByTimestamp: TimeInterval = 0
   private var isOwningRemoteCommands: Bool = false
+  private var lastEnsureTs: TimeInterval = 0
+  private var lastRemoteNavTs: TimeInterval = 0
+  private var lastPlayCmdTs: TimeInterval = 0
+  private var lastPauseCmdTs: TimeInterval = 0
+  private var lastAudioActivationTs: TimeInterval = 0
 
   var onYTEvent: (([String: Any]) -> Void)?
 
@@ -45,13 +50,18 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
       loadedVideoId = clean
       userPaused = false
       isPlayingNow = true
+      lastPlayCmdTs = Date().timeIntervalSince1970
       currentTimeSec = 0
       durationSec = 0
       activateAudioSession()
       claimRemoteCommands()
-      loadOfficialIFramePlayer(videoId: clean)
       updateNowPlayingInfo()
       scheduleNowPlayingReassertion(forVideoId: clean)
+      // Deferred one runloop turn so every React prop (guardJSOverride, customInjectedJS...) is applied before the page loads
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self, !self.isCleanedUp, self.loadedVideoId == clean else { return }
+        self.loadOfficialIFramePlayer(videoId: clean)
+      }
     }
   }
 
@@ -74,6 +84,9 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
       updateNowPlayingInfo()
     }
   }
+
+  /// OTA-updatable replacement for the built-in document-start guard script (applied on the next video load).
+  var guardJSOverride: String?
 
   var customInjectedJS: String? {
     didSet {
@@ -175,7 +188,7 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     DispatchQueue.main.async { [weak self] in
       guard let self = self, delta.isFinite else { return }
       let now = Date().timeIntervalSince1970
-      if now - self.lastSeekByTimestamp < 0.15 {
+      if now - self.lastSeekByTimestamp < 0.25 {
         return
       }
       self.lastSeekByTimestamp = now
@@ -308,18 +321,30 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
         }
       }
 
-      // Block WebKit HTML5 video from hijacking Lock Screen mediaSession actions
-      function installMediaSessionGuards() {
+      // Forward Lock Screen / Control Center mediaSession actions to native so they really control playback
+      function postNative(o) {
+        try { window.webkit.messageHandlers.idyt.postMessage(o); } catch (e) {}
+      }
+      function installMediaSessionHandlers() {
         try {
-          if (!navigator.mediaSession || typeof navigator.mediaSession.setActionHandler !== 'function') return;
-          var noop = function() {};
-          var actions = ['play', 'pause', 'seekforward', 'seekbackward', 'seekto', 'nexttrack', 'previoustrack'];
-          for (var i = 0; i < actions.length; i++) {
-            try { navigator.mediaSession.setActionHandler(actions[i], noop); } catch (e) {}
+          var ms = navigator.mediaSession;
+          if (!ms || typeof ms.setActionHandler !== 'function') return;
+          var map = {
+            play: function() { postNative({ type: 'media', action: 'play' }); },
+            pause: function() { postNative({ type: 'media', action: 'pause' }); },
+            seekforward: function(d) { postNative({ type: 'media', action: 'seekforward', value: (d && d.seekOffset) || 10 }); },
+            seekbackward: function(d) { postNative({ type: 'media', action: 'seekbackward', value: (d && d.seekOffset) || 10 }); },
+            seekto: function(d) { if (d && typeof d.seekTime === 'number') postNative({ type: 'media', action: 'seekto', value: d.seekTime }); },
+            nexttrack: function() { postNative({ type: 'media', action: 'nexttrack' }); },
+            previoustrack: function() { postNative({ type: 'media', action: 'previoustrack' }); }
+          };
+          for (var k in map) {
+            try { ms.setActionHandler(k, map[k]); } catch (e) {}
           }
         } catch (e) {}
       }
-      installMediaSessionGuards();
+      installMediaSessionHandlers();
+      setInterval(installMediaSessionHandlers, 3000);
 
       // Sync commands and user-pause state into cross-origin YouTube iframes
       origDocAdd.call(window, 'message', function(ev) {
@@ -347,6 +372,8 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
             window.__idytUserPaused = true;
             if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (e) {} }
             if (v) { try { v.pause(); } catch (e) {} }
+          } else if (d.__idyt === 'bg') {
+            window.__idytBg = !!d.value;
           } else if (d.__idyt === 'seekTo') {
             safeSeekVideo(v, parseFloat(d.value));
           } else if (d.__idyt === 'seekBy') {
@@ -356,19 +383,26 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
         } catch (e) {}
       }, false);
 
+      // Background-only, rate-limited resume: NEVER fights the player while the app is in the foreground
+      window.__idytBg = !!window.__idytInitialBg;
+      var resumeTimes = [];
       document.addEventListener('pause', function(ev) {
         try {
+          if (!window.__idytBg || window.__idytUserPaused) return;
           var target = ev && ev.target;
-          if (target && target.tagName === 'VIDEO' && !window.__idytUserPaused) {
-            setTimeout(function() {
-              try {
-                if (!window.__idytUserPaused && target.paused) {
-                  var p = target.play();
-                  if (p && typeof p.catch === 'function') p.catch(function() {});
-                }
-              } catch (e) {}
-            }, 0);
-          }
+          if (!target || target.tagName !== 'VIDEO') return;
+          var now = Date.now();
+          resumeTimes = resumeTimes.filter(function(t) { return now - t < 4000; });
+          if (resumeTimes.length >= 3) return;
+          resumeTimes.push(now);
+          setTimeout(function() {
+            try {
+              if (window.__idytBg && !window.__idytUserPaused && target.paused && !target.ended) {
+                var p = target.play();
+                if (p && typeof p.catch === 'function') p.catch(function() {});
+              }
+            } catch (e) {}
+          }, 150);
         } catch (e) {}
       }, true);
 
@@ -404,6 +438,12 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     )
     nc.addObserver(
       self,
+      selector: #selector(handleWillEnterForeground),
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
+    nc.addObserver(
+      self,
       selector: #selector(handleAudioInterruption(_:)),
       name: AVAudioSession.interruptionNotification,
       object: AVAudioSession.sharedInstance()
@@ -428,7 +468,10 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     webView?.stopLoading()
   }
 
-  private func activateAudioSession() {
+  private func activateAudioSession(force: Bool = false) {
+    let nowTs = Date().timeIntervalSince1970
+    if !force && nowTs - lastAudioActivationTs < 0.6 { return }
+    lastAudioActivationTs = nowTs
     let session = AVAudioSession.sharedInstance()
     do {
       // Strictly NO .mixWithOthers so Lock Screen / MPNowPlayingInfoCenter work reliably
@@ -440,9 +483,50 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
 
+  private func setBackgroundFlag(_ bg: Bool) {
+    let flag = bg ? "true" : "false"
+    let js = "window.__idytBg=" + flag + ";var ifs=document.querySelectorAll('iframe');for(var i=0;i<ifs.length;i++){try{ifs[i].contentWindow&&ifs[i].contentWindow.postMessage({__idyt:'bg',value:" + flag + "},'*');}catch(e){}}"
+    webView?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  private func syncUserPausedJS(_ paused: Bool) {
+    let flag = paused ? "true" : "false"
+    let js = "window.__idytUserPaused=" + flag + ";var ifs=document.querySelectorAll('iframe');for(var i=0;i<ifs.length;i++){try{ifs[i].contentWindow&&ifs[i].contentWindow.postMessage({__idyt:'userPaused',value:" + flag + "},'*');}catch(e){}}"
+    webView?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  @objc private func handleWillEnterForeground() {
+    setBackgroundFlag(false)
+  }
+
+  private func emitRemoteNav(_ cmd: String) {
+    let now = Date().timeIntervalSince1970
+    if now - lastRemoteNavTs < 0.5 { return }
+    lastRemoteNavTs = now
+    onYTEvent?(["type": "remote", "command": cmd])
+  }
+
+  private func handleMediaSessionAction(_ action: String, value: Any?) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, !self.isCleanedUp else { return }
+      let num = (value as? Double) ?? (value as? NSNumber)?.doubleValue ?? 0
+      switch action {
+      case "play": self.executePlayerCommand("play")
+      case "pause": self.executePlayerCommand("pause")
+      case "seekforward": self.controlSeekBy(num > 0 ? num : 10)
+      case "seekbackward": self.controlSeekBy(-(num > 0 ? num : 10))
+      case "seekto": if num.isFinite { self.controlSeekTo(num) }
+      case "nexttrack": self.emitRemoteNav("next")
+      case "previoustrack": self.emitRemoteNav("prev")
+      default: break
+      }
+    }
+  }
+
   @objc private func handleDidEnterBackground() {
-    guard !userPaused, !loadedVideoId.isEmpty else { return }
-    activateAudioSession()
+    setBackgroundFlag(true)
+    guard !userPaused, isPlayingNow, !loadedVideoId.isEmpty else { return }
+    activateAudioSession(force: true)
     let delays: [TimeInterval] = [0.10, 0.35, 0.70]
     for delay in delays {
       DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -469,7 +553,7 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
         let options = AVAudioSession.InterruptionOptions(rawValue: optRaw)
         if options.contains(.shouldResume) && self.wasPlayingBeforeInterruption && !self.userPaused {
           self.wasPlayingBeforeInterruption = false
-          self.activateAudioSession()
+          self.activateAudioSession(force: true)
           self.ensurePlaybackJS()
         }
       }
@@ -489,6 +573,9 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   private func ensurePlaybackJS() {
+    let nowTs = Date().timeIntervalSince1970
+    if nowTs - lastEnsureTs < 0.2 { return }
+    lastEnsureTs = nowTs
     let js = """
     try {
       if (!window.__idytUserPaused) {
@@ -511,10 +598,12 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     if safeCmd == "pause" || safeCmd == "stop" {
       userPaused = true
       isPlayingNow = false
+      lastPauseCmdTs = Date().timeIntervalSince1970
       instantEvent = ["type": "state", "state": "paused", "paused": true, "currentTime": currentTimeSec, "duration": durationSec]
     } else if safeCmd == "play" {
       userPaused = false
       isPlayingNow = true
+      lastPlayCmdTs = Date().timeIntervalSince1970
       activateAudioSession()
       claimRemoteCommands()
       instantEvent = ["type": "state", "state": "playing", "paused": false, "currentTime": currentTimeSec, "duration": durationSec]
@@ -548,55 +637,20 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     if safeCmd == "pause" || safeCmd == "stop" {
       js = """
       window.__idytUserPaused = true;
-      (function(){
-        var v = typeof window.__idytGetVideo === 'function' ? window.__idytGetVideo() : document.querySelector('video');
-        if (v) { try { v.pause(); } catch(e){} }
-        var mp = document.getElementById('movie_player');
-        if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch(e){} }
-        var ifs = document.querySelectorAll('iframe');
-        for (var i = 0; i < ifs.length; i++) {
-          try { ifs[i].contentWindow && ifs[i].contentWindow.postMessage({ __idyt: 'pause' }, '*'); } catch(e){}
-        }
-        if (window.idytCmd) window.idytCmd('\(safeCmd)');
-      })();
+      try { if (window.idytCmd) window.idytCmd('\(safeCmd)'); } catch (e) {}
       """
     } else if safeCmd == "play" {
       js = """
       window.__idytUserPaused = false;
-      (function(){
-        var v = typeof window.__idytGetVideo === 'function' ? window.__idytGetVideo() : document.querySelector('video');
-        if (v && v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function(){}); } catch(e){} }
-        var mp = document.getElementById('movie_player');
-        if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch(e){} }
-        var ifs = document.querySelectorAll('iframe');
-        for (var i = 0; i < ifs.length; i++) {
-          try { ifs[i].contentWindow && ifs[i].contentWindow.postMessage({ __idyt: 'play' }, '*'); } catch(e){}
-        }
-        if (window.idytCmd) window.idytCmd('play');
-      })();
+      try { if (window.idytCmd) window.idytCmd('play'); } catch (e) {}
       """
     } else if safeCmd.hasPrefix("seek:") || safeCmd.hasPrefix("seekTo:") {
       let formatted = String(format: "%.3f", currentTimeSec)
       js = """
-      (function(){
-        var target = \(formatted);
-        var v = typeof window.__idytGetVideo === 'function' ? window.__idytGetVideo() : document.querySelector('video');
-        if (v) {
-          var dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 1e9;
-          var t = Math.max(0, Math.min(dur, target));
-          try { v.currentTime = t; } catch(e){}
-        }
-        var mp = document.getElementById('movie_player');
-        if (mp && typeof mp.seekTo === 'function') { try { mp.seekTo(target, true); } catch(e){} }
-        var ifs = document.querySelectorAll('iframe');
-        for (var i = 0; i < ifs.length; i++) {
-          try { ifs[i].contentWindow && ifs[i].contentWindow.postMessage({ __idyt: 'seekTo', value: target }, '*'); } catch(e){}
-        }
-        if (window.idytCmd) window.idytCmd('seek:' + target);
-      })();
+      try { if (window.idytCmd) window.idytCmd('seek:' + \(formatted)); } catch (e) {}
       """
     } else {
-      js = "if(window.idytCmd)window.idytCmd('\(safeCmd)');"
+      js = "try { if(window.idytCmd)window.idytCmd('\(safeCmd)'); } catch (e) {}"
     }
 
     DispatchQueue.main.async { [weak self] in
@@ -662,7 +716,7 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     let nextTok = cc.nextTrackCommand.addTarget { [weak self] _ in
       guard let self = self, !self.isCleanedUp else { return .commandFailed }
       DispatchQueue.main.async {
-        self.onYTEvent?(["type": "remote", "command": "next"])
+        self.emitRemoteNav("next")
       }
       return .success
     }
@@ -671,7 +725,7 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     let prevTok = cc.previousTrackCommand.addTarget { [weak self] _ in
       guard let self = self, !self.isCleanedUp else { return .commandFailed }
       DispatchQueue.main.async {
-        self.onYTEvent?(["type": "remote", "command": "prev"])
+        self.emitRemoteNav("prev")
       }
       return .success
     }
@@ -775,7 +829,20 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
     return out
   }
 
+  private func installUserScriptsForLoad() {
+    let ucc = webView.configuration.userContentController
+    ucc.removeAllUserScripts()
+    let override = (guardJSOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let bgLiteral = UIApplication.shared.applicationState == .background ? "true" : "false"
+    let guardSource = "window.__idytInitialBg=" + bgLiteral + ";\n" + (override.isEmpty ? Self.backgroundAudioGuardJS : override)
+    ucc.addUserScript(WKUserScript(source: guardSource, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    if !lastAppliedCustomJS.isEmpty {
+      ucc.addUserScript(WKUserScript(source: lastAppliedCustomJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+    }
+  }
+
   private func loadOfficialIFramePlayer(videoId vid: String) {
+    installUserScriptsForLoad()
     let html = """
     <!DOCTYPE html><html><head>
     <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
@@ -795,7 +862,7 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
         videoId:'\(vid)',
         playerVars:{autoplay:1,playsinline:1,controls:1,rel:0,modestbranding:1,origin:'https://idaghamin.app',enablejsapi:1},
         events:{
-          onReady:function(e){post({type:'ready'});try{window.__idytUserPaused=false;e.target.playVideo();}catch(err){}startTick();},
+          onReady:function(e){post({type:'ready'});try{if(window.__idytUserPaused){e.target.pauseVideo();}else{e.target.playVideo();}}catch(err){}startTick();},
           onStateChange:function(e){
             var s='unknown';
             if(e.data===1)s='playing';
@@ -842,20 +909,39 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let body = message.body as? [String: Any] else { return }
     if let type = body["type"] as? String {
+      if type == "media", let action = body["action"] as? String {
+        handleMediaSessionAction(action, value: body["value"])
+        return
+      }
+      let nowTs = Date().timeIntervalSince1970
       if type == "progress" {
         if let c = body["currentTime"] as? Double, c.isFinite { currentTimeSec = c }
         if let d = body["duration"] as? Double, d.isFinite, d > 0 { durationSec = d }
       } else if type == "state", let st = body["state"] as? String {
         if st == "playing" {
+          if userPaused {
+            // Stale "playing" right after our own pause command: ignore it completely
+            if nowTs - lastPauseCmdTs < 1.2 { return }
+            userPaused = false
+            syncUserPausedJS(false)
+          }
           isPlayingNow = true
           updateNowPlayingInfo()
         } else if st == "paused" {
-          if !userPaused && UIApplication.shared.applicationState != .active {
+          let appActive = UIApplication.shared.applicationState == .active
+          if !userPaused && !appActive {
             ensurePlaybackJS()
-          } else {
-            isPlayingNow = false
-            updateNowPlayingInfo()
+            return
           }
+          // Stale "paused" right after our own play command: ignore it completely
+          if !userPaused && nowTs - lastPlayCmdTs < 1.2 { return }
+          isPlayingNow = false
+          if appActive && !userPaused {
+            // Paused by the user through the player's own controls: remember it so background logic never fights it
+            userPaused = true
+            syncUserPausedJS(true)
+          }
+          updateNowPlayingInfo()
         } else if st == "ended" {
           isPlayingNow = false
           updateNowPlayingInfo()
