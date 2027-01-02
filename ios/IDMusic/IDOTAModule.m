@@ -136,24 +136,63 @@ RCT_EXPORT_MODULE(IDOTAModule);
 + (NSURL *)activeBundleURL {
   NSDictionary *meta = [self readMeta];
   NSURL *otaBundle = [self otaBundleURL];
+  NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
   if ([self isMetaValidForCurrentBinary:meta bundleURL:otaBundle]) {
-    NSString *status = [meta[@"status"] isKindOfClass:[NSString class]] ? meta[@"status"] : @"healthy";
-    if ([status isEqualToString:@"pending"]) {
-      NSInteger attempts = [meta[@"launchAttempts"] integerValue];
-      if (attempts >= 1) {
-        // Pending bundle launched previously and crashed before JS called confirmBundleHealthy()!
-        [self performAutomaticRollbackFromMeta:meta reason:@"pending_bundle_did_not_confirm_healthy"];
-        // Re-evaluate after rollback (either last_good or embedded)
+    NSInteger otaVer = [meta[@"otaVersion"] integerValue];
+    NSInteger watchedVer = [ud integerForKey:@"IDOTA_WatchVersion"];
+    BOOL watchedConfirmed = [ud boolForKey:@"IDOTA_WatchConfirmed"];
+    NSTimeInterval prevStart = [ud doubleForKey:@"IDOTA_WatchStartedAt"];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSInteger crashCount = [ud integerForKey:@"IDOTA_WatchCrashCount"];
+
+    if (watchedVer == otaVer && !watchedConfirmed && prevStart > 0) {
+      crashCount += 1;
+      if (crashCount >= 2) {
+        [ud removeObjectForKey:@"IDOTA_WatchVersion"];
+        [ud removeObjectForKey:@"IDOTA_WatchStartedAt"];
+        [ud setBool:NO forKey:@"IDOTA_WatchConfirmed"];
+        [ud setInteger:0 forKey:@"IDOTA_WatchCrashCount"];
+        [ud synchronize];
+        [self performAutomaticRollbackFromMeta:meta reason:@"two_consecutive_crashes_within_5s"];
         NSDictionary *afterMeta = [self readMeta];
         if ([self isMetaValidForCurrentBinary:afterMeta bundleURL:otaBundle]) {
           return otaBundle;
         }
         return [[NSBundle mainBundle] URLForResource:@"main" withExtension:@"jsbundle"];
       }
-      // First boot attempt for this pending bundle: record attempt=1 before returning it
+    } else if (watchedVer != otaVer) {
+      crashCount = 0;
+    }
+
+    [ud setInteger:otaVer forKey:@"IDOTA_WatchVersion"];
+    [ud setDouble:now forKey:@"IDOTA_WatchStartedAt"];
+    [ud setBool:NO forKey:@"IDOTA_WatchConfirmed"];
+    [ud setInteger:crashCount forKey:@"IDOTA_WatchCrashCount"];
+    [ud synchronize];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+      if ([d integerForKey:@"IDOTA_WatchVersion"] == otaVer) {
+        [d setBool:YES forKey:@"IDOTA_WatchConfirmed"];
+        [d setInteger:0 forKey:@"IDOTA_WatchCrashCount"];
+        [d synchronize];
+      }
+    });
+
+    NSString *status = [meta[@"status"] isKindOfClass:[NSString class]] ? meta[@"status"] : @"healthy";
+    if ([status isEqualToString:@"pending"]) {
+      NSInteger attempts = [meta[@"launchAttempts"] integerValue];
+      if (attempts >= 2) {
+        [self performAutomaticRollbackFromMeta:meta reason:@"pending_bundle_did_not_confirm_healthy"];
+        NSDictionary *afterMeta = [self readMeta];
+        if ([self isMetaValidForCurrentBinary:afterMeta bundleURL:otaBundle]) {
+          return otaBundle;
+        }
+        return [[NSBundle mainBundle] URLForResource:@"main" withExtension:@"jsbundle"];
+      }
       NSMutableDictionary *updated = [meta mutableCopy];
       updated[@"launchAttempts"] = @(attempts + 1);
-      updated[@"lastLaunchAttemptAt"] = @([[NSDate date] timeIntervalSince1970]);
+      updated[@"lastLaunchAttemptAt"] = @(now);
       [self writeJSON:updated toURL:[self otaMetaURL]];
     }
     return otaBundle;
@@ -277,6 +316,12 @@ RCT_EXPORT_METHOD(confirmBundleHealthy:(RCTPromiseResolveBlock)resolve rejecter:
   healthyMeta[@"launchAttempts"] = @0;
   healthyMeta[@"confirmedHealthyAt"] = @([[NSDate date] timeIntervalSince1970]);
   [IDOTAModule writeJSON:healthyMeta toURL:[IDOTAModule otaMetaURL]];
+
+  NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+  [ud setInteger:[healthyMeta[@"otaVersion"] integerValue] forKey:@"IDOTA_WatchVersion"];
+  [ud setBool:YES forKey:@"IDOTA_WatchConfirmed"];
+  [ud setInteger:0 forKey:@"IDOTA_WatchCrashCount"];
+  [ud synchronize];
 
   // Promote to last_good backup so future bad OTAs roll back here instead of embedded
   NSFileManager *fm = [NSFileManager defaultManager];

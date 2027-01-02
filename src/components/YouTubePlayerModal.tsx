@@ -25,12 +25,16 @@ import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10I
 import { SFSymbol } from './SFSymbol';
 import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
 import { NativeStorage } from '../services/native';
-import { NativeAudioTools } from '../services/nativeV3';
+import { IDAppleSpringView, IDRoutePickerView, NativeAudioTools } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
 
 interface IDYTProps extends ViewProps {
   videoId: string;
   command?: string;
+  customInjectedJS?: string;
+  trackTitle?: string;
+  trackArtist?: string;
+  artworkURL?: string;
   onYTEvent?: (e: { nativeEvent: any }) => void;
 }
 
@@ -584,9 +588,20 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
               style={StyleSheet.absoluteFillObject}
               videoId={track.youtubeVideoId}
               command={command}
+              trackTitle={cleanTrackTitle(track.title)}
+              trackArtist={track.artist || 'YouTube Music'}
+              artworkURL={track.artworkURL || ''}
               onYTEvent={(e) => {
                 const ev = e?.nativeEvent;
                 if (!ev) return;
+                if (ev.type === 'remote') {
+                  if (ev.command === 'next' && nextTrack && onSelectUpNext) {
+                    onSelectUpNext(nextTrack);
+                  } else if (ev.command === 'prev' && prevTrack && onSelectUpNext) {
+                    onSelectUpNext(prevTrack);
+                  }
+                  return;
+                }
                 if (ev.type === 'progress') {
                   if (typeof ev.currentTime === 'number') {
                     const guard = seekGuardRef.current;
@@ -660,25 +675,50 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
               alignItems: 'center',
               justifyContent: 'center',
             }}>
-            <View
-              style={{
-                borderRadius: 16,
-                shadowColor: '#000',
-                shadowOffset: { width: 0, height: 14 },
-                shadowOpacity: 0.48,
-                shadowRadius: 24,
-                elevation: 14,
-              }}>
-              <Artwork
-                uri={track.artworkURL}
-                width={songArtSize}
-                height={songArtSize}
-                radius={16}
-                accent={accent}
-                iconSize={52}
-                highRes={true}
-              />
-            </View>
+            {IDAppleSpringView ? (
+              <IDAppleSpringView
+                targetScale={isYTPlaying ? 1.0 : 0.86}
+                dampingRatio={0.84}
+                durationSec={0.44}
+                style={{
+                  borderRadius: 16,
+                  shadowColor: '#000',
+                  shadowOffset: { width: 0, height: 14 },
+                  shadowOpacity: 0.48,
+                  shadowRadius: 24,
+                  elevation: 14,
+                }}>
+                <Artwork
+                  uri={track.artworkURL}
+                  width={songArtSize}
+                  height={songArtSize}
+                  radius={16}
+                  accent={accent}
+                  iconSize={52}
+                  highRes={true}
+                />
+              </IDAppleSpringView>
+            ) : (
+              <View
+                style={{
+                  borderRadius: 16,
+                  shadowColor: '#000',
+                  shadowOffset: { width: 0, height: 14 },
+                  shadowOpacity: 0.48,
+                  shadowRadius: 24,
+                  elevation: 14,
+                }}>
+                <Artwork
+                  uri={track.artworkURL}
+                  width={songArtSize}
+                  height={songArtSize}
+                  radius={16}
+                  accent={accent}
+                  iconSize={52}
+                  highRes={true}
+                />
+              </View>
+            )}
           </View>
         )}
         {IDYouTubeNative && (!expanded || playerMode === 'video') && (
@@ -878,6 +918,15 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
               accessibilityLabel="Next">
               <NextIcon size={20} color="#FFFFFF" />
             </TouchableOpacity>
+            {IDRoutePickerView ? (
+              <View style={{ marginLeft: 4, width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}>
+                <IDRoutePickerView
+                  style={{ width: 24, height: 24 }}
+                  tintColor="rgba(255,255,255,0.82)"
+                  activeTintColor={accent}
+                />
+              </View>
+            ) : null}
           </View>
 
           {ytError !== null && (

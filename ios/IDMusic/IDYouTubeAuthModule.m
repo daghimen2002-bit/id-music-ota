@@ -1,4 +1,5 @@
 #import "IDYouTubeAuthModule.h"
+#import "IDMusic-Swift.h"
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 
@@ -131,6 +132,30 @@ RCT_EXPORT_METHOD(signOutYouTubeMusic:(RCTPromiseResolveBlock)resolve rejecter:(
       });
     }];
   });
+}
+
+RCT_EXPORT_METHOD(startGoogleAuthSession:(NSString *)authUrl
+                  callbackScheme:(NSString *)callbackScheme
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject) {
+  [[IDNativeAuthHelper shared] startGoogleAuthSession:authUrl
+                                       callbackScheme:callbackScheme ?: @"idmusic"
+                                              resolve:^(NSDictionary<NSString *,id> * _Nonnull res) {
+    resolve(res);
+  }
+                                               reject:^(NSString * _Nonnull code, NSString * _Nonnull msg, NSError * _Nullable err) {
+    reject(code, msg, err);
+  }];
+}
+
+RCT_EXPORT_METHOD(signInWithApple:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject) {
+  [[IDNativeAuthHelper shared] signInWithApple:^(NSDictionary<NSString *,id> * _Nonnull res) {
+    resolve(res);
+  }
+                                        reject:^(NSString * _Nonnull code, NSString * _Nonnull msg, NSError * _Nullable err) {
+    reject(code, msg, err);
+  }];
 }
 
 @end

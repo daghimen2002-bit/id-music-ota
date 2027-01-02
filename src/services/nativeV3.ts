@@ -139,6 +139,29 @@ export const IDRoutePickerView = hasViewManager('IDRoutePickerView')
   ? requireNativeComponent<any>('IDRoutePickerView')
   : null;
 
+export const IDAppleSpringView = hasViewManager('IDAppleSpringView')
+  ? requireNativeComponent<any>('IDAppleSpringView')
+  : null;
+
+export async function signInWithGoogleNative(
+  authUrl: string,
+  callbackScheme = 'idmusic',
+): Promise<{ url: string } | null> {
+  if (!IDYouTubeAuthModule?.startGoogleAuthSession) return null;
+  return IDYouTubeAuthModule.startGoogleAuthSession(authUrl, callbackScheme);
+}
+
+export async function signInWithAppleNative(): Promise<{
+  user: string;
+  email: string;
+  fullName: string;
+  identityToken: string;
+  authorizationCode: string;
+} | null> {
+  if (!IDYouTubeAuthModule?.signInWithApple) return null;
+  return IDYouTubeAuthModule.signInWithApple();
+}
+
 export const IDBlurView = hasViewManager('IDBlurView')
   ? requireNativeComponent<any>('IDBlurView')
   : null;

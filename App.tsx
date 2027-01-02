@@ -102,6 +102,8 @@ import {
   NativeWifiTransfer,
   WifiTransferEvents,
   runNativeDiagnosticsAndConfirmHealth,
+  signInWithAppleNative,
+  signInWithGoogleNative,
 } from './src/services/nativeV3';
 import LinearGradient from 'react-native-linear-gradient';
 import FastImage from 'react-native-fast-image';
@@ -138,7 +140,6 @@ import {
   startBackgroundLyricsIndexer,
   subscribeLyricsChanged,
 } from './src/services/lyrics';
-import { resolveYouTubeBackgroundPlayable, warmYouTubeVisitorData, type BackgroundPlayableResult } from './src/services/directDownloader';
 import { emitPlaybackTime, getPlaybackTime, subscribePlaybackTime } from './src/services/playbackProgress';
 import {
   exchangePairingCode,
@@ -973,13 +974,6 @@ function AppInner() {
     timeSec: 0,
     isPlaying: false,
   });
-  const ytBgReadyRef = useRef<{
-    videoId: string;
-    track: Track;
-    list?: Track[];
-    options?: any;
-    playable: BackgroundPlayableResult;
-  } | null>(null);
   const [ytUpNextQueue, setYtUpNextQueue] = useState<Track[]>([]);
   const [ytExpanded, setYtExpanded] = useState(false);
   const [activeLocalVideo, setActiveLocalVideo] = useState<GalleryVideoItem | null>(null);
@@ -3147,43 +3141,6 @@ function AppInner() {
 
     if (!fresh.localPath && fresh.youtubeVideoId && !options?.resolvedStreamUrl && (fresh.source === 'youtube' || (!fresh.streamURL && !fresh.downloadURL))) {
       const vid = fresh.youtubeVideoId;
-      const handoffBg = (resolvedPlayable: BackgroundPlayableResult, resumeSec: number) => {
-        ytBgReadyRef.current = null;
-        setActiveYTTrack(null);
-        setYtExpanded(false);
-        if (resolvedPlayable.isStream) {
-          playTrackRef.current?.(
-            { ...fresh, streamURL: resolvedPlayable.uri, isOffline: false },
-            list,
-            { ...options, silent: true, resolvedStreamUrl: resolvedPlayable.uri, resolvedHeaders: resolvedPlayable.headers, seekSec: resumeSec, trueDurationSec: resolvedPlayable.durationSec || fresh.duration || 0 },
-          );
-        } else {
-          playTrackRef.current?.(
-            { ...fresh, localPath: resolvedPlayable.uri, isOffline: false },
-            list,
-            { ...options, silent: true, resolvedTempLocalPath: resolvedPlayable.uri, seekSec: resumeSec },
-          );
-        }
-      };
-
-      // If app is already in background (e.g. next track in queue via Lock Screen / onTrackEnded),
-      // NEVER open WKWebView (it cannot play in background) — resolve and play directly in NativeAudio!
-      if (AppState.currentState !== 'active') {
-        let handedOff = false;
-        const onBgReady = (rp: BackgroundPlayableResult) => {
-          if (handedOff || ytResolveSeqRef.current !== seq) return;
-          handedOff = true;
-          handoffBg(rp, 0);
-        };
-        resolveYouTubeBackgroundPlayable(fresh, () => ytResolveSeqRef.current !== seq, onBgReady)
-          .then((rp) => {
-            if (rp) onBgReady(rp);
-          })
-          .catch(() => {});
-        return;
-      }
-
-      ytBgReadyRef.current = null;
       ytPlaybackPosRef.current = { videoId: vid, timeSec: 0, isPlaying: true };
 
       if (list && list.length > 0) {
@@ -3218,34 +3175,6 @@ function AppInner() {
 
       setActiveYTTrack(fresh);
       if (!silent) setYtExpanded(true);
-
-      // Silently build fast HLS stream (<0.5s) + temp M4A cache while user listens inside YouTubePlayerModal
-      if (!options?.forceOriginal) {
-        const applyReady = (resolvedPlayable: BackgroundPlayableResult) => {
-          if (ytResolveSeqRef.current !== seq || !resolvedPlayable) return;
-          ytBgReadyRef.current = {
-            videoId: vid,
-            track: fresh,
-            list,
-            options,
-            playable: resolvedPlayable,
-          };
-          // If user already exited the app while pre-cache was finishing, hand off immediately
-          if (
-            AppState.currentState !== 'active' &&
-            activeYTTrackRef.current?.youtubeVideoId === vid &&
-            ytPlaybackPosRef.current.isPlaying
-          ) {
-            const resumeSec = ytPlaybackPosRef.current.videoId === vid ? ytPlaybackPosRef.current.timeSec : 0;
-            handoffBg(resolvedPlayable, resumeSec);
-          }
-        };
-        resolveYouTubeBackgroundPlayable(fresh, () => ytResolveSeqRef.current !== seq, applyReady)
-          .then((resolvedPlayable) => {
-            if (resolvedPlayable) applyReady(resolvedPlayable);
-          })
-          .catch(() => {});
-      }
 
       InteractionManager.runAfterInteractions(() => {
         if (list && list.length > 0 && ytResolveSeqRef.current === seq) {
@@ -3890,50 +3819,8 @@ function AppInner() {
 
   // Auto-pull & merge across devices when app comes to foreground (throttled to once per 30s)
   useEffect(() => {
-    warmYouTubeVisitorData();
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') {
-        const activeYt = activeYTTrackRef.current;
-        const ready = ytBgReadyRef.current;
-        if (
-          activeYt?.youtubeVideoId &&
-          ready &&
-          ready.videoId === activeYt.youtubeVideoId &&
-          ytPlaybackPosRef.current.isPlaying
-        ) {
-          const resumeSec =
-            ytPlaybackPosRef.current.videoId === activeYt.youtubeVideoId
-              ? ytPlaybackPosRef.current.timeSec
-              : 0;
-          ytBgReadyRef.current = null;
-          setActiveYTTrack(null);
-          setYtExpanded(false);
-          if (ready.playable.isStream) {
-            playTrackRef.current?.(
-              { ...ready.track, streamURL: ready.playable.uri, isOffline: false },
-              ready.list,
-              {
-                ...ready.options,
-                silent: true,
-                resolvedStreamUrl: ready.playable.uri,
-                resolvedHeaders: ready.playable.headers,
-                trueDurationSec: ready.playable.durationSec || ready.track.duration || 0,
-                seekSec: resumeSec,
-              },
-            );
-          } else {
-            playTrackRef.current?.(
-              { ...ready.track, localPath: ready.playable.uri, isOffline: false },
-              ready.list,
-              {
-                ...ready.options,
-                silent: true,
-                resolvedTempLocalPath: ready.playable.uri,
-                seekSec: resumeSec,
-              },
-            );
-          }
-        }
         savePlaybackResumeSnapshot();
         return;
       }
@@ -9359,11 +9246,11 @@ function AppInner() {
                     </View>
                   </View>
                 ) : (
-                  <>
+                  <View style={{ gap: 10 }}>
                     <SpringPressable
                       pressScale={0.97}
                       disabled={cloudBusy}
-                      onPress={() => {
+                      onPress={async () => {
                         setCloudMsg(null);
                         const authUrl =
                           'https://accounts.google.com/o/oauth2/v2/auth' +
@@ -9372,6 +9259,16 @@ function AppInner() {
                           '&response_type=token' +
                           '&scope=' + encodeURIComponent('openid email profile') +
                           '&prompt=select_account';
+                        try {
+                          const nativeRes = await signInWithGoogleNative(authUrl, 'idmusic');
+                          if (nativeRes?.url) {
+                            await handleDeepLinkURL(nativeRes.url);
+                            return;
+                          }
+                        } catch (err: any) {
+                          const code = String(err?.code || '');
+                          if (code === 'GOOGLE_AUTH_CANCELLED') return;
+                        }
                         Linking.openURL(authUrl).catch(() => {
                           setCloudMsg(isRTL ? 'تعذر فتح المتصفح' : 'Could not open browser');
                         });
@@ -9395,10 +9292,66 @@ function AppInner() {
                       <Text style={{ color: isDark ? '#111111' : '#FFFFFF', fontWeight: '700', fontSize: 15 }}>
                         {cloudBusy
                           ? isRTL ? 'جاري تسجيل الدخول...' : 'Signing in...'
-                          : isRTL ? 'تسجيل الدخول عبر Google' : 'Log in by Google'}
+                          : isRTL ? 'تسجيل الدخول عبر Google' : 'Sign in with Google'}
                       </Text>
                     </SpringPressable>
-                  </>
+
+                    {Platform.OS === 'ios' && (
+                      <SpringPressable
+                        pressScale={0.97}
+                        disabled={cloudBusy}
+                        onPress={async () => {
+                          if (cloudAuthBusyRef.current) return;
+                          cloudAuthBusyRef.current = true;
+                          setCloudBusy(true);
+                          setCloudMsg(null);
+                          try {
+                            const appleRes = await signInWithAppleNative();
+                            if (!appleRes?.user) {
+                              setCloudMsg(isRTL ? 'يتطلب تسجيل الدخول بـ Apple تحديث التطبيق' : 'Apple Sign-In requires updated binary');
+                              return;
+                            }
+                            const ses: CloudSession = {
+                              uid: `apple_${appleRes.user}`,
+                              email: appleRes.email || 'Apple ID',
+                              displayName: appleRes.fullName || appleRes.email || 'Apple User',
+                              idToken: appleRes.identityToken || `apple_${appleRes.user}`,
+                              refreshToken: appleRes.authorizationCode || '',
+                            };
+                            saveCloudSession(ses);
+                            setCloudSession(ses);
+                            setCloudMsg(isRTL ? 'تم تسجيل الدخول عبر Apple ✓' : 'Signed in with Apple ✓');
+                            showToast(isRTL ? 'تم تسجيل الدخول عبر Apple ✓' : 'Signed in with Apple ✓');
+                          } catch (err: any) {
+                            if (String(err?.code || '') !== 'APPLE_AUTH_CANCELLED') {
+                              setCloudMsg(err?.message || (isRTL ? 'تعذر تسجيل الدخول عبر Apple' : 'Apple Sign-In failed'));
+                              showToast(isRTL ? 'فشل تسجيل الدخول عبر Apple' : 'Apple Sign-In failed');
+                            }
+                          } finally {
+                            cloudAuthBusyRef.current = false;
+                            setCloudBusy(false);
+                          }
+                        }}
+                        style={{
+                          backgroundColor: isDark ? '#000000' : '#000000',
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.12)',
+                          width: '100%',
+                          paddingVertical: 13,
+                          borderRadius: 14,
+                          borderCurve: 'continuous',
+                          flexDirection: isRTL ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 9,
+                        }}>
+                        <SFSymbol name="apple.logo" size={17} weight="semibold" color="#FFFFFF" />
+                        <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>
+                          {isRTL ? 'تسجيل الدخول عبر Apple' : 'Sign in with Apple'}
+                        </Text>
+                      </SpringPressable>
+                    )}
+                  </View>
                 )}
                 {cloudMsg && (
                   <Text style={{ color: isDark ? '#4ADE80' : '#15803D', fontSize: 12.5, fontWeight: '600', textAlign: isRTL ? 'right' : 'left' }}>
@@ -9963,7 +9916,6 @@ function AppInner() {
           onExpand={() => setYtExpanded(true)}
           onCollapse={() => setYtExpanded(false)}
           onClose={() => {
-            ytBgReadyRef.current = null;
             ytPlaybackPosRef.current = { videoId: '', timeSec: 0, isPlaying: false };
             setActiveYTTrack(null);
             setYtExpanded(false);
