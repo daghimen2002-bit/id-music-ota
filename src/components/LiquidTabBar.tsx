@@ -15,7 +15,7 @@ import {
   TabVideosIcon,
 } from './PlayerIcons';
 import { useAppTheme } from '../theme/ThemeContext';
-import { NativeHaptics } from '../services/nativeV3';
+import { NativeHaptics, IDLiquidTabBarNativeView } from '../services/nativeV3';
 import { triggerTapHaptic } from '../utils/tapHaptics';
 import { IOS_PILL_SPRING, IOS_PRESS_SPRING, iosSpring } from '../utils/iosPhysics';
 
@@ -397,6 +397,34 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
             </Pressable>
           );
         })}
+
+        {/* iOS 26 native interactive Liquid Glass refraction lens (above icons so it refracts them) */}
+        {IDLiquidTabBarNativeView && itemW > 0 && (dragTab !== null || activeTab !== 'settings') && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.droplet,
+              {
+                zIndex: 3,
+                width: itemW,
+                transform: [
+                  { translateX: dropletX },
+                  { scaleX: dropletScaleX },
+                  { scaleY: dropletScaleY },
+                ],
+              },
+            ]}>
+            <IDLiquidTabBarNativeView
+              pointerEvents="none"
+              variant="lens"
+              interactive
+              lifted={dragTab !== null}
+              isDarkMode={isDark}
+              glassCornerRadius={26}
+              style={{ flex: 1 }}
+            />
+          </Animated.View>
+        )}
       </View>
     );
   },

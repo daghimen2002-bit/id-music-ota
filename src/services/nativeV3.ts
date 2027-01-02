@@ -170,6 +170,45 @@ export const IDVideoCoverNativeView = hasViewManager('IDVideoCoverView')
   ? requireNativeComponent<any>('IDVideoCoverView')
   : null;
 
+/** iOS 26 Liquid Glass capsule / interactive refraction lens (UIGlassEffect, blur fallback). */
+export const IDLiquidTabBarNativeView = hasViewManager('IDLiquidTabBarView')
+  ? requireNativeComponent<any>('IDLiquidTabBarView')
+  : null;
+
+/** CoreHaptics rhythmic music engine (CHHapticEngine). */
+export const NativeMusicHaptics: {
+  prepare?: () => Promise<boolean>;
+  isSupported?: () => Promise<boolean>;
+  playBeat?: (intensity: number, sharpness: number) => void;
+  playRhythm?: (bpm: number, durationSec: number, intensity: number, sharpness: number) => void;
+  playContinuous?: (intensity: number, sharpness: number, durationSec: number) => void;
+  stop?: () => void;
+} | null = NativeModules.IDMusicHaptics || null;
+
+export function prepareMusicHaptics(): void {
+  try {
+    NativeMusicHaptics?.prepare?.().catch(() => {});
+  } catch {}
+}
+
+export function playMusicBeat(intensity = 0.8, sharpness = 0.5): void {
+  try {
+    NativeMusicHaptics?.playBeat?.(intensity, sharpness);
+  } catch {}
+}
+
+export function playMusicRhythm(bpm: number, durationSec: number, intensity = 0.7, sharpness = 0.4): void {
+  try {
+    NativeMusicHaptics?.playRhythm?.(bpm, durationSec, intensity, sharpness);
+  } catch {}
+}
+
+export function stopMusicHaptics(): void {
+  try {
+    NativeMusicHaptics?.stop?.();
+  } catch {}
+}
+
 export const IDSFSymbolNativeView = hasViewManager('IDSFSymbolView')
   ? requireNativeComponent<any>('IDSFSymbolView')
   : null;

@@ -47,15 +47,16 @@ jobs:
           node-version: 20
           cache: 'npm'
 
-      - name: Select Xcode 16.x
+      - name: Select Xcode 26.x (iOS 26 SDK, fallback to newest available)
         run: |
-          for x in /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app /Applications/Xcode_16.2.app /Applications/Xcode_16.1.app /Applications/Xcode_16.0.app; do
-            if [ -d "$x" ]; then
-              sudo xcode-select -s "$x/Contents/Developer"
-              break
-            fi
+          SEL=""
+          for x in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.app /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app /Applications/Xcode_26.1.app /Applications/Xcode_26.0.app /Applications/Xcode_26*.app /Applications/Xcode_16.4.app /Applications/Xcode.app; do
+            if [ -d "$x" ]; then SEL="$x"; break; fi
           done
+          echo "Selecting $SEL"
+          sudo xcode-select -s "$SEL/Contents/Developer"
           xcodebuild -version
+          xcodebuild -showsdks | grep -i iphone || true
 
       - name: Install JS dependencies
         run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
@@ -117,7 +118,12 @@ jobs:
               "IDSwiftBridge.swift",
               "IDYouTubeViewSwift.swift",
               "IDAppleSpringSwift.swift",
-              "IDNativeAuthSwift.swift"
+              "IDNativeAuthSwift.swift",
+              "IDMusicHapticsSwift.swift",
+              "IDMusicHapticsModule.m",
+              "IDLiquidTabBarSwift.swift",
+              "IDLiquidTabBarViewManager.m",
+              "IDMusic.entitlements"
             ]
 
             native_files.each do |f|

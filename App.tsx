@@ -94,6 +94,7 @@ import {
   NativeDevice,
   NativeFileSystem,
   NativeHaptics,
+  prepareMusicHaptics,
   NativeIncomingMedia,
   NativeMediaPicker,
   NativeShare,
@@ -105,6 +106,9 @@ import {
   signInWithAppleNative,
   signInWithGoogleNative,
 } from './src/services/nativeV3';
+
+// Warm up the CoreHaptics music engine (no-op if unsupported).
+prepareMusicHaptics();
 import LinearGradient from 'react-native-linear-gradient';
 import FastImage from 'react-native-fast-image';
 import { FormatDownloadModal } from './src/components/FormatDownloadModal';
