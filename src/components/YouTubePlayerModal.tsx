@@ -44,16 +44,18 @@ const hasNativeYT = Boolean(UIManager.getViewManagerConfig?.('IDYouTubeView'));
 const IDYouTubeNative = hasNativeYT ? requireNativeComponent<IDYTProps>('IDYouTubeView') : null;
 
 /**
- * OTA JS patch injected into both the main frame and inner YouTube iframe via customInjectedJS.
- * 1) Stops the infinite pause->play loop caused by native document.pause setTimeout(..., 0) fighting
- *    YouTube's internal buffering/track negotiation, by gating auto-resume retries inside HTMLMediaElement.prototype.play.
- * 2) Replaces the native noop navigator.mediaSession action handlers with REAL handlers that control
- *    playback and forward remote events to IDYouTubeView via webkit.messageHandlers.idyt.
+ * OTA #302 JS patch injected into both the main frame and inner YouTube iframe via customInjectedJS.
+ * 1) Never wraps/blocks HTMLMediaElement.prototype.play() so YouTube's player state machine runs natively.
+ * 2) Surgically skips ONLY the native backgroundAudioGuardJS document.pause setTimeout(..., 0) retry
+ *    callback (matched by source signature) to stop the infinite pause->play loop inside the app,
+ *    while preserving background playback via native didEnterBackground + visibilityState spoofing.
+ * 3) Restores syncPauseFlag in window.idytCmd and replaces native noop navigator.mediaSession handlers
+ *    with real handlers wired to Lock Screen & Control Center controls.
  */
 const YT_OTA_FIX_JS = `
 (function() {
-  if (window.__idytOtaFix301) return;
-  window.__idytOtaFix301 = true;
+  if (window.__idytOtaFix302) return;
+  window.__idytOtaFix302 = true;
 
   var postToNative = function(payload) {
     try {
@@ -84,45 +86,40 @@ const YT_OTA_FIX_JS = `
     }
   };
 
-  // Track pause timestamps so we can suppress native backgroundAudioGuardJS's aggressive
-  // setTimeout(target.play(), 0) thrashing loop during buffering or foreground playback.
-  window.__idytLastPauseAt = 0;
-  window.__idytAllowPlayUntil = Date.now() + 4000;
-  window.__idytAllowNextPlay = function(ms) {
-    window.__idytAllowPlayUntil = Date.now() + (ms || 2500);
-  };
-
-  document.addEventListener('pause', function(ev) {
-    if (ev && ev.target && ev.target.tagName === 'VIDEO') {
-      window.__idytLastPauseAt = Date.now();
-    }
-  }, true);
-
-  // Guard HTMLMediaElement.prototype.play to block immediate pause->play thrashing loops
+  // Surgically skip ONLY the native backgroundAudioGuardJS pause->play setTimeout(fn, 0) callback.
+  // Does NOT touch HTMLMediaElement.prototype.play(), so YouTube's own playback never breaks.
   try {
-    var proto = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
-    if (proto && typeof proto.play === 'function' && !proto.__idytWrappedPlay) {
-      var origPlay = proto.play;
-      proto.__idytWrappedPlay = true;
-      proto.play = function() {
-        var now = Date.now();
-        var explicitAllowed = now < (window.__idytAllowPlayUntil || 0);
-        if (window.__idytUserPaused && !explicitAllowed) {
-          return Promise.resolve();
-        }
-        var sincePause = now - (window.__idytLastPauseAt || 0);
-        if (sincePause >= 0 && sincePause < 320 && !explicitAllowed) {
-          // Suppress native setTimeout(..., 0) retry immediately after buffering/internal pause
-          return Promise.resolve();
-        }
-        return origPlay.apply(this, arguments);
+    if (typeof window.setTimeout === 'function' && !window.__idytWrappedTimeout302) {
+      var origSetTimeout = window.setTimeout;
+      window.__idytWrappedTimeout302 = true;
+      window.setTimeout = function(fn, delay) {
+        try {
+          if (typeof fn === 'function' && (!delay || delay === 0)) {
+            var src = Function.prototype.toString.call(fn);
+            if (src.indexOf('__idytUserPaused') !== -1 && src.indexOf('target.paused') !== -1) {
+              return 0;
+            }
+          }
+        } catch (e) {}
+        return origSetTimeout.apply(this, arguments);
       };
     }
   } catch (e) {}
 
+  var syncPauseFlag = function(paused) {
+    window.__idytUserPaused = !!paused;
+    try {
+      var ifr = (window.player && typeof window.player.getIframe === 'function')
+        ? window.player.getIframe()
+        : document.querySelector('iframe');
+      if (ifr && ifr.contentWindow) {
+        ifr.contentWindow.postMessage({ __idyt: 'userPaused', value: !!paused }, '*');
+      }
+    } catch (e) {}
+  };
+
   var doPlay = function() {
-    window.__idytUserPaused = false;
-    window.__idytAllowNextPlay(2500);
+    syncPauseFlag(false);
     var mp = document.getElementById('movie_player');
     if (mp && typeof mp.playVideo === 'function') {
       try { mp.playVideo(); } catch (e) {}
@@ -130,7 +127,7 @@ const YT_OTA_FIX_JS = `
       try { window.player.playVideo(); } catch (e) {}
     } else {
       var v = getActiveVideo();
-      if (v) {
+      if (v && v.paused) {
         try {
           var p = v.play();
           if (p && typeof p.catch === 'function') p.catch(function() {});
@@ -147,8 +144,7 @@ const YT_OTA_FIX_JS = `
   };
 
   var doPause = function() {
-    window.__idytUserPaused = true;
-    window.__idytAllowPlayUntil = 0;
+    syncPauseFlag(true);
     var mp = document.getElementById('movie_player');
     if (mp && typeof mp.pauseVideo === 'function') {
       try { mp.pauseVideo(); } catch (e) {}
@@ -172,12 +168,13 @@ const YT_OTA_FIX_JS = `
     var v = getActiveVideo();
     var dur = (v && Number.isFinite(v.duration) && v.duration > 0) ? v.duration : 1e9;
     var target = Math.max(0, Math.min(dur, sec));
-    if (v) { try { v.currentTime = target; } catch (e) {} }
     var mp = document.getElementById('movie_player');
     if (mp && typeof mp.seekTo === 'function') {
       try { mp.seekTo(target, true); } catch (e) {}
     } else if (window.player && typeof window.player.seekTo === 'function') {
       try { window.player.seekTo(target, true); } catch (e) {}
+    } else if (v) {
+      try { v.currentTime = target; } catch (e) {}
     }
     try {
       var ifs = document.querySelectorAll('iframe');
@@ -205,12 +202,14 @@ const YT_OTA_FIX_JS = `
     try {
       var d = ev && ev.data;
       if (!d || !d.__idyt) return;
-      if (d.__idyt === 'otaPlay' || d.__idyt === 'play' || d.__idyt === 'ensurePlay') {
+      if (d.__idyt === 'otaPlay') {
         window.__idytUserPaused = false;
-        window.__idytAllowNextPlay(2500);
-      } else if (d.__idyt === 'otaPause' || d.__idyt === 'pause') {
+        var pv = getActiveVideo();
+        if (pv && pv.paused) {
+          try { var pp = pv.play(); if (pp && pp.catch) pp.catch(function() {}); } catch (e) {}
+        }
+      } else if (d.__idyt === 'otaPause') {
         window.__idytUserPaused = true;
-        window.__idytAllowPlayUntil = 0;
         var v = getActiveVideo();
         if (v) { try { v.pause(); } catch (e) {} }
       } else if (d.__idyt === 'otaSeekTo') {
@@ -225,18 +224,16 @@ const YT_OTA_FIX_JS = `
     } catch (e) {}
   }, false);
 
-  // Override window.idytCmd to avoid duplicate play calls fighting YouTube's player
+  // Clean window.idytCmd that keeps __idytUserPaused synced without duplicate play calls
   window.idytCmd = function(cmd) {
     if (!cmd) return;
     if (cmd === 'play') {
-      window.__idytUserPaused = false;
-      window.__idytAllowNextPlay(2500);
+      syncPauseFlag(false);
       if (window.player && typeof window.player.playVideo === 'function') {
         try { window.player.playVideo(); } catch (e) {}
       }
     } else if (cmd === 'pause' || cmd === 'stop') {
-      window.__idytUserPaused = true;
-      window.__idytAllowPlayUntil = 0;
+      syncPauseFlag(true);
       if (window.player && typeof window.player.pauseVideo === 'function') {
         try { window.player.pauseVideo(); } catch (e) {}
       }
