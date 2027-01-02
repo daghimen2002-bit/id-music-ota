@@ -433,3 +433,139 @@ export async function searchLyricsWithGemini(opts: {
     };
   }
 }
+
+export interface GeminiTranscribeResult {
+  ok: boolean;
+  lrc?: string;
+  errorCode?: 'no_key' | 'no_audio' | 'quota' | 'api_error';
+  error?: string;
+  modelUsed?: string;
+}
+
+function fmtLrcTs(sec: number): string {
+  const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const mins = Math.floor(s / 60);
+  const rem = s - mins * 60;
+  const whole = Math.floor(rem);
+  const cs = Math.min(99, Math.round((rem - whole) * 100));
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function buildVerbatimTranscribePrompt(title: string, artist: string, durationSec: number): string {
+  const durHint = durationSec > 0 ? ` (~${Math.round(durationSec)}s)` : '';
+  return [
+    `Listen carefully to the audio of "${title}"${artist ? ` by ${artist}` : ''}${durHint}.`,
+    'Transcribe EVERY word the singer ACTUALLY SINGS/SPEAKS in exact chronological order from start to end.',
+    'Do NOT omit repeated choruses, hooks, ad-libs, or repeated verses — transcribe EVERY repetition each time it is actually sung.',
+    'Output ONLY Enhanced LRC format, one sung phrase/line per row:',
+    '[mm:ss.xx] <mm:ss.xx>word1 <mm:ss.xx>word2 <mm:ss.xx>word3',
+    'Rules:',
+    '- Use exact decimal timestamps (hundredths of a second) matching when each word begins to be sung.',
+    '- Keep the original language and script (Arabic, Turkish, English, etc.). Do NOT translate.',
+    '- Do NOT include intro/outro notes, markdown code fences, or commentary — ONLY LRC lines.',
+    '- Skip pure instrumental sections without singing.',
+  ].join('\n');
+}
+
+function normalizeEnhancedLrcOutput(raw: string): string {
+  const cleaned = (raw || '')
+    .replace(/^```(?:lrc|text|markdown)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  const out: string[] = [];
+  for (const lineRaw of cleaned.split(/\r?\n/)) {
+    const line = lineRaw.trim();
+    if (!line) continue;
+    const m = /^\[(\d{1,2}):(\d{2}(?:\.\d+)?)\]\s*(.+)$/.exec(line);
+    if (!m) continue;
+    const baseSec = Number(m[1]) * 60 + Number(m[2]);
+    const rest = m[3].trim();
+    if (!rest) continue;
+    if (/<(\d{1,2}):(\d{2}(?:\.\d+)?)>/.test(rest)) {
+      out.push(`[${fmtLrcTs(baseSec)}] ${rest}`);
+    } else {
+      out.push(`[${fmtLrcTs(baseSec)}] ${rest}`);
+    }
+  }
+  return out.join('\n');
+}
+
+/**
+ * Transcribes the actual sung audio into word-level Enhanced LRC using the user's Gemini API key.
+ * Supports YouTube URLs directly (fast JSON request) and falls back cleanly with clear error messages.
+ */
+export async function transcribeTrackLyricsWithGemini(opts: {
+  title: string;
+  artist?: string;
+  youtubeVideoId?: string;
+  durationSec?: number;
+  apiKey?: string;
+  model?: string;
+}): Promise<GeminiTranscribeResult> {
+  const cleanKey = (opts.apiKey || (await loadGeminiApiKey())).trim();
+  if (!cleanKey) {
+    return { ok: false, errorCode: 'no_key', error: 'Missing Gemini API key' };
+  }
+  const ytId = (opts.youtubeVideoId || '').trim();
+  if (!ytId) {
+    return {
+      ok: false,
+      errorCode: 'no_audio',
+      error: 'No YouTube audio stream URL available for direct transcription',
+    };
+  }
+
+  const saved = (opts.model || getSavedGeminiModel() || DEFAULT_GEMINI_MODEL)
+    .trim()
+    .replace(/^models\//i, '');
+  const candidates = Array.from(
+    new Set([saved, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', DEFAULT_GEMINI_MODEL].filter(Boolean)),
+  );
+  const prompt = buildVerbatimTranscribePrompt(opts.title || 'Unknown', opts.artist || '', opts.durationSec || 0);
+  const ytUrl = `https://www.youtube.com/watch?v=${ytId}`;
+
+  let lastErr = 'Transcription failed';
+  for (const model of candidates) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { fileData: { fileUri: ytUrl, mimeType: 'video/mp4' } },
+                { text: prompt },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.0 },
+        }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = String(data?.error?.message || `HTTP ${res.status}`);
+        lastErr = msg;
+        if (res.status === 429 || /quota|RESOURCE_EXHAUSTED/i.test(msg)) {
+          return { ok: false, errorCode: 'quota', error: msg, modelUsed: model };
+        }
+        continue;
+      }
+      const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
+        ? data.candidates[0].content.parts
+        : [];
+      const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim();
+      const lrc = normalizeEnhancedLrcOutput(rawText);
+      if (lrc && lrc.split('\n').length >= 2) {
+        return { ok: true, lrc, modelUsed: model };
+      }
+      lastErr = 'Gemini returned no timestamped lyrics';
+    } catch (e: any) {
+      lastErr = e?.message || 'Network error during transcription';
+    }
+  }
+  return { ok: false, errorCode: 'api_error', error: lastErr };
+}
+

@@ -9925,6 +9925,8 @@ function AppInner() {
           onToggleFavorite={() => activeYTTrack && toggleFavorite(activeYTTrack)}
           onExpand={() => setYtExpanded(true)}
           onCollapse={() => setYtExpanded(false)}
+          onSaveLyrics={handleSaveCurrentLyrics}
+          onOpenGeminiSettings={handleOpenGeminiSettings}
           onClose={() => {
             ytPlaybackPosRef.current = { videoId: '', timeSec: 0, isPlaying: false };
             setActiveYTTrack(null);

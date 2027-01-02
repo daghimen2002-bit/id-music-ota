@@ -187,6 +187,33 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
         return origDocAdd.call(this, type, listener, options);
       };
 
+      // Allow main frame to sync user-pause state into cross-origin YouTube iframes
+      origDocAdd.call(window, 'message', function(ev) {
+        try {
+          var d = ev && ev.data;
+          if (d && d.__idyt === 'userPaused') {
+            window.__idytUserPaused = !!d.value;
+            if (window.__idytUserPaused) {
+              var vids = document.querySelectorAll('video');
+              for (var i = 0; i < vids.length; i++) {
+                try { vids[i].pause(); } catch (e) {}
+              }
+            }
+          } else if (d && d.__idyt === 'ensurePlay') {
+            window.__idytUserPaused = false;
+            var pVids = document.querySelectorAll('video');
+            for (var j = 0; j < pVids.length; j++) {
+              try {
+                if (pVids[j].paused) {
+                  var pr = pVids[j].play();
+                  if (pr && typeof pr.catch === 'function') pr.catch(function() {});
+                }
+              } catch (e) {}
+            }
+          }
+        } catch (e) {}
+      }, false);
+
       document.addEventListener('pause', function(ev) {
         try {
           var target = ev && ev.target;
@@ -213,6 +240,10 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
               var p = v.play();
               if (p && typeof p.catch === 'function') p.catch(function() {});
             }
+          }
+          var ifs = document.querySelectorAll('iframe');
+          for (var k = 0; k < ifs.length; k++) {
+            try { ifs[k].contentWindow && ifs[k].contentWindow.postMessage({ __idyt: 'ensurePlay' }, '*'); } catch (e) {}
           }
           if (window.player && typeof window.player.playVideo === 'function') {
             window.player.playVideo();
@@ -320,21 +351,35 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
 
   private func executePlayerCommand(_ cmd: String) {
     let safeCmd = cmd.replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\\", with: "")
+    var instantEvent: [String: Any]? = nil
     if safeCmd == "pause" || safeCmd == "stop" {
       userPaused = true
       isPlayingNow = false
+      instantEvent = ["type": "state", "state": "paused"]
     } else if safeCmd == "play" {
       userPaused = false
       isPlayingNow = true
       activateAudioSession()
+      instantEvent = ["type": "state", "state": "playing"]
     } else if safeCmd.hasPrefix("seek:"), let t = Double(safeCmd.dropFirst(5)), t.isFinite {
-      currentTimeSec = max(0, t)
+      let clamped = durationSec > 0 ? max(0, min(durationSec, t)) : max(0, t)
+      currentTimeSec = clamped
+      instantEvent = ["type": "progress", "currentTime": clamped, "duration": durationSec]
     }
     updateNowPlayingInfo()
+    if let ev = instantEvent {
+      DispatchQueue.main.async { [weak self] in
+        self?.onYTEvent?(ev)
+      }
+    }
 
-    let flagJS = (safeCmd == "pause" || safeCmd == "stop")
-      ? "window.__idytUserPaused=true;"
-      : (safeCmd == "play" ? "window.__idytUserPaused=false;" : "")
+    let pauseVal: String? = (safeCmd == "pause" || safeCmd == "stop") ? "true" : (safeCmd == "play" ? "false" : nil)
+    let flagJS: String
+    if let pv = pauseVal {
+      flagJS = "window.__idytUserPaused=\(pv);(function(){var ifs=document.querySelectorAll('iframe');for(var i=0;i<ifs.length;i++){try{ifs[i].contentWindow&&ifs[i].contentWindow.postMessage({__idyt:'userPaused',value:\(pv)},'*');}catch(e){}}})();"
+    } else {
+      flagJS = ""
+    }
     let js = "\(flagJS)if(window.idytCmd)window.idytCmd('\(safeCmd)');"
     DispatchQueue.main.async { [weak self] in
       self?.webView?.evaluateJavaScript(js, completionHandler: nil)
@@ -398,6 +443,32 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
       return .success
     }
     remoteTargets.append((cc.previousTrackCommand, prevTok))
+
+    cc.skipForwardCommand.isEnabled = true
+    cc.skipForwardCommand.preferredIntervals = [10]
+    let skipFwdTok = cc.skipForwardCommand.addTarget { [weak self] event in
+      guard let self = self else { return .commandFailed }
+      let step = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
+      DispatchQueue.main.async {
+        let target = self.durationSec > 0 ? min(self.durationSec, self.currentTimeSec + step) : (self.currentTimeSec + step)
+        self.executePlayerCommand(String(format: "seek:%.2f", max(0, target)))
+      }
+      return .success
+    }
+    remoteTargets.append((cc.skipForwardCommand, skipFwdTok))
+
+    cc.skipBackwardCommand.isEnabled = true
+    cc.skipBackwardCommand.preferredIntervals = [10]
+    let skipBackTok = cc.skipBackwardCommand.addTarget { [weak self] event in
+      guard let self = self else { return .commandFailed }
+      let step = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
+      DispatchQueue.main.async {
+        let target = max(0, self.currentTimeSec - step)
+        self.executePlayerCommand(String(format: "seek:%.2f", target))
+      }
+      return .success
+    }
+    remoteTargets.append((cc.skipBackwardCommand, skipBackTok))
 
     cc.changePlaybackPositionCommand.isEnabled = true
     let seekTok = cc.changePlaybackPositionCommand.addTarget { [weak self] event in
@@ -505,11 +576,18 @@ final class IDYouTubeView: UIView, WKScriptMessageHandler, WKNavigationDelegate 
         post({type:'progress',currentTime:c,duration:d});
       },250);
     }
+    function syncPauseFlag(paused){
+      window.__idytUserPaused=!!paused;
+      try{
+        var ifr=player&&typeof player.getIframe==='function'?player.getIframe():document.querySelector('iframe');
+        if(ifr&&ifr.contentWindow)ifr.contentWindow.postMessage({__idyt:'userPaused',value:!!paused},'*');
+      }catch(e){}
+    }
     window.idytCmd=function(cmd){
       if(!player)return;
-      if(cmd==='play'&&player.playVideo){window.__idytUserPaused=false;player.playVideo();}
-      else if(cmd==='pause'&&player.pauseVideo){window.__idytUserPaused=true;player.pauseVideo();}
-      else if(cmd==='stop'&&player.stopVideo){window.__idytUserPaused=true;player.stopVideo();}
+      if(cmd==='play'&&player.playVideo){syncPauseFlag(false);player.playVideo();}
+      else if(cmd==='pause'&&player.pauseVideo){syncPauseFlag(true);player.pauseVideo();}
+      else if(cmd==='stop'&&player.stopVideo){syncPauseFlag(true);player.stopVideo();}
       else if(cmd.indexOf('seek:')===0&&player.seekTo){
         var t=parseFloat(cmd.slice(5));if(isFinite(t))player.seekTo(t,true);
       }

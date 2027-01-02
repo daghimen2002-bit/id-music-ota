@@ -1116,7 +1116,8 @@ function buildCompactWordStartPrompt(lines: string[], totalDur: number): string 
     '- Return ONLY JSON matching: { "lines": [ { "i": 0, "t": [12.34, 12.80] } ] }.',
     '- "i" is the 0-based lineIndex; "t" is an array of word start timestamps (in decimal seconds, at least 0.01s precision) for every word of that line in reading order.',
     '- Do NOT include word end times, and do NOT repeat lyric text.',
-    `- Times must be between 0 and ${totalDur.toFixed(2)}, strictly chronological and non-overlapping (every word starts after the previous word).`,
+    '- REPEATS ARE CRITICAL: written lyrics often list a chorus/verse/hook only ONCE. Whenever the singer sings a line or section AGAIN later in the song, you MUST emit another entry with the SAME "i" and the NEW timestamps "t" where it is sung again.',
+    `- Times must be between 0 and ${totalDur.toFixed(2)}, strictly chronological across the full song.`,
     '- Omit any lineIndex that is NOT heard in the audio. Do NOT guess or spread lines over silence/instrumentals.',
     '- Handle Arabic (with diacritics/tashkeel), Turkish, English and Franco/transliterated vocals.',
   ].join('\n');
@@ -1479,7 +1480,16 @@ function buildEnhancedLrcFromWordStarts(
   events: LineWordStarts[],
   totalDur: number,
 ): MergedSyncResult & { realCoverage: number } {
-  const deduped = [...events].sort((a, b) => a.starts[0] - b.starts[0] || a.lineIndex - b.lineIndex);
+  const sortedRaw = [...events].sort((a, b) => a.starts[0] - b.starts[0] || a.lineIndex - b.lineIndex);
+  const deduped: LineWordStarts[] = [];
+  const lastTimeForLine = new Map<number, number>();
+  for (const ev of sortedRaw) {
+    const t0 = ev.starts[0];
+    const prev = lastTimeForLine.get(ev.lineIndex);
+    if (prev !== undefined && Math.abs(t0 - prev) < 2.0) continue;
+    lastTimeForLine.set(ev.lineIndex, t0);
+    deduped.push(ev);
+  }
   const primary = new Map<number, LineWordStarts>();
   for (const ev of deduped) {
     if (!primary.has(ev.lineIndex)) primary.set(ev.lineIndex, ev);

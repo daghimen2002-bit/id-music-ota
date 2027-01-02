@@ -96,9 +96,9 @@ final class IDLiquidTabBarView: UIView {
     containerView.effect = nil
     if isLens {
       glassView.effect = UIBlurEffect(style: .systemUltraThinMaterial)
-      glassView.backgroundColor = UIColor.white.withAlphaComponent(isDarkMode ? 0.10 : 0.45)
+      glassView.backgroundColor = UIColor.white.withAlphaComponent(isDarkMode ? 0.06 : 0.24)
     } else {
-      glassView.effect = UIBlurEffect(style: .systemChromeMaterial)
+      glassView.effect = UIBlurEffect(style: .systemUltraThinMaterial)
       glassView.backgroundColor = .clear
     }
   }

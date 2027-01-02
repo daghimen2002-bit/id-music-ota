@@ -80,18 +80,20 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
               : 'light';
 
     const useNativeGlass = IS_IOS26_GLASS_ACTIVE && variant !== 'backdrop';
-    const glassStyle = variant === 'backdrop' ? 'none' : 'regular';
+    const glassStyle = variant === 'backdrop' ? 'none' : variant === 'pill' ? 'clear' : 'regular';
 
     const blurAlpha = useNativeGlass
-      ? 1.0
+      ? variant === 'pill'
+        ? 0.68
+        : 1.0
       : variant === 'backdrop'
         ? isDark
           ? 0.54
           : 0.48
         : variant === 'pill'
           ? isDark
-            ? 0.86
-            : 0.82
+            ? 0.42
+            : 0.38
           : variant === 'card'
             ? isDark
               ? 0.84
@@ -110,7 +112,11 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
           ? isDark
             ? 'rgba(28,28,32,0.14)'
             : 'rgba(255,255,255,0.12)'
-          : undefined);
+          : variant === 'pill'
+            ? isDark
+              ? 'rgba(18,18,22,0.14)'
+              : 'rgba(255,255,255,0.16)'
+            : undefined);
 
     const resolvedTint =
       useNativeGlass
@@ -126,8 +132,8 @@ export const LiquidGlassLayer: React.FC<LiquidGlassLayerProps> = React.memo(
                 : 'rgba(255,255,255,0.48)'
               : variant === 'pill'
                 ? isDark
-                  ? 'rgba(28,28,32,0.44)'
-                  : 'rgba(255,255,255,0.44)'
+                  ? 'rgba(16,16,20,0.22)'
+                  : 'rgba(255,255,255,0.24)'
                 : isDark
                   ? 'rgba(22,22,26,0.58)'
                   : 'rgba(255,255,255,0.58)');

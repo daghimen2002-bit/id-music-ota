@@ -23,7 +23,8 @@ import { triggerTapHaptic } from '../utils/tapHaptics';
 import { GlowingLyricLine } from './GlowingLyricLine';
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, SeekBack10Icon, SeekForward10Icon } from './PlayerIcons';
 import { SFSymbol } from './SFSymbol';
-import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, saveLyricOffset, type LyricLine } from '../services/lyrics';
+import { fetchSyncedLyrics, findActiveLyricIndex, getSavedLyricOffset, parseLRC, saveLyricOffset, type LyricLine } from '../services/lyrics';
+import { transcribeTrackLyricsWithGemini } from '../services/geminiLyrics';
 import { NativeStorage } from '../services/native';
 import { IDAppleSpringView, IDRoutePickerView, NativeAudioTools } from '../services/nativeV3';
 import { useAppTheme } from '../theme/ThemeContext';
@@ -57,6 +58,8 @@ interface Props {
   onCollapse: () => void;
   onClose: () => void;
   onProgress?: (timeSec: number, isPlaying: boolean) => void;
+  onSaveLyrics?: (lrc: string, trackId?: string) => void;
+  onOpenGeminiSettings?: () => void;
 }
 
 const isArabicLine = (text: string) => /[\u0600-\u06FF]/.test(text);
@@ -77,6 +80,8 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
   onCollapse,
   onClose,
   onProgress,
+  onSaveLyrics,
+  onOpenGeminiSettings,
 }) => {
   const { width: winW, height: winH } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
@@ -231,6 +236,8 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
   ).current;
 
   const [loadingLyrics, setLoadingLyrics] = useState(false);
+  const [transcribingLyrics, setTranscribingLyrics] = useState(false);
+  const [transcribeMsg, setTranscribeMsg] = useState<string | null>(null);
   const [syncedLines, setSyncedLines] = useState<LyricLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
   const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
@@ -385,12 +392,50 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
     scrollRef.current.scrollTo({ y: targetY, animated: true });
   }, [activeIdx, expanded, bottomTab]);
 
+  const handleGeminiTranscribeLyrics = async () => {
+    if (!track || transcribingLyrics) return;
+    triggerTapHaptic();
+    setBottomTab('lyrics');
+    setTranscribingLyrics(true);
+    setTranscribeMsg(isRTL ? 'جاري تفريغ الصوت عبر Gemini...' : 'Transcribing audio with Gemini...');
+    try {
+      const res = await transcribeTrackLyricsWithGemini({
+        title: cleanTrackTitle(track.title),
+        artist: track.artist || '',
+        youtubeVideoId: track.youtubeVideoId || '',
+        durationSec: duration || track.duration || 0,
+      });
+      if (res.ok && res.lrc) {
+        const parsed = parseLRC(res.lrc);
+        if (parsed.length > 0) {
+          setSyncedLines(parsed);
+          setPlainLyrics(res.lrc);
+          setLyricOffsetSec(0);
+          lastScrolledIdx.current = -1;
+          onSaveLyrics?.(res.lrc, track.id);
+          setTranscribeMsg(null);
+          return;
+        }
+      }
+      if (res.errorCode === 'no_key') {
+        setTranscribeMsg(isRTL ? 'أضف مفتاح Gemini في الإعدادات' : 'Add Gemini API key in Settings');
+        onOpenGeminiSettings?.();
+      } else {
+        setTranscribeMsg(res.error || (isRTL ? 'تعذر التفريغ الصوتي' : 'Transcription failed'));
+      }
+    } catch (e: any) {
+      setTranscribeMsg(e?.message || (isRTL ? 'خطأ أثناء التفريغ' : 'Transcription error'));
+    } finally {
+      setTranscribingLyrics(false);
+    }
+  };
+
   const seekTo = (targetSecRaw: number) => {
     if (!track) return;
     const maxDur = duration || track.duration || 0;
     const targetSec = maxDur > 0 ? Math.max(0, Math.min(maxDur, targetSecRaw)) : Math.max(0, targetSecRaw);
     if (seekResumeTimerRef.current) clearTimeout(seekResumeTimerRef.current);
-    const wasPlaying = isYTPlaying;
+    const wasPlaying = isYTPlayingRef.current;
     lastScrolledIdx.current = -1;
     seekGuardRef.current = { target: targetSec, until: Date.now() + 900 };
     anchorRef.current = { base: targetSec, at: Date.now() };
@@ -399,7 +444,7 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
     sendCmd(`seek:${targetSec.toFixed(1)}`);
     if (wasPlaying) {
       seekResumeTimerRef.current = setTimeout(() => {
-        sendCmd('play');
+        if (isYTPlayingRef.current) sendCmd('play');
       }, 300);
     }
   };
@@ -964,6 +1009,25 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
                 </Text>
               </TouchableOpacity>
             </View>
+            <TouchableOpacity
+              onPress={handleGeminiTranscribeLyrics}
+              disabled={transcribingLyrics}
+              accessibilityLabel="Transcribe lyrics with Gemini"
+              style={[
+                styles.offsetChip,
+                {
+                  borderColor: accent,
+                  backgroundColor: transcribingLyrics ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.10)',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                },
+              ]}>
+              {transcribingLyrics ? (
+                <ActivityIndicator size="small" color="#FFFFFF" style={{ transform: [{ scale: 0.7 }] }} />
+              ) : null}
+              <Text style={styles.offsetChipTxt}>lyrics</Text>
+            </TouchableOpacity>
             {bottomTab === 'lyrics' && syncedLines.length > 0 && (
               <TouchableOpacity
                 onPress={() => setShowOffsetBar((v) => !v)}
@@ -982,6 +1046,11 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
               </TouchableOpacity>
             )}
           </View>
+          {transcribeMsg && bottomTab === 'lyrics' ? (
+            <Text style={{ color: '#FFBF69', fontSize: 12, textAlign: 'center', marginBottom: 6, paddingHorizontal: 16 }}>
+              {transcribeMsg}
+            </Text>
+          ) : null}
 
           {/* Expandable Offset Bar */}
           {bottomTab === 'lyrics' && syncedLines.length > 0 && showOffsetBar && (
