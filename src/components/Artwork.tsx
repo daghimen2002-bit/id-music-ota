@@ -137,6 +137,8 @@ export const Artwork: React.FC<Props> = React.memo(({
               if (healedUri && activeUri !== healedUri) {
                 invalidateCachedArtwork(upgradeArtworkUrl(healedUri, targetSize));
                 setLocalUri(healedUri);
+              } else if (remoteCandidates.length > 0) {
+                setLocalUri(undefined);
               } else {
                 setFailed(true);
               }

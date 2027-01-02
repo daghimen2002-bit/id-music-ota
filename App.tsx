@@ -6645,19 +6645,45 @@ function AppInner() {
     [persist, showToast],
   );
 
+  const speedDialInFlightRef = useRef<Promise<void> | null>(null);
   const refreshSpeedDial = useCallback(async (fetchRemote = true, pinnedOverride?: Track[]) => {
-    const st = stateRef.current;
-    const list = await buildSpeedDialTracks({
-      pinned: pinnedOverride ?? pinnedTracksRef.current,
-      recentlyPlayed: st.recentlyPlayed,
-      favorites: st.favorites,
-      offlineTracks: st.offlineTracks,
-      playlists: st.playlists,
-      trendingTracks: trendingTracksRef.current,
-      scopeUid: cloudSessionRef.current?.uid || null,
-      fetchRemote,
-    });
-    setSpeedDialTracks((prev) => (sameIdList(prev, list) ? prev : list));
+    if (speedDialInFlightRef.current) {
+      if (!pinnedOverride) return speedDialInFlightRef.current;
+      try { await speedDialInFlightRef.current; } catch {}
+    }
+    const run = (async () => {
+      const st = stateRef.current;
+      const pinnedList = pinnedOverride ?? pinnedTracksRef.current;
+      const pinnedIds = new Set(pinnedList.map((t) => t.id));
+      const previousTrackIds: string[] = [];
+      for (const t of speedDialTracksRef.current) {
+        if (pinnedIds.has(t.id)) continue;
+        if (t.id) previousTrackIds.push(t.id);
+        if (t.youtubeVideoId) previousTrackIds.push(t.youtubeVideoId);
+      }
+      const list = await buildSpeedDialTracks({
+        pinned: pinnedList,
+        recentlyPlayed: st.recentlyPlayed,
+        favorites: st.favorites,
+        offlineTracks: st.offlineTracks,
+        playlists: st.playlists,
+        trendingTracks: trendingTracksRef.current,
+        scopeUid: cloudSessionRef.current?.uid || null,
+        fetchRemote,
+        previousTrackIds,
+      });
+      if (list.length > 0) {
+        setSpeedDialTracks((prev) => (sameIdList(prev, list) ? prev : list));
+      }
+    })();
+    speedDialInFlightRef.current = run;
+    try {
+      await run;
+    } finally {
+      if (speedDialInFlightRef.current === run) {
+        speedDialInFlightRef.current = null;
+      }
+    }
   }, []);
   refreshSpeedDialRef.current = refreshSpeedDial;
 
@@ -6874,20 +6900,22 @@ function AppInner() {
   const currentIsFavorite = currentTrack ? isFav(currentTrack.id) : false;
   const currentIsDownloaded = currentTrack ? isTrackDownloaded(currentTrack) : false;
 
-  // Silent background refresh coalesced after interactions & startup sync settle
+  const initialSpeedDialFetchedRef = useRef(false);
+  // Refresh Speed Dial once on app launch after initial hydration & interactions settle
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || initialSpeedDialFetchedRef.current) return;
+    initialSpeedDialFetchedRef.current = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
       timer = setTimeout(() => {
         refreshSpeedDial(true);
-      }, 2200);
+      }, 900);
     });
     return () => {
       task.cancel();
       if (timer) clearTimeout(timer);
     };
-  }, [hydrated, trendingTracks.length, state.recentlyPlayed.length, state.favorites.length, state.offlineTracks.length, refreshSpeedDial]);
+  }, [hydrated, refreshSpeedDial]);
 
   // Recompute Speed Dial offline badges & refresh tiles when returning to foreground
   useEffect(() => {
@@ -6932,12 +6960,16 @@ function AppInner() {
   }, [hydrated, speedDialTracks, pinnedTracks, trendingTracks, trendingPlaylists, focusTracks, state.recentlyPlayed, state.favorites, state.offlineTracks]);
 
   const [pullRefreshing, setPullRefreshing] = useState(false);
+  const pullRefreshingRef = useRef(false);
   const handlePullToRefresh = useCallback(async () => {
+    if (pullRefreshingRef.current) return;
+    pullRefreshingRef.current = true;
     try { NativeHaptics?.impact?.('light'); } catch {}
     setPullRefreshing(true);
     try {
       await Promise.all([loadHome(), refreshSpeedDial(true)]);
     } finally {
+      pullRefreshingRef.current = false;
       setPullRefreshing(false);
     }
   }, [loadHome, refreshSpeedDial]);

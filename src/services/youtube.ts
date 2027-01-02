@@ -493,6 +493,107 @@ export async function searchYouTubeMusicAPI(
   }
 }
 
+function parseMMSSDuration(raw?: string): number {
+  if (!raw) return 0;
+  const parts = String(raw).trim().split(':').map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+/**
+ * Fetches related / radio tracks from YouTube Music WEB_REMIX /next endpoint for a given videoId.
+ * Never throws; returns [] on offline or network errors.
+ */
+export async function fetchYouTubeRelatedTracks(
+  videoId: string,
+  maxResults = 24,
+): Promise<Track[]> {
+  const seedVid = (videoId || '').trim();
+  if (!/^[A-Za-z0-9_-]{11}$/.test(seedVid)) return [];
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch {} }, 6000);
+  try {
+    const r = await fetch('https://music.youtube.com/youtubei/v1/next?prettyPrint=false', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'X-YouTube-Client-Name': '67',
+        'X-YouTube-Client-Version': '1.20250101.01.00',
+        Origin: 'https://music.youtube.com',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB_REMIX',
+            clientVersion: '1.20250101.01.00',
+            hl: 'en',
+            gl: 'US',
+          },
+        },
+        videoId: seedVid,
+        playlistId: `RDAMVM${seedVid}`,
+        isAudioOnly: true,
+      }),
+      signal: ctrl.signal,
+    });
+    if (!r.ok) return [];
+    const data = await r.json().catch(() => null);
+    const tabs =
+      data?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer
+        ?.tabs || [];
+    const contents =
+      tabs?.[0]?.tabRenderer?.content?.musicQueueRenderer?.content?.playlistPanelRenderer?.contents || [];
+    if (!Array.isArray(contents) || contents.length === 0) return [];
+
+    const out: Track[] = [];
+    const seen = new Set<string>([seedVid]);
+    for (const item of contents) {
+      if (out.length >= maxResults) break;
+      const pvr = item?.playlistPanelVideoRenderer;
+      const vid = String(pvr?.videoId || '').trim();
+      if (!/^[A-Za-z0-9_-]{11}$/.test(vid) || seen.has(vid)) continue;
+      const title = Array.isArray(pvr?.title?.runs)
+        ? pvr.title.runs.map((x: any) => x?.text || '').join('').trim()
+        : '';
+      if (!title) continue;
+      seen.add(vid);
+      const artist =
+        (Array.isArray(pvr?.longBylineText?.runs) ? pvr.longBylineText.runs[0]?.text : '') ||
+        (Array.isArray(pvr?.shortBylineText?.runs) ? pvr.shortBylineText.runs[0]?.text : '') ||
+        'YouTube Music';
+      const durStr = Array.isArray(pvr?.lengthText?.runs) ? pvr.lengthText.runs[0]?.text : '';
+      const duration = parseMMSSDuration(durStr);
+      const thumbs = pvr?.thumbnail?.thumbnails || [];
+      const artworkURL = pickBestYtmThumb(thumbs, vid);
+
+      out.push({
+        id: `yt-${vid}`,
+        youtubeVideoId: vid,
+        externalURL: `https://www.youtube.com/watch?v=${vid}`,
+        title,
+        artist: String(artist).trim() || 'YouTube Music',
+        album: 'YouTube Music',
+        duration,
+        genre: 'Music',
+        artworkURL,
+        isDownloadable: false,
+        source: 'youtube' as const,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * YouTube search returning playable tracks for the built-in official YouTube IFrame Player API.
  * By default fetches metadata from `${API_BASE_URL}/search?q=...` and automatically falls back

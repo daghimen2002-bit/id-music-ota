@@ -2,6 +2,7 @@ import { cleanTrackTitle, type Playlist, type Track } from '../types';
 import { getTopTracks, isPreviewTrack, loadListeningStats, seedListeningStatsIfEmpty } from './listeningStats';
 import { hasMessyDownloadedTitle, isPlaceholderArtist } from './metadata';
 import { NativeStorage } from './native';
+import { fetchYouTubeRelatedTracks, searchYouTubeMusicAPI } from './youtube';
 
 const PINNED_KEY_BASE = 'idmusic_speed_dial_pinned_v1';
 const CACHE_KEY_BASE = 'idmusic_speed_dial_cache_v1';
@@ -93,13 +94,36 @@ export interface BuildSpeedDialInput {
   trendingTracks: Track[];
   scopeUid?: string | null;
   fetchRemote?: boolean;
+  previousTrackIds?: string[];
 }
+
+function shuffleArray<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function extractSeedYtId(t: Track): string {
+  if (t.youtubeVideoId && /^[A-Za-z0-9_-]{11}$/.test(t.youtubeVideoId)) return t.youtubeVideoId;
+  if (t.id?.startsWith('yt-')) {
+    const sub = t.id.slice(3);
+    if (/^[A-Za-z0-9_-]{11}$/.test(sub)) return sub;
+  }
+  const m = (t.externalURL || '').match(/(?:v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  return m?.[1] || '';
+}
+
+let seedRotationCursor = 0;
 
 /**
  * Builds the 3-page Speed Dial list (24 slots on iPad 4x2, 27 on iPhone 3x3):
- * 1) Pinned tracks first
- * 2) In-app most-played tracks (downloaded + streams, excluding 30s previews)
- * 3) Clean non-preview backfill (Recently Played -> Favorites -> Offline -> Trending)
+ * 1) Pinned tracks first (strictly preserved in exact order, never replaced or duplicated)
+ * 2) When fetchRemote=true: diverse rotating seeds -> YouTube Music related/radio tracks
+ *    excluding previously shown non-pinned tracks so every launch & pull-to-refresh feels fresh
+ * 3) Offline / fallback backfill: rotated library tracks (Recent -> Top -> Favorites -> Offline -> Trending)
  */
 export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<Track[]> {
   const {
@@ -110,6 +134,8 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     playlists,
     trendingTracks,
     scopeUid,
+    fetchRemote = false,
+    previousTrackIds = [],
   } = input;
 
   // Build quick lookup maps (preferring downloaded offline copies)
@@ -230,7 +256,11 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
 
   const pushUnique = (raw: Track | undefined) => {
     if (!raw || !raw.id || !raw.title || isPreviewTrack(raw) || merged.length >= MAX_SPEED_DIAL) return;
-    const t = preferOffline(raw);
+    let t = preferOffline(raw);
+    const ytVid = extractSeedYtId(t);
+    if (ytVid && !t.artworkURL) {
+      t = { ...t, artworkURL: `https://i.ytimg.com/vi/${ytVid}/hqdefault.jpg` };
+    }
     if (seenIds.has(t.id)) return;
     if (t.youtubeVideoId && seenVids.has(t.youtubeVideoId)) return;
     const pathKey = t.localPath || t.localFileName || '';
@@ -250,15 +280,100 @@ export async function buildSpeedDialTracks(input: BuildSpeedDialInput): Promise<
     merged.push(t);
   };
 
-  // Priority: Pinned (newest pinnedAt first) -> Recently Played (newest playedAt first) -> Most-Played -> Backfill
+  // 1. Pinned tracks ALWAYS come first in exact pinned order and are strictly protected
   const sortedPinned = [...pinned].sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0));
-  const sortedRecent = [...recentlyPlayed].sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0));
   for (const t of sortedPinned) pushUnique(knownById.get(t.id) || t);
-  for (const t of sortedRecent) pushUnique(t);
-  for (const t of topStatTracks) pushUnique(t);
-  for (const t of favorites) pushUnique(t);
-  for (const t of offlineTracks) pushUnique(t);
-  for (const t of trendingTracks) pushUnique(t);
+
+  const prevSet = new Set(previousTrackIds.filter(Boolean));
+  const isPreviouslyShown = (t: Track): boolean => {
+    if (prevSet.has(t.id)) return true;
+    const vid = extractSeedYtId(t);
+    return Boolean(vid && prevSet.has(vid));
+  };
+
+  // 2. Fetch fresh related tracks from YouTube Music when fetchRemote=true
+  let relatedFresh: Track[] = [];
+  if (fetchRemote && merged.length < MAX_SPEED_DIAL) {
+    const seedPoolRaw = [
+      ...sortedPinned,
+      ...recentlyPlayed.slice(0, 12),
+      ...favorites.slice(0, 12),
+      ...offlineTracks.slice(0, 12),
+      ...trendingTracks.slice(0, 8),
+    ].filter((t) => t && t.title && !isPreviewTrack(t));
+
+    // Deduplicate seed pool by normalized title so we pick genuinely diverse seeds
+    const seedCandidates: Track[] = [];
+    const seenSeedKeys = new Set<string>();
+    for (const s of seedPoolRaw) {
+      const k = extractSeedYtId(s) || normTitleKey(s) || s.id;
+      if (!k || seenSeedKeys.has(k)) continue;
+      seenSeedKeys.add(k);
+      seedCandidates.push(s);
+    }
+
+    if (seedCandidates.length > 0) {
+      seedRotationCursor = (seedRotationCursor + 1) % seedCandidates.length;
+      const rotated = [
+        ...seedCandidates.slice(seedRotationCursor),
+        ...seedCandidates.slice(0, seedRotationCursor),
+      ];
+      const chosenSeeds = shuffleArray(rotated.slice(0, Math.min(10, rotated.length))).slice(0, 4);
+
+      const batches = await Promise.all(
+        chosenSeeds.map(async (seed) => {
+          const vid = extractSeedYtId(seed);
+          if (vid) {
+            const rel = await fetchYouTubeRelatedTracks(vid, 14);
+            if (rel.length > 0) return shuffleArray(rel);
+          }
+          const cleanT = cleanTrackTitle(seed.title || '').trim();
+          const cleanA = isPlaceholderArtist(seed.artist) ? '' : String(seed.artist || '').trim();
+          const q = `${cleanA} ${cleanT}`.trim();
+          if (q.length >= 2) {
+            const res = await searchYouTubeMusicAPI(q, 8).catch(() => ({ tracks: [] as Track[] }));
+            return shuffleArray(res?.tracks || []);
+          }
+          return [] as Track[];
+        }),
+      );
+
+      // Interleave batches round-robin so every seed contributes evenly across pages
+      const maxLen = batches.reduce((m, b) => Math.max(m, b.length), 0);
+      for (let i = 0; i < maxLen; i++) {
+        for (const b of batches) {
+          if (b[i]) relatedFresh.push(b[i]);
+        }
+      }
+    }
+  }
+
+  // Push fresh related tracks (excluding previously shown non-pinned songs first)
+  for (const t of relatedFresh) {
+    if (!isPreviouslyShown(t)) pushUnique(t);
+  }
+  for (const t of relatedFresh) {
+    pushUnique(t);
+  }
+
+  // 3. Offline / library backfill (rotated/shuffled when fetchRemote=true so offline refreshes also vary)
+  const localPoolRaw: Track[] = [
+    ...recentlyPlayed,
+    ...topStatTracks,
+    ...favorites,
+    ...offlineTracks,
+    ...trendingTracks,
+  ];
+  const localPool = fetchRemote ? shuffleArray(localPoolRaw) : localPoolRaw;
+
+  // Prefer library tracks not in the previous Speed Dial batch first
+  for (const t of localPool) {
+    if (!isPreviouslyShown(t)) pushUnique(t);
+  }
+  // Fill any remaining slots so there are never blank tiles
+  for (const t of localPool) {
+    pushUnique(t);
+  }
 
   if (merged.length > 0) {
     await saveCachedSpeedDial(merged, scopeUid);
