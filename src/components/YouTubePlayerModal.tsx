@@ -43,6 +43,238 @@ interface IDYTProps extends ViewProps {
 const hasNativeYT = Boolean(UIManager.getViewManagerConfig?.('IDYouTubeView'));
 const IDYouTubeNative = hasNativeYT ? requireNativeComponent<IDYTProps>('IDYouTubeView') : null;
 
+/**
+ * OTA JS patch injected into both the main frame and inner YouTube iframe via customInjectedJS.
+ * 1) Stops the infinite pause->play loop caused by native document.pause setTimeout(..., 0) fighting
+ *    YouTube's internal buffering/track negotiation, by gating auto-resume retries inside HTMLMediaElement.prototype.play.
+ * 2) Replaces the native noop navigator.mediaSession action handlers with REAL handlers that control
+ *    playback and forward remote events to IDYouTubeView via webkit.messageHandlers.idyt.
+ */
+const YT_OTA_FIX_JS = `
+(function() {
+  if (window.__idytOtaFix301) return;
+  window.__idytOtaFix301 = true;
+
+  var postToNative = function(payload) {
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.idyt) {
+        window.webkit.messageHandlers.idyt.postMessage(payload);
+      }
+    } catch (e) {}
+  };
+
+  var getActiveVideo = function() {
+    try {
+      if (typeof window.__idytGetVideo === 'function') {
+        var gv = window.__idytGetVideo();
+        if (gv) return gv;
+      }
+      var main = document.querySelector('video.html5-main-video');
+      if (main) return main;
+      var vids = document.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) {
+        var v = vids[i];
+        if (v && (v.readyState > 0 || (Number.isFinite(v.duration) && v.duration > 0) || v.src)) {
+          return v;
+        }
+      }
+      return vids.length > 0 ? vids[0] : null;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  // Track pause timestamps so we can suppress native backgroundAudioGuardJS's aggressive
+  // setTimeout(target.play(), 0) thrashing loop during buffering or foreground playback.
+  window.__idytLastPauseAt = 0;
+  window.__idytAllowPlayUntil = Date.now() + 4000;
+  window.__idytAllowNextPlay = function(ms) {
+    window.__idytAllowPlayUntil = Date.now() + (ms || 2500);
+  };
+
+  document.addEventListener('pause', function(ev) {
+    if (ev && ev.target && ev.target.tagName === 'VIDEO') {
+      window.__idytLastPauseAt = Date.now();
+    }
+  }, true);
+
+  // Guard HTMLMediaElement.prototype.play to block immediate pause->play thrashing loops
+  try {
+    var proto = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+    if (proto && typeof proto.play === 'function' && !proto.__idytWrappedPlay) {
+      var origPlay = proto.play;
+      proto.__idytWrappedPlay = true;
+      proto.play = function() {
+        var now = Date.now();
+        var explicitAllowed = now < (window.__idytAllowPlayUntil || 0);
+        if (window.__idytUserPaused && !explicitAllowed) {
+          return Promise.resolve();
+        }
+        var sincePause = now - (window.__idytLastPauseAt || 0);
+        if (sincePause >= 0 && sincePause < 320 && !explicitAllowed) {
+          // Suppress native setTimeout(..., 0) retry immediately after buffering/internal pause
+          return Promise.resolve();
+        }
+        return origPlay.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+
+  var doPlay = function() {
+    window.__idytUserPaused = false;
+    window.__idytAllowNextPlay(2500);
+    var mp = document.getElementById('movie_player');
+    if (mp && typeof mp.playVideo === 'function') {
+      try { mp.playVideo(); } catch (e) {}
+    } else if (window.player && typeof window.player.playVideo === 'function') {
+      try { window.player.playVideo(); } catch (e) {}
+    } else {
+      var v = getActiveVideo();
+      if (v) {
+        try {
+          var p = v.play();
+          if (p && typeof p.catch === 'function') p.catch(function() {});
+        } catch (e) {}
+      }
+    }
+    try {
+      var ifs = document.querySelectorAll('iframe');
+      for (var i = 0; i < ifs.length; i++) {
+        try { ifs[i].contentWindow && ifs[i].contentWindow.postMessage({ __idyt: 'otaPlay' }, '*'); } catch (e) {}
+      }
+    } catch (e) {}
+    postToNative({ type: 'state', state: 'playing', paused: false });
+  };
+
+  var doPause = function() {
+    window.__idytUserPaused = true;
+    window.__idytAllowPlayUntil = 0;
+    var mp = document.getElementById('movie_player');
+    if (mp && typeof mp.pauseVideo === 'function') {
+      try { mp.pauseVideo(); } catch (e) {}
+    } else if (window.player && typeof window.player.pauseVideo === 'function') {
+      try { window.player.pauseVideo(); } catch (e) {}
+    } else {
+      var v = getActiveVideo();
+      if (v) { try { v.pause(); } catch (e) {} }
+    }
+    try {
+      var ifs = document.querySelectorAll('iframe');
+      for (var i = 0; i < ifs.length; i++) {
+        try { ifs[i].contentWindow && ifs[i].contentWindow.postMessage({ __idyt: 'otaPause' }, '*'); } catch (e) {}
+      }
+    } catch (e) {}
+    postToNative({ type: 'state', state: 'paused', paused: true });
+  };
+
+  var doSeekTo = function(sec) {
+    if (!Number.isFinite(sec)) return;
+    var v = getActiveVideo();
+    var dur = (v && Number.isFinite(v.duration) && v.duration > 0) ? v.duration : 1e9;
+    var target = Math.max(0, Math.min(dur, sec));
+    if (v) { try { v.currentTime = target; } catch (e) {} }
+    var mp = document.getElementById('movie_player');
+    if (mp && typeof mp.seekTo === 'function') {
+      try { mp.seekTo(target, true); } catch (e) {}
+    } else if (window.player && typeof window.player.seekTo === 'function') {
+      try { window.player.seekTo(target, true); } catch (e) {}
+    }
+    try {
+      var ifs = document.querySelectorAll('iframe');
+      for (var i = 0; i < ifs.length; i++) {
+        try { ifs[i].contentWindow && ifs[i].contentWindow.postMessage({ __idyt: 'otaSeekTo', value: target }, '*'); } catch (e) {}
+      }
+    } catch (e) {}
+    postToNative({ type: 'progress', currentTime: target, duration: (v && Number.isFinite(v.duration)) ? v.duration : 0 });
+  };
+
+  var doSeekBy = function(delta) {
+    var d = Number.isFinite(delta) ? delta : 10;
+    var cur = 0;
+    var v = getActiveVideo();
+    if (v && Number.isFinite(v.currentTime)) cur = v.currentTime;
+    else if (window.player && typeof window.player.getCurrentTime === 'function') {
+      var pc = window.player.getCurrentTime();
+      if (Number.isFinite(pc)) cur = pc;
+    }
+    doSeekTo(cur + d);
+  };
+
+  // Handle cross-frame messages cleanly
+  window.addEventListener('message', function(ev) {
+    try {
+      var d = ev && ev.data;
+      if (!d || !d.__idyt) return;
+      if (d.__idyt === 'otaPlay' || d.__idyt === 'play' || d.__idyt === 'ensurePlay') {
+        window.__idytUserPaused = false;
+        window.__idytAllowNextPlay(2500);
+      } else if (d.__idyt === 'otaPause' || d.__idyt === 'pause') {
+        window.__idytUserPaused = true;
+        window.__idytAllowPlayUntil = 0;
+        var v = getActiveVideo();
+        if (v) { try { v.pause(); } catch (e) {} }
+      } else if (d.__idyt === 'otaSeekTo') {
+        var sv = getActiveVideo();
+        var t = parseFloat(d.value);
+        if (sv && Number.isFinite(t)) {
+          try { sv.currentTime = Math.max(0, t); } catch (e) {}
+        }
+      } else if (d.__idyt === 'remote' && (d.command === 'next' || d.command === 'prev')) {
+        postToNative({ type: 'remote', command: d.command });
+      }
+    } catch (e) {}
+  }, false);
+
+  // Override window.idytCmd to avoid duplicate play calls fighting YouTube's player
+  window.idytCmd = function(cmd) {
+    if (!cmd) return;
+    if (cmd === 'play') {
+      window.__idytUserPaused = false;
+      window.__idytAllowNextPlay(2500);
+      if (window.player && typeof window.player.playVideo === 'function') {
+        try { window.player.playVideo(); } catch (e) {}
+      }
+    } else if (cmd === 'pause' || cmd === 'stop') {
+      window.__idytUserPaused = true;
+      window.__idytAllowPlayUntil = 0;
+      if (window.player && typeof window.player.pauseVideo === 'function') {
+        try { window.player.pauseVideo(); } catch (e) {}
+      }
+    } else if (cmd.indexOf('seek:') === 0) {
+      var t = parseFloat(cmd.slice(5));
+      if (Number.isFinite(t)) doSeekTo(t);
+    }
+  };
+
+  // Replace native noop navigator.mediaSession handlers with REAL working handlers
+  var installRealMediaSession = function() {
+    try {
+      if (!navigator.mediaSession || typeof navigator.mediaSession.setActionHandler !== 'function') return;
+      navigator.mediaSession.setActionHandler('play', function() { doPlay(); });
+      navigator.mediaSession.setActionHandler('pause', function() { doPause(); });
+      navigator.mediaSession.setActionHandler('seekforward', function(details) {
+        doSeekBy((details && details.seekOffset) ? details.seekOffset : 10);
+      });
+      navigator.mediaSession.setActionHandler('seekbackward', function(details) {
+        doSeekBy(-((details && details.seekOffset) ? details.seekOffset : 10));
+      });
+      navigator.mediaSession.setActionHandler('seekto', function(details) {
+        if (details && Number.isFinite(details.seekTime)) doSeekTo(details.seekTime);
+      });
+      navigator.mediaSession.setActionHandler('nexttrack', function() {
+        postToNative({ type: 'remote', command: 'next' });
+      });
+      navigator.mediaSession.setActionHandler('previoustrack', function() {
+        postToNative({ type: 'remote', command: 'prev' });
+      });
+    } catch (e) {}
+  };
+
+  installRealMediaSession();
+  setInterval(installRealMediaSession, 1500);
+})();
+`;
+
 interface Props {
   track: Track | null;
   expanded: boolean;
@@ -731,6 +963,7 @@ export const YouTubePlayerModal: React.FC<Props> = React.memo(({
               style={StyleSheet.absoluteFillObject}
               videoId={track.youtubeVideoId}
               command={command}
+              customInjectedJS={YT_OTA_FIX_JS}
               trackTitle={cleanTrackTitle(track.title)}
               trackArtist={track.artist || 'YouTube Music'}
               artworkURL={track.artworkURL || ''}
