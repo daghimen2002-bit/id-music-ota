@@ -8,6 +8,7 @@ final class IDNativeAuthHelper: NSObject, ASWebAuthenticationPresentationContext
   @objc static let shared = IDNativeAuthHelper()
 
   private var webSession: ASWebAuthenticationSession?
+  private var appleController: ASAuthorizationController?
   private var appleResolve: (([String: Any]) -> Void)?
   private var appleReject: ((String, String, Error?) -> Void)?
 
@@ -91,6 +92,7 @@ final class IDNativeAuthHelper: NSObject, ASWebAuthenticationPresentationContext
       let controller = ASAuthorizationController(authorizationRequests: [request])
       controller.delegate = self
       controller.presentationContextProvider = self
+      self.appleController = controller
       controller.performRequests()
     }
   }
@@ -119,6 +121,7 @@ final class IDNativeAuthHelper: NSObject, ASWebAuthenticationPresentationContext
       "identityToken": identityToken,
       "authorizationCode": authorizationCode
     ]
+    appleController = nil
     appleResolve?(res)
     appleResolve = nil
     appleReject = nil
@@ -131,6 +134,7 @@ final class IDNativeAuthHelper: NSObject, ASWebAuthenticationPresentationContext
     } else {
       appleReject?("APPLE_AUTH_ERROR", error.localizedDescription, error)
     }
+    appleController = nil
     appleResolve = nil
     appleReject = nil
   }

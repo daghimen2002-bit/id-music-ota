@@ -287,7 +287,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
           { flexDirection: isRTL ? 'row-reverse' : 'row' },
         ]}>
         {/* Liquid Glass Water Droplet Lens */}
-        {itemW > 0 && (dragTab !== null || activeTab !== 'settings') && (
+        {!IDLiquidTabBarNativeView && itemW > 0 && (dragTab !== null || activeTab !== 'settings') && (
           <Animated.View
             pointerEvents="none"
             style={[
@@ -377,7 +377,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
               style={styles.tabItem}>
               <Animated.View
                 style={{
-                  transform: [{ scale: iconScales[id] }],
+                  transform: [{ scale: iconScales[id] }, { scale: active ? 1.14 : 1 }],
                 }}>
                 {id === 'home' && <TabHomeIcon size={25} color={iconColor} active={active} bgColor={cutBg} />}
                 {id === 'browse' && <TabVideosIcon size={24} color={iconColor} active={active} bgColor={cutBg} />}
@@ -387,7 +387,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
               <Text
                 numberOfLines={1}
                 style={{
-                  fontSize: 10.5,
+                  fontSize: active ? 11.5 : 10.5,
                   fontWeight: active ? '700' : '600',
                   color: iconColor,
                   letterSpacing: -0.15,
@@ -405,7 +405,7 @@ export const LiquidTabBar: React.FC<Props> = React.memo(
             style={[
               styles.droplet,
               {
-                zIndex: 3,
+                zIndex: 1,
                 width: itemW,
                 transform: [
                   { translateX: dropletX },

@@ -9253,8 +9253,9 @@ function AppInner() {
                   <View style={{ gap: 10 }}>
                     <SpringPressable
                       pressScale={0.97}
-                      disabled={cloudBusy}
                       onPress={async () => {
+                        cloudAuthBusyRef.current = false;
+                        setCloudBusy(false);
                         setCloudMsg(null);
                         const authUrl =
                           'https://accounts.google.com/o/oauth2/v2/auth' +
@@ -9310,7 +9311,12 @@ function AppInner() {
                           setCloudBusy(true);
                           setCloudMsg(null);
                           try {
-                            const appleRes = await signInWithAppleNative();
+                            const appleRes = await Promise.race([
+                              signInWithAppleNative(),
+                              new Promise<never>((_, rej) =>
+                                setTimeout(() => rej({ code: 'APPLE_AUTH_TIMEOUT', message: isRTL ? 'انتهت مهلة Apple. تأكد من تفعيل Sign in with Apple للتطبيق في التوقيع' : 'Apple sign-in timed out. Ensure the Sign in with Apple capability is in the signed app.' }), 45000),
+                              ),
+                            ]);
                             if (!appleRes?.user) {
                               setCloudMsg(isRTL ? 'يتطلب تسجيل الدخول بـ Apple تحديث التطبيق' : 'Apple Sign-In requires updated binary');
                               return;
